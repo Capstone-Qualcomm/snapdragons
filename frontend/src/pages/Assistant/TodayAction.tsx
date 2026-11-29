@@ -37,7 +37,7 @@ function proposalContent(proposal: Extract<Proposal, { ready: true }>): string {
   }
   return String(proposal.value);
 }
-export function TodayAction({ initialRequest = "", sources, onComplete, compact = false }: { initialRequest?: string; sources: Source<any>[]; onComplete?: () => void; compact?: boolean }) {
+export function TodayAction({ initialRequest = "", sources, onComplete, onCancel, compact = false }: { initialRequest?: string; sources: Source<any>[]; onComplete?: () => void; onCancel?: () => void; compact?: boolean }) {
   const [request, setRequest] = useState(initialRequest);
   const [draft, setDraft] = useState("");
   const [conversation, setConversation] = useState<Array<{ role: "user" | "assistant"; text: string }>>(() => initialRequest ? [{ role: "user", text: initialRequest }] : []);
@@ -48,6 +48,7 @@ export function TodayAction({ initialRequest = "", sources, onComplete, compact 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [createdTickets, setCreatedTickets] = useState<string[]>([]);
   const autoPrepared = useRef(false);
 
   useEffect(() => {
@@ -85,11 +86,12 @@ export function TodayAction({ initialRequest = "", sources, onComplete, compact 
         context = messages.map((item) => `${item.from} · ${item.receivedAt} · ${item.subject}\n${item.content}`).join("\n\n").slice(-12_000);
       } else if (target.action === "reply" && target.source === "slack") {
         const { messages } = await api<{ messages: Array<{ from: string; sentAt: string; text: string }> }>(`/api/slack/messages/${encodeURIComponent(target.itemId)}/context`);
-        context = messages.map((item) => `${item.from} · ${item.sentAt}\n${item.text}`).join("\n\n").slice(-12_000);
+        const slackContext = messages.map((item) => `${item.from} · ${item.sentAt}\n${item.text}`).join("\n\n").slice(-10_000);
         if (target.contextDocumentId) {
           const document = await actionAdapters.notion.readDocument(target.contextDocumentId);
-          context = `${context}\n\nNotion document: ${document.title}\n${document.content}`.slice(-40_000);
-        }
+          const documentContext = `Notion document: ${document.title}\n${document.content}`.slice(-28_000);
+          context = `${slackContext}\n\n${documentContext}`;
+        } else context = slackContext;
       }
       const result = await api<Proposal>("/api/assistant/action/prepare", { prompt: requestText, items: itemsForModel(sources), target: { source: target.source, itemId: target.itemId, action: target.action }, context });
       setProposal(result);
@@ -113,7 +115,9 @@ export function TodayAction({ initialRequest = "", sources, onComplete, compact 
   async function sendFollowup() {
     const detail = draft.trim();
     if (!detail || busy) return;
-    const nextRequest = `${request}\n\nAdditional details: ${detail}`;
+    // The server retains the first 2,000 characters. Keep the latest answer
+    // inside that window so earlier conversation cannot crowd it out.
+    const nextRequest = `${request}\n\nAdditional details: ${detail}`.slice(-2_000);
     setConversation((current) => [...current, { role: "user", text: detail }]);
     setDraft("");
     setRequest(nextRequest);
@@ -158,20 +162,24 @@ export function TodayAction({ initialRequest = "", sources, onComplete, compact 
       } else if (proposal.source === "slack") {
         await actionAdapters.slack.sendMessage(proposal.itemId, String(proposal.value));
       } else if (proposal.source === "notion" && proposal.action === "createJiraTickets" && Array.isArray(proposal.value)) {
-        const created: string[] = [];
-        for (const ticket of proposal.value) {
+        const created = [...createdTickets];
+        for (const [index, ticket] of proposal.value.entries()) {
           try {
             const result = await actionAdapters.jira.createTicket(ticket);
             created.push(result.key);
           } catch (cause) {
-            setMessage(created.length ? `Created ${created.join(", ")}. Jira stopped on the next ticket: ${(cause as Error).message}` : `Jira could not create a ticket: ${(cause as Error).message}`);
-            setProposal(null);
+            setCreatedTickets(created);
+            setProposal({ ...proposal, value: proposal.value.slice(index) });
+            setMessage(`${created.length ? `Created ${created.join(", ")}. ` : ""}Could not create ${ticket.summary}: ${(cause as Error).message} ${proposal.value.length - index} ticket${proposal.value.length - index === 1 ? " remains" : "s remain"}.`);
             await Promise.all(sources.filter((source) => source.name === "jira").map((source) => source.reload()));
-            onComplete?.();
             return;
           }
         }
         setMessage(`Created ${created.length} Jira ticket${created.length === 1 ? "" : "s"}: ${created.join(", ")}.`);
+        setCreatedTickets([]);
+        setProposal(null);
+        await Promise.all(sources.filter((source) => source.name === "jira").map((source) => source.reload()));
+        return;
       }
       await Promise.all(sources.filter((source) => source.name === proposal.source || proposal.source === "notion" && source.name === "jira").map((source) => source.reload()));
       setMessage((current) => current || "Action completed.");
@@ -217,6 +225,7 @@ export function TodayAction({ initialRequest = "", sources, onComplete, compact 
         <textarea id="today-action-followup" value={draft} rows={2} disabled={busy} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendFollowup(); } }} placeholder="Add a detail or answer the Assistant…" />
         <button className="button primary today-action-send" type="button" aria-label="Send message" title="Send message" disabled={busy || !draft.trim()} onClick={() => void sendFollowup()}><Icon name="send" size={18} /></button>
       </div>}
+      {compact && onCancel && <button className="button" type="button" disabled={busy} onClick={onCancel}>Cancel action</button>}
     </section>
   );
 }

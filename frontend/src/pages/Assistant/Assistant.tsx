@@ -74,7 +74,7 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
   if (todayActionRequest !== null) {
     return (
       <div className="assistant is-running is-preparing">
-        <TodayAction initialRequest={todayActionRequest} sources={sources} compact onComplete={() => { setTodayActionRequest(null); setPrompt(""); }} />
+        <TodayAction initialRequest={todayActionRequest} sources={sources} compact onCancel={() => setTodayActionRequest(null)} onComplete={() => { setTodayActionRequest(null); setPrompt(""); }} />
       </div>
     );
   }
