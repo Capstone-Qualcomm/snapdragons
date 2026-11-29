@@ -9,6 +9,7 @@ type JiraApiOptions = {
 type JiraIssue = { key: string; fields?: Record<string, unknown> };
 type JiraSearchResult = { issues?: JiraIssue[]; nextPageToken?: string; isLast?: boolean };
 type JiraTransition = { id: string; name: string; to?: { name?: string } };
+type JiraProject = { id: string; key: string; name: string };
 type IssueSummary = {
   key: string;
   summary: string;
@@ -149,6 +150,25 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     });
   }
 
+  async function getProjects(): Promise<JiraProject[]> {
+    if (!jiraConnection.connected || !jiraConnection.cloudId) throw new Error("Jira is not connected. Connect Jira.");
+    const projects: JiraProject[] = [];
+    let startAt = 0;
+    for (let page = 0; page < 10; page += 1) {
+      const response = await jiraRequest(`/rest/api/3/project/search?startAt=${startAt}&maxResults=100`);
+      if (!response.ok) {
+        if (response.status === 401) throw new Error("Jira authorization expired. Reconnect Jira.");
+        if (response.status === 403) throw new Error("Jira denied access to projects. Check the app's Jira scopes and your permissions.");
+        throw new Error(`Jira could not load projects (${response.status}).`);
+      }
+      const result = await response.json() as { values?: Array<{ id?: string; key?: string; name?: string }>; startAt?: number; maxResults?: number; total?: number; isLast?: boolean };
+      projects.push(...(result.values ?? []).filter((project): project is { id: string; key: string; name: string } => Boolean(project.id && project.key && project.name)));
+      if (result.isLast || result.total !== undefined && projects.length >= result.total || !(result.maxResults ?? 0)) break;
+      startAt = (result.startAt ?? startAt) + result.maxResults;
+    }
+    return projects;
+  }
+
   async function getTransitions(issueKey: string): Promise<{ status: number; error: string } | { transitions: Array<{ id: string; name: string; status: string }> }> {
     const response = await jiraRequest(`/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`);
     if (!response.ok) return { status: response.status === 401 ? 401 : 502, error: await errorMessage(response) };
@@ -204,5 +224,29 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return { ok: true };
   }
 
-  return { getAssignedIssues, getTransitions, updateIssue };
+  async function createIssue(input: { projectKey: string; summary: string; description: string; issueType?: string }): Promise<{ key: string; url: string }> {
+    if (!jiraConnection.connected || !jiraConnection.cloudId) throw new Error("Jira is not connected. Connect Jira.");
+    const projectKey = input.projectKey.trim().toUpperCase();
+    const summary = input.summary.trim();
+    const issueType = (input.issueType || "Task").trim();
+    if (!/^[A-Z][A-Z0-9_]{1,19}$/.test(projectKey)) throw new Error("Enter a valid Jira project key, such as APP.");
+    if (!summary || summary.length > 255) throw new Error("A Jira ticket summary is required (up to 255 characters).");
+    if (typeof input.description !== "string" || input.description.length > 20_000) throw new Error("Ticket description must be text up to 20,000 characters.");
+    const response = await jiraRequest("/rest/api/3/issue", {
+      method: "POST",
+      body: JSON.stringify({ fields: {
+        project: { key: projectKey },
+        summary,
+        description: descriptionDocument(input.description),
+        issuetype: { name: issueType },
+      } }),
+    });
+    if (!response.ok) throw new Error(await errorMessage(response));
+    const result = await response.json() as { key?: string };
+    if (!result.key) throw new Error("Jira created the ticket but did not return its key.");
+    const site = jiraConnection.sites.find(({ id }) => id === jiraConnection.cloudId);
+    return { key: result.key, url: `${(site?.url ?? "https://jira.atlassian.com").replace(/\/$/, "")}/browse/${encodeURIComponent(result.key)}` };
+  }
+
+  return { getAssignedIssues, getProjects, getTransitions, updateIssue, createIssue };
 }
