@@ -88,6 +88,13 @@
 .today-action-followup { display: grid; justify-items: end; gap: var(--s2); padding: var(--s4) var(--s5); border: 1px solid var(--rule); border-radius: var(--card-radius); background: var(--paper); }
 .today-action-followup label { justify-self: start; font-weight: 600; }
 .today-action-followup textarea { width: 100%; min-height: 64px; padding: var(--s3); border: 1px solid var(--rule-strong); border-radius: 8px; resize: vertical; }
+.today-action-history { display: grid; align-content: start; gap: var(--s3); max-height: min(42vh, 380px); overflow-y: auto; padding: var(--s4); border: 1px solid var(--rule); border-radius: var(--card-radius); background: var(--paper); }
+.today-action-chat-message { max-width: 88%; margin: 0; padding: var(--s3) var(--s4); border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.today-action-chat-message.is-user { justify-self: end; background: var(--wash); color: var(--ink); }
+.today-action-chat-message.is-assistant { justify-self: start; background: var(--paper); color: var(--ink); border: 1px solid var(--rule); }
+.today-action-chat-compose { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--s2); padding: var(--s3); border: 1px solid var(--rule); border-radius: var(--card-radius); background: var(--paper); }
+.today-action-chat-compose textarea { min-height: 50px; max-height: 180px; padding: var(--s2) var(--s3); border: 1px solid var(--rule-strong); border-radius: 8px; resize: vertical; }
+.today-action-chat-compose .today-action-send { display: grid; width: 44px; height: 44px; min-height: 44px; padding: 0; place-items: center; border-radius: 50%; }
 .today-action > label { font-weight: 600; }
 .today-action textarea { width: 100%; min-height: 80px; padding: var(--s3); border: 1px solid var(--rule-strong); border-radius: 8px; resize: vertical; }
 .today-action-buttons { display: flex; justify-content: flex-end; }

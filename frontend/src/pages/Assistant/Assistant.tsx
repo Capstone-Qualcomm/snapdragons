@@ -37,7 +37,6 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
   const [starting, setStarting] = useState(false);
   const startingRef = useRef(false);
   const [todayActionRequest, setTodayActionRequest] = useState<string | null>(null);
-  const [todayActionBusy, setTodayActionBusy] = useState(false);
   const runToken = useRef(0);
   const now = useClock(serverNow);
 
@@ -70,18 +69,12 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
     startingRef.current = false;
     setStarting(false);
     setTodayActionRequest(null);
-    setTodayActionBusy(false);
   }
 
   if (todayActionRequest !== null) {
     return (
       <div className="assistant is-running is-preparing">
-        <TodayAction initialRequest={todayActionRequest} sources={sources} compact onBusyChange={setTodayActionBusy} onComplete={() => { setTodayActionRequest(null); setPrompt(""); }} />
-        <Ask
-          scenarios={scenarios} selected={selected} prompt={todayActionRequest} pace={pace} error={null}
-          canRun={false} waiting={null} onPick={pick} onPrompt={setPrompt} onPace={setPace}
-          onRun={() => void run()} onStop={stopStarting} compact showWorking loading={todayActionBusy}
-        />
+        <TodayAction initialRequest={todayActionRequest} sources={sources} compact onComplete={() => { setTodayActionRequest(null); setPrompt(""); }} />
       </div>
     );
   }
