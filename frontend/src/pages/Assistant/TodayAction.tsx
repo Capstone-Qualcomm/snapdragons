@@ -30,6 +30,11 @@ export function itemsForModel(sources: Source<any>[]) {
   }));
 }
 
+// Say so when a long Notion page is cut instead of dropping text silently.
+const DOCUMENT_LIMIT = 28_000;
+const clipDocument = (text: string) => ({ text: text.slice(0, DOCUMENT_LIMIT), clipped: text.length > DOCUMENT_LIMIT });
+const CLIPPED_NOTE = "This Notion page is long, so only part of it was read.";
+
 function proposalContent(proposal: Extract<Proposal, { ready: true }>): string {
   if (proposal.value === null) return "Clear estimate";
   if (proposal.action === "createJiraTickets" && Array.isArray(proposal.value)) {
@@ -75,8 +80,10 @@ export function TodayAction({ initialRequest = "", sources, onComplete, onCancel
           actionAdapters.notion.readDocument(target.itemId),
           actionAdapters.jira.getProjects(),
         ]);
-        const result = await api<Proposal>("/api/assistant/action/prepare", { prompt: requestText, items: itemsForModel(sources), target: { source: target.source, itemId: target.itemId, action: target.action }, context: `${document.title}\n\n${document.content}`, jiraProjects: projects });
+        const { text, clipped } = clipDocument(`${document.title}\n\n${document.content}`);
+        const result = await api<Proposal>("/api/assistant/action/prepare", { prompt: requestText, items: itemsForModel(sources), target: { source: target.source, itemId: target.itemId, action: target.action }, context: text, jiraProjects: projects });
         setProposal(result);
+        if (clipped) setMessage(CLIPPED_NOTE);
         if (!result.ready) setConversation((current) => [...current, { role: "assistant", text: result.question }]);
         return;
       }
@@ -85,6 +92,7 @@ export function TodayAction({ initialRequest = "", sources, onComplete, onCancel
         return;
       }
       let context = "";
+      let clippedNote = false;
       if (target.action === "reply" && target.source === "outlook") {
         const { messages } = await api<{ messages: Array<{ from: string; subject: string; receivedAt: string; content: string }> }>(`/api/outlook/messages/${encodeURIComponent(target.itemId)}/thread`);
         context = messages.map((item) => `${item.from} · ${item.receivedAt} · ${item.subject}\n${item.content}`).join("\n\n").slice(-12_000);
@@ -93,12 +101,14 @@ export function TodayAction({ initialRequest = "", sources, onComplete, onCancel
         const slackContext = messages.map((item) => `${item.from} · ${item.sentAt}\n${item.text}`).join("\n\n").slice(-10_000);
         if (target.contextDocumentId) {
           const document = await actionAdapters.notion.readDocument(target.contextDocumentId);
-          const documentContext = `Notion document: ${document.title}\n${document.content}`.slice(-28_000);
-          context = `${slackContext}\n\n${documentContext}`;
+          const full = `Notion document: ${document.title}\n${document.content}`;
+          if (full.length > DOCUMENT_LIMIT) clippedNote = true;
+          context = `${slackContext}\n\n${full.slice(-DOCUMENT_LIMIT)}`;
         } else context = slackContext;
       }
       const result = await api<Proposal>("/api/assistant/action/prepare", { prompt: requestText, items: itemsForModel(sources), target: { source: target.source, itemId: target.itemId, action: target.action }, context });
       setProposal(result);
+      if (clippedNote) setMessage(CLIPPED_NOTE);
       if (!result.ready) setConversation((current) => [...current, { role: "assistant", text: result.question }]);
       if (result.ready && result.source === "jira" && result.action === "status") {
         setTransitions([]);
