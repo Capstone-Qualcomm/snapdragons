@@ -58,6 +58,10 @@ export function TodayAction({ initialRequest = "", sources, onComplete, onCancel
 
   const prepare = useCallback(async (requestText = request) => {
     setBusy(true); setError(""); setMessage(""); setProposal(null);
+    // Progress belongs to the proposal being confirmed. A fresh preparation
+    // starts a different proposal; confirming remaining drafts does not call
+    // prepare, so its successfully created keys remain available for retry.
+    setCreatedTickets([]);
     setTransitions([]); setTransitionsLoaded(false);
     try {
       const target = await api<Target>("/api/assistant/action/prepare", { prompt: requestText, items: itemsForModel(sources) });

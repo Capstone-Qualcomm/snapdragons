@@ -49,9 +49,10 @@ describe("Assistant Today action", () => {
       const path = String(input);
       if (path.endsWith("/api/assistant/action/prepare")) {
         prepareCalls += 1;
-        return prepareCalls === 1
-          ? Response.json({ ready: true, source: "notion", itemId: "page-1", todayId: "notion:page-1@0", title: "Wishlist", action: "createJiraTickets" })
-          : Response.json({ ready: true, source: "notion", itemId: "page-1", todayId: "notion:page-1@0", title: "Wishlist", action: "createJiraTickets", value: tickets });
+        if (prepareCalls === 1 || prepareCalls === 3) {
+          return Response.json({ ready: true, source: "notion", itemId: "page-1", todayId: "notion:page-1@0", title: "Wishlist", action: "createJiraTickets" });
+        }
+        return Response.json({ ready: true, source: "notion", itemId: "page-1", todayId: "notion:page-1@0", title: "Wishlist", action: "createJiraTickets", value: prepareCalls === 2 ? tickets : [ { projectKey: "APP", summary: "New batch", description: "Details", issueType: "Task" } ] });
       }
       if (path.endsWith("/api/notion/pages/page-1/content")) return Response.json({ id: "page-1", title: "Wishlist", url: "", content: "Ideas" });
       if (path.endsWith("/api/jira/projects")) return Response.json({ projects: [{ key: "APP", name: "App" }] });
@@ -59,7 +60,8 @@ describe("Assistant Today action", () => {
     }));
     const create = vi.spyOn(actionAdapters.jira, "createTicket")
       .mockResolvedValueOnce({ key: "APP-1", url: "" })
-      .mockRejectedValueOnce(new Error("Jira rejected the ticket"));
+      .mockRejectedValueOnce(new Error("Jira rejected the ticket"))
+      .mockResolvedValueOnce({ key: "APP-4", url: "" });
     const jira = { name: "jira", items: [], reload: vi.fn() } as any;
     render(<TodayAction initialRequest="Turn wishlist into tickets" sources={[jira]} compact onComplete={completed} />);
 
@@ -72,6 +74,15 @@ describe("Assistant Today action", () => {
     expect(screen.getByText(/\[APP\] Third/)).toBeTruthy();
     expect(create).toHaveBeenCalledTimes(2);
     expect(completed).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Reply to the Assistant" }), { target: { value: "Create a different batch" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(await screen.findByText(/New batch/)).toBeTruthy();
+    const confirmNewBatch = screen.getByRole("button", { name: "Confirm action" });
+    await waitFor(() => expect(confirmNewBatch.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(confirmNewBatch);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Created 1 Jira ticket: APP-4."));
+    expect(screen.getByRole("status").textContent).not.toContain("APP-1");
     create.mockRestore();
   });
 
