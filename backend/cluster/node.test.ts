@@ -4,6 +4,7 @@ import { once } from "node:events";
 import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { networkInterfaces, tmpdir } from "node:os";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { mock, test } from "node:test";
@@ -15,6 +16,33 @@ function runNode(port: number, dataDir: string, env: Record<string, string> = {}
   return spawn(process.execPath, [fileURLToPath(new URL("./node.ts", import.meta.url)), "Q-01"], {
     env: { ...process.env, ...env, NODE_ID: "Q-01", CLUSTER_PEERS: `Q-01=http://127.0.0.1:${port}`, CLUSTER_DATA: dataDir, CLUSTER_BOOTSTRAP: "Q-01" },
   });
+}
+
+async function unusedPort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Could not allocate a test port.");
+  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  return address.port;
+}
+
+async function waitForNode(port: number) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/status`);
+      if (response.ok) return response;
+      lastError = new Error(`Node returned HTTP ${response.status}.`);
+    } catch (error) {
+      lastError = error;
+    }
+    await sleep(100);
+  }
+  throw lastError ?? new Error("Node did not become ready.");
 }
 
 // This machine's address on a network, if it has one.
@@ -47,11 +75,11 @@ test("a save reaches the disk before the rename, and the rename after it", () =>
 });
 
 test("a node only listens on loopback", { skip: !lan && "no network address to try" }, async () => {
-  const node = runNode(4981, mkdtempSync(join(tmpdir(), "node-test-")));
+  const port = await unusedPort();
+  const node = runNode(port, mkdtempSync(join(tmpdir(), "node-test-")));
   try {
-    await sleep(500);
-    assert.equal((await fetch("http://127.0.0.1:4981/status")).status, 200);
-    await assert.rejects(fetch(`http://${lan}:4981/status`, { signal: AbortSignal.timeout(1000) }));
+    assert.equal((await waitForNode(port)).status, 200);
+    await assert.rejects(fetch(`http://${lan}:${port}/status`, { signal: AbortSignal.timeout(1000) }));
   } finally {
     node.kill();
   }
@@ -59,10 +87,10 @@ test("a node only listens on loopback", { skip: !lan && "no network address to t
 
 // The gateway passes its environment on to every node, HOST included.
 test("a node stays on loopback, where its peers reach it, when HOST is set for the gateway", { skip: !lan && "no network address to try" }, async () => {
-  const node = runNode(4983, mkdtempSync(join(tmpdir(), "node-test-")), { HOST: lan! });
+  const port = await unusedPort();
+  const node = runNode(port, mkdtempSync(join(tmpdir(), "node-test-")), { HOST: lan! });
   try {
-    await sleep(500);
-    assert.equal((await fetch("http://127.0.0.1:4983/status")).status, 200);
+    assert.equal((await waitForNode(port)).status, 200);
   } finally {
     node.kill();
   }

@@ -61,6 +61,16 @@ export function createJiraServer(options: ServerOptions = {}) {
         return true;
       }
 
+      if (req.method === "GET" && url.pathname === "/api/jira/projects") {
+        try {
+          send(res, 200, { projects: await jiraApi.getProjects() });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Could not load Jira projects.";
+          send(res, message.includes("Reconnect") || message.includes("not connected") ? 401 : 502, { error: message });
+        }
+        return true;
+      }
+
       const transitionsPath = req.method === "GET" && url.pathname.match(/^\/api\/jira\/issues\/([^/]+)\/transitions$/);
       if (transitionsPath) {
         try {
@@ -76,7 +86,7 @@ export function createJiraServer(options: ServerOptions = {}) {
         return true;
       }
 
-      const issueEditPath = req.method === "POST" && url.pathname.match(/^\/api\/jira\/issues\/([^/]+)$/);
+      const issueEditPath = req.method === "POST" && url.pathname.match(/^\/api\/jira\/issues\/(?!create$)([^/]+)$/);
       if (issueEditPath) {
         try {
           const issueKey = decodeURIComponent(issueEditPath[1]);
@@ -89,6 +99,22 @@ export function createJiraServer(options: ServerOptions = {}) {
           send(res, 200, result);
         } catch (error) {
           send(res, 400, { error: error instanceof Error ? error.message : "Could not update the Jira issue." });
+        }
+        return true;
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/jira/issues/create") {
+        try {
+          const body = await readJson(req);
+          const result = await jiraApi.createIssue({
+            projectKey: typeof body.projectKey === "string" ? body.projectKey : "",
+            summary: typeof body.summary === "string" ? body.summary : "",
+            description: typeof body.description === "string" ? body.description : "",
+            issueType: typeof body.issueType === "string" ? body.issueType : "Task",
+          });
+          send(res, 201, result);
+        } catch (error) {
+          send(res, 400, { error: error instanceof Error ? error.message : "Could not create the Jira issue." });
         }
         return true;
       }
