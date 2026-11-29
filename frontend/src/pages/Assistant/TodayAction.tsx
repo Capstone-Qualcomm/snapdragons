@@ -194,7 +194,10 @@ export function TodayAction({ initialRequest = "", sources, onComplete, compact 
         </div>
       </>}
       {busy && !compact && !proposal?.ready && <p className="today-action-message" role="status">Preparing the proposed action…</p>}
-      {error && <p className="today-action-message is-error" role="alert">{error}</p>}
+      {error && <>
+        <p className="today-action-message is-error" role="alert">{error}</p>
+        {compact && <button className="button" type="button" disabled={busy} onClick={() => void prepare()}>{busy ? "Working…" : "Retry"}</button>}
+      </>}
       {message && <p className="today-action-message" role="status">{message}</p>}
       {proposal && !proposal.ready && !compact && <p className="today-action-message" role="status">{proposal.question}</p>}
       {compact && <div className="today-action-history" ref={historyRef} aria-label="Assistant conversation" aria-live="polite">
