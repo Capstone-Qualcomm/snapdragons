@@ -10,6 +10,8 @@ export type NotionPage = {
   url: string;
 };
 
+export type NotionPageContent = NotionPage & { content: string };
+
 type SearchPage = {
   object?: string;
   id?: string;
@@ -104,5 +106,58 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
     return pages;
   }
 
-  return { getPages };
+  // Read the blocks in a shared page for Assistant actions. Content is fetched on
+  // demand and is never added to the Documents listing response.
+  async function getPageContent(pageId: string): Promise<NotionPageContent> {
+    if (!notionConnection.connected || !notionConnection.token) {
+      throw new Error("Notion is not connected. Connect Notion.");
+    }
+    const pages = await getPages();
+    const page = pages.find((candidate) => candidate.id === pageId);
+    if (!page) throw new Error("That Notion page is not shared with this connection. Refresh Documents and try again.");
+
+    async function readBlocks(parentId: string, depth: number): Promise<string[]> {
+      if (depth > 5) return [];
+      const lines: string[] = [];
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const request = async (forceRefresh = false) => {
+          const accessToken = await getAccessToken(forceRefresh);
+          const query = new URLSearchParams({ page_size: String(pageSize), ...(cursor ? { start_cursor: cursor } : {}) });
+          return fetchImpl(`https://api.notion.com/v1/blocks/${encodeURIComponent(parentId)}/children?${query}`, {
+            headers: { Accept: "application/json", "Notion-Version": notionVersion, Authorization: `Bearer ${accessToken}` },
+          });
+        };
+        let response = await request();
+        if (response.status === 401) response = await request(true);
+        if (!response.ok) {
+          if (response.status === 401) throw new Error("Notion authorization expired. Reconnect Notion.");
+          if (response.status === 403) throw new Error("Notion denied access to this page. Check the pages shared with this connection.");
+          throw new Error(`Notion could not read this page (${response.status}).`);
+        }
+        const result = await response.json() as { results?: Array<Record<string, unknown>>; has_more?: boolean; next_cursor?: string | null };
+        for (const block of result.results ?? []) {
+          const type = typeof block.type === "string" ? block.type : "";
+          const value = block[type] as { rich_text?: Array<{ plain_text?: string; text?: { content?: string } }>; title?: Array<{ plain_text?: string; text?: { content?: string } }> } | undefined;
+          const text = [...(value?.rich_text ?? []), ...(value?.title ?? [])].map((part) => part.plain_text ?? part.text?.content ?? "").join("").trim();
+          if (text) lines.push(text);
+          if (block.has_children === true && typeof block.id === "string") lines.push(...await readBlocks(block.id, depth + 1));
+          if (lines.join("\n").length >= 50_000) break;
+        }
+        if (lines.join("\n").length >= 50_000) break;
+        if (result.has_more && !result.next_cursor) throw new Error("Notion indicated more page content without returning a cursor.");
+        const next = result.has_more ? result.next_cursor ?? undefined : undefined;
+        if (!next) break;
+        if (seen.has(next)) throw new Error("Notion returned a repeated content cursor. Try again.");
+        seen.add(next);
+        cursor = next;
+      } while (cursor);
+      return lines;
+    }
+
+    return { ...page, content: (await readBlocks(pageId, 0)).join("\n").slice(0, 50_000) };
+  }
+
+  return { getPages, getPageContent };
 }
