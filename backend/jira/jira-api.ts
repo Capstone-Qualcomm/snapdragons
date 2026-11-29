@@ -163,8 +163,9 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
       }
       const result = await response.json() as { values?: Array<{ id?: string; key?: string; name?: string }>; startAt?: number; maxResults?: number; total?: number; isLast?: boolean };
       projects.push(...(result.values ?? []).filter((project): project is { id: string; key: string; name: string } => Boolean(project.id && project.key && project.name)));
-      if (result.isLast || result.total !== undefined && projects.length >= result.total || !(result.maxResults ?? 0)) break;
-      startAt = (result.startAt ?? startAt) + result.maxResults;
+      const pageSize = result.maxResults ?? 0;
+      if (result.isLast || result.total !== undefined && projects.length >= result.total || pageSize === 0) break;
+      startAt = (result.startAt ?? startAt) + pageSize;
     }
     return projects;
   }
