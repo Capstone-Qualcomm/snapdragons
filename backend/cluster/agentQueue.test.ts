@@ -379,6 +379,25 @@ test("a write nobody decides on in a day, or approved and never run, is turned d
   assert.deepEqual(continuation.agent!.decision, { tool: "jira.update_issue", args: { status: "Done", key: "X-1" }, approved: false, outcome: "No decision in a day." });
 });
 
+test("stopping an agent job drops its unfinished steps and closes the write it was waiting on", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: propose });
+
+  const stopped = q.cancel("J-1")!;
+  assert.equal(stopped.agent!.error, "Stopped before it finished.");
+  assert.deepEqual(q.queue.state().tasks.map((task) => task.id), ["T-1"]);
+  assert.equal(q.action("A-1").status, "rejected");
+  assert.equal(q.decide("A-1", true), null);
+  assert.equal(q.cancel("J-1"), null);
+
+  q.submit();
+  q.claim("Q-03");
+  q.cancel("J-2");
+  assert.equal(q.turn("Q-03", "T-4", 1), false);
+});
+
 test("every step of a job is told when it was asked and from which time zone, the same on a part and after a takeover", () => {
   const q = testQueue();
   q.tick(1_764_533_100_000);

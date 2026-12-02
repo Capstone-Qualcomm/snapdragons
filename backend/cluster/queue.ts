@@ -291,6 +291,7 @@ export function createQueue() {
   // Stop: the plan's unfinished steps are dropped, so a board still on one finds it gone when it reports.
   function cancel(id: string, at: number): Job | null {
     const job = data.jobs.find((entry) => entry.id === id);
+    if (job?.agent) return agents.cancel(job, at);
     if (!job?.plan || job.doneAt !== null) return null;
     data.tasks = data.tasks.filter((task) => task.job !== id || task.status === "done");
     job.plan.error = "Stopped before it finished.";
@@ -300,11 +301,29 @@ export function createQueue() {
     return job;
   }
 
-  // Finished refreshes go first; the last plans stay so their results can still be read.
+  // Finished refreshes go first; the last plans and agent jobs stay so their results can still be read.
   function trimJobs(): void {
     const plans = data.jobs.filter((job) => job.plan).slice(-KEEP_PLANS).map((job) => job.id);
-    const oldestDone = data.jobs.findIndex((old) => old.doneAt !== null && !plans.includes(old.id));
-    if (data.jobs.length > KEEP_JOBS && oldestDone !== -1) data.jobs.splice(oldestDone, 1);
+    const kept = [...plans, ...agents.kept()];
+    const oldestDone = data.jobs.findIndex((old) => old.doneAt !== null && !kept.includes(old.id));
+    if (data.jobs.length > KEEP_JOBS && oldestDone !== -1) {
+      const [old] = data.jobs.splice(oldestDone, 1);
+      // An agent job's steps hold its whole transcript, so they and its writes go with it.
+      if (old.agent) {
+        data.tasks = data.tasks.filter((task) => task.job !== old.id);
+        data.actions = data.actions.filter((record) => record.job !== old.id);
+      }
+    }
+  }
+
+  // Old finished steps are dropped, all the excess at once, so a burst of steps cannot leave old ones
+  // piling up. A running plan's later stages read its earlier steps' outputs, so those are never
+  // dropped, and neither are the steps of a running or recent agent job.
+  function trimTasks(): void {
+    const plans = data.jobs.filter((entry) => entry.plan);
+    const kept = new Set([...plans.slice(-KEEP_PLANS), ...plans.filter((entry) => entry.doneAt === null)].map((entry) => entry.id).concat(agents.kept()));
+    const finished = data.tasks.filter((candidate) => candidate.status === "done" && !kept.has(candidate.job ?? ""));
+    for (const old of finished.slice(0, Math.max(0, finished.length - KEEP_DONE))) data.tasks.splice(data.tasks.indexOf(old), 1);
   }
 
   function addAgent(command: AgentCommand, at: number): Job | null {
@@ -377,12 +396,7 @@ export function createQueue() {
       log(at, `${job.id} done in ${((at - job.queuedAt) / 1000).toFixed(1)} s on ${job.nodes} nodes`);
     }
 
-    // A running plan's later stages read its earlier steps' outputs, so those are never dropped.
-    const plans = data.jobs.filter((entry) => entry.plan);
-    const kept = new Set([...plans.slice(-KEEP_PLANS), ...plans.filter((entry) => entry.doneAt === null)].map((entry) => entry.id));
-    const finished = data.tasks.filter((candidate) => candidate.status === "done" && !kept.has(candidate.job ?? ""));
-    // All the excess at once, so a burst of steps cannot leave old ones piling up.
-    for (const old of finished.slice(0, Math.max(0, finished.length - KEEP_DONE))) data.tasks.splice(data.tasks.indexOf(old), 1);
+    trimTasks();
     return task;
   }
 
@@ -459,8 +473,12 @@ export function createQueue() {
         return expire(worker, at);
       case "leave":
         return leave(worker, at);
-      case "turn":
-        return agents.turn(command as unknown as TurnCommand, at);
+      case "turn": {
+        const accepted = agents.turn(command as unknown as TurnCommand, at);
+        // A turn can finish a step, the way complete() does for other steps.
+        trimTasks();
+        return accepted;
+      }
       case "decide":
         return agents.decide(command as unknown as DecideCommand, at);
       case "action":
