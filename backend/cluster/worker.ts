@@ -1,9 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import type { AgentContext, LoopDeps, ToolSpec } from "./agent.ts";
+import { Gone, runStep } from "./agentLoop.ts";
+import { complete } from "./llm.ts";
 import { plural } from "./plan.ts";
 import type { Found, Json, SkillContext, StepOutput } from "./plan.ts";
 import type { ClaimResult, Task } from "./queue.ts";
 import { runSkill } from "./scenarios/index.ts";
-import { query } from "./services.ts";
+import { ask, query } from "./services.ts";
 
 // What one of a source's items is called in a step's result: "Loaded 12 Slack messages".
 export const ITEMS: Record<string, string> = { jira: "Jira ticket", slack: "Slack message", github: "GitHub issue", outlook: "Outlook message", teams: "Teams message" };
@@ -33,6 +36,68 @@ async function outputOf(task: Task, context: SkillContext): Promise<StepOutput |
   }
 }
 
+// What an agent step reaches outside the cluster: the model, and the job's tools, which the gateway
+// runs as the person who asked. cap is the gateway's handle for the job's tools.
+export type AgentServices = {
+  model: LoopDeps["model"];
+  manifest: (cap: string, signal: AbortSignal) => Promise<ToolSpec[]>;
+  tool: (cap: string, name: string, args: Record<string, Json>, signal: AbortSignal) => Promise<{ ok: boolean; text: string }>;
+};
+
+type Answer = { ok?: boolean; text?: string; tools?: ToolSpec[]; error?: string };
+
+// A gateway answer the step cannot get past: the job's handle is gone (410), which ends the job, or
+// the gateway is down, restarting or busy, which throws with its status so the step's loop tries
+// again after a pause. null for any other refusal.
+function unavailable(status: number, body: Answer): Error | null {
+  if (status === 410) return new Gone(body.error ?? "This job's access to the person's apps has ended.");
+  if (status >= 500 || status === 429) return new Error(`${body.error ?? "The gateway could not answer"} (HTTP ${status}).`);
+  return null;
+}
+
+// The tools the gateway runs for this job's handle.
+async function listTools(cap: string, signal: AbortSignal): Promise<ToolSpec[]> {
+  const { status, body } = await ask<Answer>("GET", `/tools?cap=${encodeURIComponent(cap)}`, undefined, signal);
+  if (status === 200 && Array.isArray(body.tools)) return body.tools;
+  throw unavailable(status, body) ?? new Error(body.error ?? `The gateway would not list the tools (HTTP ${status}).`);
+}
+
+// A read tool, run by the gateway. Any other refusal (a tool this job may not use) goes back to the
+// model, which can try another way.
+async function useTool(cap: string, name: string, args: Record<string, Json>, signal: AbortSignal): Promise<{ ok: boolean; text: string }> {
+  const { status, body } = await ask<Answer>("POST", `/tools/${encodeURIComponent(name)}`, { cap, args }, signal);
+  if (status === 200) return { ok: body.ok === true, text: body.text ?? "" };
+  const failure = unavailable(status, body);
+  if (failure) throw failure;
+  return { ok: false, text: body.error ?? `The tool call was refused (HTTP ${status}).` };
+}
+
+const SERVICES: AgentServices = {
+  // Room for a whole answer, which the prompt asks to keep under about 4,000 characters.
+  model: (messages, signal) => complete(messages, 2500, undefined, signal),
+  manifest: listTools,
+  tool: useTool,
+};
+
+// What an agent step's loop works with. Each turn the queue takes moves the step's bar, out of the
+// turns the step may take, so the bar shows work done rather than time spent.
+function loopDeps(services: AgentServices, call: WorkerOptions["call"], id: string, task: Task, context: AgentContext, report: (progress: number) => void): LoopDeps {
+  let taken = task.turns!.length;
+  // A step taken over with its budget used up still has its one answering turn to show.
+  const budget = Math.max(1, taken + context.turnsLeft);
+  report(taken / budget);
+  return {
+    model: services.model,
+    manifest: (signal) => services.manifest(context.cap, signal),
+    tool: (name, args, signal) => services.tool(context.cap, name, args, signal),
+    commit: async (turn) => {
+      const mine = (await call({ type: "turn", worker: id, task: task.id, ...turn })) === true;
+      if (mine) report(++taken / budget);
+      return mine;
+    },
+  };
+}
+
 type WorkerOptions = {
   id: string;
   // Sends a queue command to the cluster and resolves with the queue's answer.
@@ -42,14 +107,16 @@ type WorkerOptions = {
   pollMs?: number;
   heartbeatMs?: number;
   signal?: AbortSignal;
+  // The model and tools for agent steps; a test gives scripted ones.
+  services?: AgentServices;
 };
 
 // The work loop each node runs next to its Raft peer. It returns when the queue
 // tells it to leave, after a Remove.
-export async function runWorker({ id, call, workMs = 1000, pollMs = 500, heartbeatMs = 500, signal }: WorkerOptions): Promise<void> {
+export async function runWorker({ id, call, workMs = 1000, pollMs = 500, heartbeatMs = 500, signal, services = SERVICES }: WorkerOptions): Promise<void> {
   while (!signal?.aborted) {
     try {
-      const { task, leave } = (await call({ type: "claim", worker: id })) as ClaimResult;
+      const { task, leave, agent } = (await call({ type: "claim", worker: id })) as ClaimResult;
       if (leave) return;
       if (!task) {
         await sleep(pollMs, undefined, { signal });
@@ -97,6 +164,12 @@ export async function runWorker({ id, call, workMs = 1000, pollMs = 500, heartbe
       const silence = () => clearInterval(beat);
       stepSignal.addEventListener("abort", silence, { once: true });
       try {
+        // An agent step is real work turn by turn, so it takes as long as it takes. It stops by itself
+        // once the step is dropped, and its last turn finishes it in the queue.
+        if (agent) {
+          await runStep(task, agent, loopDeps(services, call, id, task, agent, report), stepSignal);
+          continue;
+        }
         // A live skill can take many seconds, so the node stops waiting on it once the step is dropped.
         const stop = new Promise<never>((_, reject) => stepSignal.addEventListener("abort", () => reject(stepSignal.reason), { once: true }));
         output = await Promise.race([outputOf(task, { partial: (task.partial as Json) ?? null, report }), stop]);
@@ -117,6 +190,10 @@ export async function runWorker({ id, call, workMs = 1000, pollMs = 500, heartbe
         }
       }
     } catch {
+      // No leader to ask, or a step that threw (an agent step only throws on a bug: everything it
+      // expects ends in a turn). The step is still held, and the next claim hands it back to the
+      // queue, so this pause is what keeps a step that throws every time to one claim per pollMs
+      // until its job's deadline ends it.
       if (signal?.aborted) break;
       await sleep(pollMs);
     }
