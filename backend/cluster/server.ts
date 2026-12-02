@@ -97,6 +97,27 @@ const EMPTY_QUEUE: QueueState = { tasks: [], jobs: [], workers: [], terms: [], e
 // The browser's sign-in, from the sid cookie every source backend sets.
 const sidOf = (req: IncomingMessage) => req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
 
+// How often each browser may do one thing: at most limit times in any minute. Past a thousand browsers,
+// those idle for a minute are forgotten, so a flood of sessions cannot grow the map for ever.
+function perMinute(limit: number) {
+  const calls = new Map<string, number[]>();
+  const recent = (key: string, now: number) => (calls.get(key) ?? []).filter((at) => now - at < 60_000);
+  return {
+    allows: (key: string) => recent(key, Date.now()).length < limit,
+    add(key: string): void {
+      const now = Date.now();
+      if (calls.size > 1000) {
+        for (const other of [...calls.keys()]) {
+          const live = recent(other, now);
+          if (live.length) calls.set(other, live);
+          else calls.delete(other);
+        }
+      }
+      calls.set(key, [...recent(key, now), now]);
+    },
+  };
+}
+
 // A private job (a question about someone's own work) carries their items, questions and answer. Everyone but the
 // browser that asked sees it as a job that is running, with nothing of what it is about.
 export function hidePrivateJobs<S extends QueueState>(state: S, owners: Map<string, string>, sid: string | undefined): S {
@@ -128,9 +149,10 @@ export function createClusterServer(options: ServerOptions = {}) {
   let auto = options.auto ?? false;
   let submitting = false;
   let activeRankings = 0;
+  const rankings = perMinute(RANK_REQUESTS_PER_MINUTE);
+  const assistantCalls = perMinute(ASSISTANT_REQUESTS_PER_MINUTE);
   // Who asked for each private job (their sid), so only they see its items and answer. Oldest forgotten first.
   const owners = new Map<string, string>();
-  const rankingRequests = new Map<string, number[]>();
   const assistantRequests = new Map<string, number[]>();
   // The last members and queue seen, so a cluster with every node down still shows who is missing and what they were doing.
   let lastMembers: string[] = [];
@@ -525,7 +547,6 @@ export function createClusterServer(options: ServerOptions = {}) {
         // a caller-controlled ranking request.
         const who = guard(req, "Connect a source before requesting list ranking.");
         if ("refused" in who) return send(res, ...who.refused);
-        const { sid } = who;
         let body: Record<string, unknown>;
         try {
           body = await readBody(req, 2_500_000);
@@ -554,19 +575,9 @@ export function createClusterServer(options: ServerOptions = {}) {
                 : { kind: item.kind, from: short(item.from), channel: short(item.channel), text: short(item.text) };
           return { id: item.id, source: item.source, updatedAt: item.at, ...values };
         });
-        const now = Date.now();
-        if (rankingRequests.size > 1000) {
-          for (const [session, calls] of rankingRequests) {
-            const live = calls.filter((at) => now - at < 60_000);
-            if (live.length) rankingRequests.set(session, live);
-            else rankingRequests.delete(session);
-          }
-        }
-        const recent = (rankingRequests.get(sid) ?? []).filter((at) => now - at < 60_000);
-        if (recent.length >= RANK_REQUESTS_PER_MINUTE) return send(res, 429, { error: "Ranking is limited to 6 requests per minute. Try again shortly." });
+        if (!rankings.allows(who.sid)) return send(res, 429, { error: "Ranking is limited to 6 requests per minute. Try again shortly." });
         if (activeRankings >= MAX_CONCURRENT_RANKINGS) return send(res, 429, { error: "The ranking service is busy. Try again shortly." });
-        recent.push(now);
-        rankingRequests.set(sid, recent);
+        rankings.add(who.sid);
         activeRankings++;
         const controller = new AbortController();
         const onClose = () => { if (!res.writableFinished) controller.abort(); };
@@ -634,12 +645,9 @@ export function createClusterServer(options: ServerOptions = {}) {
       if (post && url.pathname === "/api/assistant/route") {
         const who = guard(req, "Connect a source before using Assistant actions.");
         if ("refused" in who) return send(res, ...who.refused);
-        const { sid } = who;
-        const now = Date.now();
-        const recent = (assistantRequests.get(sid) ?? []).filter((at) => now - at < 60_000);
-        if (recent.length >= ASSISTANT_REQUESTS_PER_MINUTE) return send(res, 429, { error: "Assistant is limited to 100 requests per minute. Try again shortly." });
+        if (!assistantCalls.allows(who.sid)) return send(res, 429, { error: "Assistant is limited to 100 requests per minute. Try again shortly." });
         if (activeRankings >= MAX_CONCURRENT_RANKINGS) return send(res, 429, { error: "The model service is busy. Try again shortly." });
-        recent.push(now); assistantRequests.set(sid, recent); activeRankings++;
+        assistantCalls.add(who.sid); activeRankings++;
         try {
         const body = await readBody(req, 10_000);
         const prompt = typeof body.prompt === "string" ? body.prompt.trim().slice(0, 2_000) : "";
@@ -657,12 +665,9 @@ export function createClusterServer(options: ServerOptions = {}) {
       if (post && url.pathname === "/api/assistant/action/prepare") {
         const who = guard(req, "Connect a source before using Assistant actions.");
         if ("refused" in who) return send(res, ...who.refused);
-        const { sid } = who;
-        const now = Date.now();
-        const recent = (assistantRequests.get(sid) ?? []).filter((at) => now - at < 60_000);
-        if (recent.length >= ASSISTANT_REQUESTS_PER_MINUTE) return send(res, 429, { error: "Assistant is limited to 100 requests per minute. Try again shortly." });
+        if (!assistantCalls.allows(who.sid)) return send(res, 429, { error: "Assistant is limited to 100 requests per minute. Try again shortly." });
         if (activeRankings >= MAX_CONCURRENT_RANKINGS) return send(res, 429, { error: "The model service is busy. Try again shortly." });
-        recent.push(now); assistantRequests.set(sid, recent); activeRankings++;
+        assistantCalls.add(who.sid); activeRankings++;
         try {
         const body = await readBody(req, 2_500_000);
         const prompt = typeof body.prompt === "string" ? body.prompt.trim().slice(0, 2_000) : "";
