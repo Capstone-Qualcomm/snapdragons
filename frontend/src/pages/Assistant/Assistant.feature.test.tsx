@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 
 const now = 1_000_000;
@@ -396,5 +396,350 @@ describe("Assistant: report", () => {
     expect(screen.getByText("Know the product: Pathfinder.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Run another job" }));
     expect(screen.getByRole("heading", { name: "What should I take care of?" })).toBeTruthy();
+  });
+});
+
+describe("Assistant: agent jobs", () => {
+  const PROMPT = "What is blocking me this week across Jira, GitHub and Slack?";
+  const limits = { turns: 40, stepTurns: 12, steps: 8, fanout: 6, deadlineMs: 900_000 };
+  const agentJob = (agent: Record<string, unknown> = {}, fields: Record<string, unknown> = {}) => ({ id: "J-12", name: PROMPT, queuedAt: now - 20_000, doneAt: null, nodes: null, agent: { prompt: PROMPT, tools: ["slack.messages"], limits, turns: 1, steps: 1, waitingSince: null, result: null, ...agent }, ...fields });
+  // An agent step as the shared cluster state carries it: how many turns, never the turns themselves.
+  const agentStep = (id: string, fields: Record<string, unknown> = {}) => ({ id, input: `Work out: ${PROMPT}`, kind: "agent", label: "Work it out", status: "claimed", worker: "Q-02", assignee: "Q-02", after: [], lostBy: [], job: "J-12", progress: 0, budget: 12, turnCount: 1, runs: [run("Q-02", { start: now - 9000 })], ...fields });
+  const reply = (thought: string) => JSON.stringify({ thought, action: { type: "tool", tool: "slack.messages", args: {} } });
+  const turn = (n: number, fields: Record<string, unknown> = {}) => ({ n, run: 1, worker: "Q-02", kind: "tool", tool: "slack.messages", ok: true, reply: reply(`Thought ${n}`), observation: `Seen ${n}`, ms: 800, ...fields });
+  // Every board up, so no step is shown as lost unless a test says so.
+  const allUp = [node("Q-01", { role: "orchestrator" }), node("Q-02"), node("Q-03"), node("Q-04")];
+  const agentCluster = (jobs: unknown[], tasks: unknown[], fields: Record<string, unknown> = {}) => cluster({ jobs, tasks, nodes: allUp, ...fields });
+
+  const COMMENT = "Thanks for the report.\n<script>window.hacked = true</script>\n\nI'll look at it today.";
+  const proposal = (fields: Record<string, unknown> = {}) => ({ id: "A-3", gate: "T-2", tool: "github.comment", args: { repository: "team/app", number: 15, body: COMMENT }, why: "Maya asked for an update on the bug.", sha: "sha-1", status: "proposed", proposedAt: now, ...fields });
+  // A job waiting at its gate for the comment above.
+  const waitingState = () => agentCluster([agentJob({ waitingSince: now - 1000, turns: 2, steps: 2 })], [
+    agentStep("T-1", { status: "done", turnCount: 2, runs: [run("Q-02", { start: now - 9000, end: now - 2000, to: 1, outcome: "done" })] }),
+    agentStep("T-2", { kind: "gate", label: "Approval", status: "queued", worker: null, runs: [], turnCount: undefined, budget: undefined }),
+    agentStep("T-3", { label: "Continue", status: "queued", worker: null, after: ["T-2"], runs: [], turnCount: 0 }),
+  ]);
+  const waitingDetail = (action = proposal()) => ({
+    job: agentJob({ waitingSince: now - 1000, turns: 2, steps: 2 }),
+    steps: [
+      agentStep("T-1", { status: "done", turns: [turn(1, { tool: "github.my_issues", reply: reply("Find the issue") }), turn(2, { kind: "propose", tool: "github.comment", ok: undefined, observation: undefined })] }),
+      agentStep("T-2", { kind: "gate", label: "Approval", status: "queued", worker: null, runs: [] }),
+      agentStep("T-3", { label: "Continue", status: "queued", worker: null, after: ["T-2"], runs: [], turns: [] }),
+    ],
+    actions: [action],
+  });
+
+  type Call = { path: string; method: string; body: unknown };
+  let calls: Call[];
+  let state: unknown;
+  // The owner's detail of J-12, or the gateway's answer when it is not theirs to read.
+  let detail: unknown;
+  let post: (path: string, body: unknown) => Response | Promise<Response>;
+
+  beforeEach(() => {
+    calls = [];
+    state = agentCluster([], []);
+    detail = Response.json({ error: "No such job." }, { status: 404 });
+    post = (path) => path.endsWith("/api/assistant/route") ? Response.json({ destination: "agent" }) : Response.json({ job: { id: "J-12" } }, { status: 201 });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = String(url).replace(/^\/snapdragons/, "");
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ path, method, body });
+      if (method === "POST") return post(path, body);
+      if (path === "/api/assistant/scenarios") return Response.json({ scenarios });
+      if (path === "/api/assistant/jobs/J-12") return detail instanceof Response ? detail.clone() : Response.json(detail);
+      const source = path.match(/^\/api\/(\w+)\/connection$/)?.[1];
+      if (source) return Response.json({ [source]: { configured: false, connected: false, enabled: false } });
+      if (path === "/api/cluster/state") return Response.json(state);
+      return Response.json({ error: "Not found" }, { status: 404 });
+    }));
+  });
+
+  function open() {
+    window.history.replaceState({}, "", "/assistant");
+    return render(<App />);
+  }
+
+  const detailGets = () => calls.filter((call) => call.method === "GET" && call.path === "/api/assistant/jobs/J-12").length;
+  const decisions = () => calls.filter((call) => call.path.endsWith("/decide"));
+  const narration = () => screen.getByRole("region", { name: "Cluster" }).querySelector(".narration")?.textContent;
+  // Long enough for the page's next poll of the cluster state.
+  const nextPoll = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 700)); });
+
+  it("follows the agent job a typed request started, drawn on the boards like any job", async () => {
+    post = (path) => {
+      if (path.endsWith("/api/assistant/route")) return Response.json({ destination: "agent" });
+      state = agentCluster([agentJob()], [agentStep("T-1")]);
+      return Response.json({ job: { id: "J-12" } }, { status: 201 });
+    };
+    open();
+    const prompt = await screen.findByRole("textbox", { name: "Job" });
+    // Speed paces the demo scenarios only.
+    expect(screen.queryByRole("combobox")).toBeNull();
+    fireEvent.change(prompt, { target: { value: PROMPT } });
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+
+    const stage = await screen.findByRole("region", { name: "Cluster" });
+    expect(calls.filter((call) => call.method === "POST").map((call) => call.path)).toEqual(["/api/assistant/route", "/api/assistant/run"]);
+    expect(screen.getByRole("list", { name: "Plan" }).querySelector("[aria-current=step]")?.textContent).toBe("Work it out");
+    expect(within(stage).getByLabelText("Orchestrator").textContent).toContain("Work it out · Board 2");
+    const board2 = within(stage).getByRole("group", { name: "Board 2" });
+    expect(within(board2).getByText("Work it out")).toBeTruthy();
+    expect(within(board2).getByText("Taking turns · 1/12")).toBeTruthy();
+    expect(screen.getByText(`“${PROMPT}”`)).toBeTruthy();
+  });
+
+  it("draws an agent job from the cluster state alone, when its detail cannot be read", async () => {
+    // No plan anywhere in the state: everything the page draws comes through the adapter.
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    open();
+    await screen.findByRole("region", { name: "Cluster" });
+    await waitFor(() => expect(narration()).toBe("Board 2 on work it out"));
+    expect(detailGets()).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: /Show turns/ })).toBeNull();
+  });
+
+  it("never follows someone else's agent job, even one waiting for their approval", async () => {
+    state = agentCluster([{ ...agentJob({ prompt: "Private", waitingSince: now }), name: "Private", private: true }], [agentStep("T-1", { input: "Private" })]);
+    open();
+    expect(await screen.findByRole("heading", { name: "What should I take care of?" })).toBeTruthy();
+    await nextPoll();
+    expect(detailGets()).toBe(0);
+  });
+
+  it("reads the job's turns only when the cluster state shows it changed, and shows new ones as they land", async () => {
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    detail = { job: agentJob(), steps: [agentStep("T-1", { turns: [turn(1)] })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Show turns (1)" }));
+    expect(screen.getByText("Thought 1")).toBeTruthy();
+    const gets = detailGets();
+    await nextPoll();
+    expect(detailGets()).toBe(gets);
+
+    state = agentCluster([agentJob({ turns: 2 })], [agentStep("T-1", { turnCount: 2 })]);
+    detail = { job: agentJob({ turns: 2 }), steps: [agentStep("T-1", { turns: [turn(1), turn(2, { tool: "jira.my_issues", ok: false })] })], actions: [] };
+    expect(await screen.findByText("Thought 2")).toBeTruthy();
+    expect(screen.getByText("Read your open Jira issues")).toBeTruthy();
+    expect(screen.getByText("Failed")).toBeTruthy();
+  });
+
+  it("keeps the turns on screen when reading them again fails", async () => {
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    detail = { job: agentJob(), steps: [agentStep("T-1", { turns: [turn(1)] })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Show turns (1)" }));
+    detail = Response.json({ error: "Cluster unavailable." }, { status: 503 });
+    state = agentCluster([agentJob({ turns: 2 })], [agentStep("T-1", { turnCount: 2 })]);
+    const gets = detailGets();
+    await waitFor(() => expect(detailGets()).toBeGreaterThan(gets));
+    expect(screen.getByText("Thought 1")).toBeTruthy();
+  });
+
+  it("shows a three-way split as a stage of parts, one board on each", async () => {
+    const part = (id: string, board: string, label: string) => agentStep(id, { child: true, label, input: label, worker: board, assignee: board, budget: 4, runs: [run(board, { start: now - 9000 })] });
+    state = agentCluster([agentJob({ steps: 5 })], [
+      agentStep("T-1", { status: "done", runs: [run("Q-02", { start: now - 15_000, end: now - 10_000, to: 1, outcome: "done" })] }),
+      part("T-2", "Q-02", "Jira"),
+      part("T-3", "Q-03", "GitHub"),
+      part("T-4", "Q-04", "Slack"),
+      agentStep("T-5", { label: "Put it together", status: "queued", worker: null, after: ["T-2", "T-3", "T-4"], runs: [], turnCount: 0 }),
+    ]);
+    open();
+    const stage = await screen.findByRole("region", { name: "Cluster" });
+    const plan = screen.getByRole("list", { name: "Plan" });
+    expect([...plan.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["Work it out", "Parts", "Put it together"]);
+    expect(plan.querySelector("[aria-current=step]")?.textContent).toBe("Parts");
+    expect(within(stage).getByLabelText("Orchestrator").textContent).toContain("Split into 3 · 0 back");
+    expect(["Board 2", "Board 3", "Board 4"].map((name) => within(within(stage).getByRole("group", { name })).getByText(/^(Jira|GitHub|Slack)$/).textContent)).toEqual(["Jira", "GitHub", "Slack"]);
+  });
+
+  it("says when another board took a step over from one that died", async () => {
+    state = agentCluster([agentJob({ turns: 3 })], [agentStep("T-1", {
+      lostBy: ["Q-04"],
+      turnCount: 3,
+      runs: [run("Q-04", { start: now - 9000, end: now - 6000, outcome: "lost" }), run("Q-02", { start: now - 5000 })],
+    })], { nodes: [node("Q-01", { role: "orchestrator" }), node("Q-02"), node("Q-03"), node("Q-04", { up: false, role: undefined })] });
+    open();
+    const stage = await screen.findByRole("region", { name: "Cluster" });
+    expect(within(within(stage).getByRole("group", { name: "Board 4" })).getByText("Down · given to Board 2")).toBeTruthy();
+    expect(within(screen.getByRole("list", { name: "Log" })).getByText("Orchestrator gave Board 4's “Work it out” to Board 2")).toBeTruthy();
+  });
+
+  it("shows every argument of a proposal as text, and approves it exactly once", async () => {
+    state = waitingState();
+    detail = waitingDetail();
+    open();
+    const card = await screen.findByRole("region", { name: "Comment on a GitHub issue" });
+    expect(within(card).getByText("Why: Maya asked for an update on the bug.")).toBeTruthy();
+    const values = [...within(card).getByLabelText("What will be sent").querySelectorAll("dd")].map((dd) => dd.textContent);
+    expect(values).toEqual(["team/app", "15", COMMENT]);
+    expect(document.querySelector("script")).toBeNull();
+    expect(narration()).toBe("Waiting for your approval");
+    expect(screen.getByRole("list", { name: "Plan" }).querySelector("[aria-current=step]")?.textContent).toBe("Approve");
+    expect(screen.getByRole("button", { name: "Waiting for you" })).toBeTruthy();
+
+    let answer!: (response: Response) => void;
+    post = () => new Promise((resolve) => { answer = resolve; });
+    const approve = within(card).getByRole("button", { name: "Approve" });
+    fireEvent.click(approve);
+    fireEvent.click(approve);
+    expect(decisions()).toHaveLength(1);
+    expect(decisions()[0]).toMatchObject({ path: "/api/assistant/actions/A-3/decide", body: { approve: true, sha: "sha-1" } });
+    expect((approve as HTMLButtonElement).disabled).toBe(true);
+    expect((within(card).getByRole("button", { name: "Reject" }) as HTMLButtonElement).disabled).toBe(true);
+    // Nothing changes until the server answers.
+    expect(within(card).getByText("Waiting for your decision. Nothing has been sent.")).toBeTruthy();
+
+    await act(async () => answer(Response.json({ action: proposal({ status: "done", outcome: "Commented on team/app#15." }) })));
+    expect(await within(card).findByText("Done: Commented on team/app#15.")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(decisions()).toHaveLength(1);
+  });
+
+  it("rejects a proposal", async () => {
+    state = waitingState();
+    detail = waitingDetail();
+    post = () => Response.json({ action: proposal({ status: "rejected" }) });
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Reject" }));
+    expect(await screen.findByText("You rejected this. Nothing was sent.")).toBeTruthy();
+    expect(decisions().map((call) => call.body)).toEqual([{ approve: false }]);
+  });
+
+  it("shows the server's sentence when an approval is refused, and reads the job again", async () => {
+    state = waitingState();
+    detail = waitingDetail();
+    post = () => Response.json({ error: "That proposal has changed. Look at it again." }, { status: 409 });
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    const gets = detailGets();
+    expect((await screen.findByRole("alert")).textContent).toBe("That proposal has changed. Look at it again.");
+    await waitFor(() => expect(detailGets()).toBeGreaterThan(gets));
+    expect(screen.getByText("Waiting for your decision. Nothing has been sent.")).toBeTruthy();
+  });
+
+  it("says an uncertain write may or may not have happened", async () => {
+    state = waitingState();
+    detail = waitingDetail(proposal({ status: "uncertain" }));
+    open();
+    expect(await screen.findByText("This may or may not have happened — check the app before asking again.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+
+  it("shows what came back for a write the app was sent but never clearly answered", async () => {
+    state = waitingState();
+    detail = waitingDetail(proposal({ status: "uncertain", outcome: "Whether the comment was posted on team/app#15 is unknown: check GitHub. GitHub answered with HTTP 503." }));
+    open();
+    expect(await screen.findByText("Whether the comment was posted on team/app#15 is unknown: check GitHub. GitHub answered with HTTP 503.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+
+  it("brings back a job waiting for approval after the page is opened again", async () => {
+    state = waitingState();
+    detail = waitingDetail();
+    open();
+    await screen.findByRole("region", { name: "Comment on a GitHub issue" });
+    cleanup();
+    open();
+    expect(await screen.findByRole("region", { name: "Comment on a GitHub issue" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+  });
+
+  it("stops a running agent job through the Assistant's one stop route", async () => {
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    post = () => Response.json({ job: { id: "J-12" } });
+    open();
+    await screen.findByRole("region", { name: "Cluster" });
+    const stops = screen.getAllByRole("button", { name: "Stop" });
+    fireEvent.click(stops[stops.length - 1]);
+    await waitFor(() => expect(calls.filter((call) => call.method === "POST").map((call) => [call.path, call.body])).toEqual([["/api/assistant/stop", { job: "J-12" }]]));
+  });
+
+  it("reports a finished job's answer as text, what each part found, the changes made, and the turns behind it", async () => {
+    const result = "Two things block you.\nBoth are reviews.\n\n- APP-12 waits on <b>Sam</b>\n- PR #15 needs a second approval";
+    const done = (id: string, fields: Record<string, unknown> = {}) => agentStep(id, { status: "done", runs: [run("Q-02", { start: now - 9000, end: now - 2000, to: 1, outcome: "done" })], ...fields });
+    const finished = agentJob({ result, turns: 3 }, { doneAt: now - 1000, nodes: 2 });
+    // Followed while it runs, as a finished job is only shown to the page that followed it.
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    detail = {
+      job: finished,
+      steps: [done("T-1", { turns: [turn(1, { kind: "spawn", tool: undefined, ok: undefined, observation: undefined })] }), done("T-2", { child: true, label: "Jira", goal: "Find what blocks you in Jira", answer: "APP-12 waits on Sam.", turns: [turn(1), turn(2)] })],
+      actions: [proposal({ status: "done", outcome: "Commented on team/app#15." })],
+    };
+    open();
+    await screen.findByRole("region", { name: "Cluster" });
+    state = agentCluster([finished], [done("T-1", { turnCount: 1 }), done("T-2", { child: true, label: "Jira", turnCount: 2 })]);
+    expect(await screen.findByText("Two things block you.")).toBeTruthy();
+    const answer = screen.getByRole("tabpanel");
+    expect(within(answer).getByText("Two things block you.\nBoth are reviews.", { normalizer: (text) => text })).toBeTruthy();
+    expect(within(answer).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["APP-12 waits on <b>Sam</b>", "PR #15 needs a second approval"]);
+    expect(answer.querySelector("b")).toBeNull();
+    expect(within(screen.getByRole("list", { name: "Summary" })).getByText("changes made").previousElementSibling?.textContent).toBe("1");
+    await waitFor(() => expect(screen.getByRole("tab", { name: "What each part found" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("tab", { name: "What each part found" }));
+    expect(screen.getByText("APP-12 waits on Sam.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Changes" }));
+    expect(screen.getByText("Comment on a GitHub issue: Done: Commented on team/app#15.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "See how the boards split it" }));
+    fireEvent.click(screen.getByRole("button", { name: "2 turns" }));
+    expect(within(screen.getByRole("list", { name: "Turns of Jira" })).getByText("Thought 2")).toBeTruthy();
+  });
+
+  it("says why a job stopped before answering", async () => {
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    open();
+    await screen.findByRole("region", { name: "Cluster" });
+    state = agentCluster([agentJob({ error: "It used all 40 turns." }, { doneAt: now - 1000 })], [agentStep("T-1", { status: "done", runs: [run("Q-02", { end: now - 1000, to: 1, outcome: "done" })] })]);
+    await waitFor(() => expect(narration()).toBe("Stopped: It used all 40 turns."));
+    expect(screen.getByRole("button", { name: "Run another job" })).toBeTruthy();
+  });
+
+  it("shows what a turn's app sent back as text, never as markup or links", async () => {
+    const observation = 'Release plan <img src=x onerror="window.hacked=true"> see <a href="https://evil.test">this</a> and https://example.test/page';
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    detail = { job: agentJob(), steps: [agentStep("T-1", { turns: [turn(1, { tool: "notion.page", observation })] })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Show turns (1)" }));
+    const row = screen.getByRole("button", { name: /Read a Notion page/ });
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(row);
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    const shown = screen.getByText(observation);
+    expect(shown.tagName).toBe("PRE");
+    expect(shown.querySelector("img, a")).toBeNull();
+    expect(screen.queryByRole("link", { name: /this|example/ })).toBeNull();
+    expect(screen.getByText(reply("Thought 1"))).toBeTruthy();
+  });
+
+  it("shows a repair turn quietly", async () => {
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    detail = { job: agentJob(), steps: [agentStep("T-1", { turns: [turn(1, { kind: "repair", tool: undefined, ok: false, reply: "not json", observation: "Your reply was not JSON." })] })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Show turns (1)" }));
+    const row = screen.getByRole("button", { name: /The model's reply could not be used; it tried again/ });
+    expect(within(row).queryByText("Failed")).toBeNull();
+    fireEvent.click(row);
+    expect(screen.getByText("Why it could not be used")).toBeTruthy();
+    expect(screen.getByText("Your reply was not JSON.")).toBeTruthy();
+  });
+
+  // The link to Connections comes from the gateway's code, never from how its sentence is worded.
+  it.each([
+    [401, "Connect a source before using Assistant actions.", "no_source", true],
+    [400, "Turn on Slack or Jira first.", "no_source", true],
+    [400, "Connect a source and turn it on before asking the agent.", undefined, false],
+    [429, "You already have 2 requests running. Wait for one to finish, or stop one.", undefined, false],
+  ])("says what a %i from the route means: %s (code %s)", async (status, error, code, connect) => {
+    post = () => Response.json({ error, code }, { status });
+    open();
+    fireEvent.change(await screen.findByRole("textbox", { name: "Job" }), { target: { value: "Tidy my week" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(error);
+    expect(Boolean(within(alert).queryByRole("link", { name: "Open Connections" }))).toBe(connect);
   });
 });
