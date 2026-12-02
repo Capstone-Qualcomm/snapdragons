@@ -130,8 +130,88 @@ function when(value: unknown): string {
 
 const count = (n: number) => n.toLocaleString("en-US");
 
+// A result longer than the model is shown is given a part at a time. The model reads on by calling
+// again with skip, so the source is asked the same thing each time and the gateway drops what was
+// already shown. skip counts items in a list and characters in one long text.
+type Unit = "items" | "characters";
+// A list of more than 10,000 items is not read through; a text can be long, but not without end.
+const SKIP_MAX: Record<Unit, number> = { items: 10_000, characters: 1_000_000 };
+
+// The last line of a part: which part this is and, if there is more, exactly how to read on.
+function partLine(unit: Unit, first: number, last: number, total: number): string {
+  const range = `Showing ${unit} ${count(first)}–${count(last)} of ${count(total)}`;
+  return last < total ? `${range}. Call again with "skip": ${last} to read on.` : `${range}: the end.`;
+}
+
+// Room kept for the last line, so the cut the loop and the queue make at MAX_OBSERVATION never takes
+// it: no number in it can be longer than total + 1, and the "read on" form is the longer one.
+const partLineRoom = (unit: Unit, total: number) => partLine(unit, total, total, total + 1).length + 1;
+
+// A read tool whose result can be long: it takes skip, checked before the source is asked.
+function paged(unit: Unit, tool: Tool): Tool {
+  return {
+    ...tool,
+    description: `${tool.description} Long results are given a part at a time; the last line says how to read on.`,
+    params: { ...tool.params, skip: { type: "number", description: `How many ${unit} to skip, to read on from where the last result stopped. Leave out for the start.` } },
+    run(args, ctx) {
+      const skip = args.skip ?? 0;
+      if (!Number.isInteger(skip) || (skip as number) < 0 || (skip as number) > SKIP_MAX[unit]) throw new Error(`skip must be a whole number from 0 to ${count(SKIP_MAX[unit])}.`);
+      return tool.run(args, ctx);
+    },
+  };
+}
+
+// One entry per item from skip on, as many as fit in what the model is shown. When it stops short,
+// or starts past the first, the last line says which items these are and how to read on.
+function entries<T>(items: T[], entry: (item: T) => string, noun: string, skip: Json = 0): string {
+  const from = Number(skip);
+  if (!items.length) return `No ${noun}.`;
+  if (from >= items.length) return `There are only ${count(items.length)} ${noun}.`;
+  const header = from ? `${count(items.length)} ${noun}, from item ${count(from + 1)}:` : `${count(items.length)} ${noun}:`;
+  let room = MAX_OBSERVATION - header.length - partLineRoom("items", items.length);
+  const shown: string[] = [];
+  let read = 0;
+  for (const item of items.slice(from)) {
+    const text = entry(item);
+    if (text.length + 1 > room) {
+      // An item too long to show even alone is shown cut, and counted as read, so reading on moves
+      // past it instead of asking for it again and again.
+      if (!read) {
+        const note = `(Item ${count(from + 1)} is too long to show whole: only its start is shown.)`;
+        shown.push(`${text.slice(0, room - note.length - 3)}…`, note);
+        read = 1;
+      }
+      break;
+    }
+    shown.push(text);
+    room -= text.length + 1;
+    read += 1;
+  }
+  const last = from + read;
+  const whole = !from && last === items.length && shown.length === read;
+  return [header, ...shown, ...(whole ? [] : [partLine("items", from + 1, last, items.length)])].join("\n");
+}
+
 // Every entry under its count, as one text: a conversation is read as a whole, a part at a time.
 const listed = <T>(items: T[], entry: (item: T) => string, noun: string) => (items.length ? [`${count(items.length)} ${noun}:`, ...items.map(entry)] : [`No ${noun}.`]).join("\n");
+
+// The text from skip characters on, as much as fits in what the model is shown. A part ends at a
+// line break near the cut if there is one, else between words, so no word or id is split, and its
+// last line names exactly the characters shown, so reading on neither skips nor repeats any.
+function part(text: string, skip: Json = 0): string {
+  const from = Number(skip);
+  if (!from && text.length <= MAX_OBSERVATION) return text;
+  if (from >= text.length) return `There are only ${count(text.length)} characters.`;
+  let end = Math.min(text.length, from + MAX_OBSERVATION - partLineRoom("characters", text.length));
+  if (end < text.length) {
+    const nearest = Math.max(from + 1, end - 300);
+    const lineBreak = text.lastIndexOf("\n", end - 1);
+    const space = text.lastIndexOf(" ", end - 1);
+    if (lineBreak >= nearest) end = lineBreak + 1;
+    else if (space >= nearest) end = space + 1;
+  }
+  return `${text.slice(from, end)}\n${partLine("characters", from + 1, end, text.length)}`;
+}
 
 type JiraIssue = { key: string; summary: string; status: string; issueType: string; updated: string | null; description: string; sprints: string[]; labels: string[]; storyPointEstimate: number | null; reporter: string };
 type GitHubItem = { kind: string; repository: string; number: number; title: string; updatedAt: string; url: string };
@@ -142,7 +222,7 @@ type NotionPage = { id: string; title: string; updatedAt: string; content?: stri
 const chatLine = (message: ChatMessage) => `${message.id} | ${message.kind === "dm" ? "direct message" : "mention"} from ${message.from} in ${message.where} | ${when(message.sentAt)} | ${snip(message.text, 300)}`;
 
 export const TOOLS: Tool[] = [
-  {
+  paged("items", {
     name: "jira.my_issues",
     source: "jira",
     write: false,
@@ -151,16 +231,16 @@ export const TOOLS: Tool[] = [
     required: [],
     async run(args, ctx) {
       const issues = listIn<JiraIssue>(await call(ctx, "jira", "/api/jira/issues"), "issues", "jira");
-      return listed(issues, (issue) => {
+      return entries(issues, (issue) => {
         const points = issue.storyPointEstimate === null ? "" : `, ${issue.storyPointEstimate} points`;
         const sprint = issue.sprints.length ? ` | sprint ${issue.sprints.join(", ")}` : "";
         const labels = issue.labels.length ? ` | labels ${issue.labels.join(", ")}` : "";
         const description = issue.description ? `\n  ${snip(issue.description, 200)}` : "";
         return `${issue.key} [${issue.status}, ${issue.issueType}${points}] ${snip(issue.summary, 150)}${sprint}${labels} | updated ${when(issue.updated)}, reported by ${issue.reporter}${description}`;
-      }, "open Jira issues");
+      }, "open Jira issues", args.skip);
     },
-  },
-  {
+  }),
+  paged("items", {
     name: "jira.projects",
     source: "jira",
     write: false,
@@ -169,10 +249,10 @@ export const TOOLS: Tool[] = [
     required: [],
     async run(args, ctx) {
       const projects = listIn<{ key: string; name: string }>(await call(ctx, "jira", "/api/jira/projects"), "projects", "jira");
-      return listed(projects, (project) => `${project.key}: ${snip(project.name, 150)}`, "Jira projects");
+      return entries(projects, (project) => `${project.key}: ${snip(project.name, 150)}`, "Jira projects", args.skip);
     },
-  },
-  {
+  }),
+  paged("items", {
     name: "jira.transitions",
     source: "jira",
     write: false,
@@ -182,10 +262,10 @@ export const TOOLS: Tool[] = [
     async run(args, ctx) {
       const key = pathId(args.key, ISSUE_KEY, "key must be a Jira issue key like APP-12.");
       const transitions = listIn<{ id: string; name: string; status: string }>(await call(ctx, "jira", `/api/jira/issues/${key}/transitions`), "transitions", "jira");
-      return listed(transitions, (transition) => `transitionId ${transition.id}: "${snip(transition.name, 80)}" moves it to ${snip(transition.status, 80)}`, `status changes for ${args.key}`);
+      return entries(transitions, (transition) => `transitionId ${transition.id}: "${snip(transition.name, 80)}" moves it to ${snip(transition.status, 80)}`, `status changes for ${args.key}`, args.skip);
     },
-  },
-  {
+  }),
+  paged("items", {
     name: "github.my_issues",
     source: "github",
     write: false,
@@ -194,10 +274,10 @@ export const TOOLS: Tool[] = [
     required: [],
     async run(args, ctx) {
       const items = listIn<GitHubItem>(await call(ctx, "github", "/api/github/issues"), "issues", "github");
-      return listed(items, (item) => `${item.repository}#${item.number} [${item.kind === "pull_request" ? "pull request" : "issue"}] ${snip(item.title, 200)} | updated ${when(item.updatedAt)} | ${item.url}`, "open GitHub issues and pull requests");
+      return entries(items, (item) => `${item.repository}#${item.number} [${item.kind === "pull_request" ? "pull request" : "issue"}] ${snip(item.title, 200)} | updated ${when(item.updatedAt)} | ${item.url}`, "open GitHub issues and pull requests", args.skip);
     },
-  },
-  {
+  }),
+  paged("items", {
     name: "slack.messages",
     source: "slack",
     write: false,
@@ -205,10 +285,10 @@ export const TOOLS: Tool[] = [
     params: {},
     required: [],
     async run(args, ctx) {
-      return listed(listIn<ChatMessage>(await call(ctx, "slack", "/api/slack/messages"), "messages", "slack"), chatLine, "Slack messages");
+      return entries(listIn<ChatMessage>(await call(ctx, "slack", "/api/slack/messages"), "messages", "slack"), chatLine, "Slack messages", args.skip);
     },
-  },
-  {
+  }),
+  paged("characters", {
     name: "slack.thread",
     source: "slack",
     write: false,
@@ -218,10 +298,10 @@ export const TOOLS: Tool[] = [
     async run(args, ctx) {
       const id = pathId(args.id, SLACK_ID, "id must be a Slack message id from slack.messages, like C0123ABC:1712345678.000100.");
       const messages = listIn<ChatMessage>(await call(ctx, "slack", `/api/slack/messages/${id}/context`), "messages", "slack");
-      return listed(messages, (message) => `${message.from}, ${when(message.sentAt)}: ${oneLine(message.text)}`, "unread messages in that conversation");
+      return part(listed(messages, (message) => `${message.from}, ${when(message.sentAt)}: ${oneLine(message.text)}`, "unread messages in that conversation"), args.skip);
     },
-  },
-  {
+  }),
+  paged("items", {
     name: "outlook.messages",
     source: "outlook",
     write: false,
@@ -230,10 +310,10 @@ export const TOOLS: Tool[] = [
     required: [],
     async run(args, ctx) {
       const messages = listIn<OutlookMessage>(await call(ctx, "outlook", "/api/outlook/messages"), "messages", "outlook");
-      return listed(messages, (message) => `${message.id} | from ${message.from} | ${when(message.receivedAt)} | ${snip(message.subject, 200)}`, "unread emails");
+      return entries(messages, (message) => `${message.id} | from ${message.from} | ${when(message.receivedAt)} | ${snip(message.subject, 200)}`, "unread emails", args.skip);
     },
-  },
-  {
+  }),
+  paged("characters", {
     name: "outlook.thread",
     source: "outlook",
     write: false,
@@ -243,10 +323,10 @@ export const TOOLS: Tool[] = [
     async run(args, ctx) {
       const id = pathId(args.id, OUTLOOK_ID, "id must be an email id from outlook.messages.");
       const messages = listIn<OutlookMessage>(await call(ctx, "outlook", `/api/outlook/messages/${id}/thread`), "messages", "outlook");
-      return listed(messages, (message) => `${message.id} | from ${message.from}, ${when(message.receivedAt)}, "${snip(message.subject, 200)}":\n  ${oneLine(message.content)}`, "emails in that conversation");
+      return part(listed(messages, (message) => `${message.id} | from ${message.from}, ${when(message.receivedAt)}, "${snip(message.subject, 200)}":\n  ${oneLine(message.content)}`, "emails in that conversation"), args.skip);
     },
-  },
-  {
+  }),
+  paged("items", {
     name: "teams.messages",
     source: "teams",
     write: false,
@@ -254,10 +334,10 @@ export const TOOLS: Tool[] = [
     params: {},
     required: [],
     async run(args, ctx) {
-      return listed(listIn<ChatMessage>(await call(ctx, "teams", "/api/teams/messages"), "messages", "teams"), chatLine, "Teams messages");
+      return entries(listIn<ChatMessage>(await call(ctx, "teams", "/api/teams/messages"), "messages", "teams"), chatLine, "Teams messages", args.skip);
     },
-  },
-  {
+  }),
+  paged("items", {
     name: "notion.pages",
     source: "notion",
     write: false,
@@ -266,10 +346,10 @@ export const TOOLS: Tool[] = [
     required: [],
     async run(args, ctx) {
       const pages = listIn<NotionPage>(await call(ctx, "notion", "/api/notion/pages"), "pages", "notion");
-      return listed(pages, (page) => `${page.id} | ${snip(page.title, 200)} | edited ${when(page.updatedAt)}`, "Notion pages");
+      return entries(pages, (page) => `${page.id} | ${snip(page.title, 200)} | edited ${when(page.updatedAt)}`, "Notion pages", args.skip);
     },
-  },
-  {
+  }),
+  paged("characters", {
     name: "notion.page",
     source: "notion",
     write: false,
@@ -279,9 +359,9 @@ export const TOOLS: Tool[] = [
     async run(args, ctx) {
       const id = pathId(args.id, NOTION_ID, "id must be a Notion page id from notion.pages.");
       const page = (await call(ctx, "notion", `/api/notion/pages/${id}/content`)) as NotionPage;
-      return `${snip(page.title, 200)} (edited ${when(page.updatedAt)})\n${page.content || "The page is empty."}`;
+      return part(`${snip(page.title, 200)} (edited ${when(page.updatedAt)})\n${page.content || "The page is empty."}`, args.skip);
     },
-  },
+  }),
   {
     name: "jira.update_issue",
     source: "jira",
