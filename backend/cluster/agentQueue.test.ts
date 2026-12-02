@@ -6,6 +6,7 @@ import type { ActionRecord, AgentCommand, TurnRec, Yield } from "./agent.ts";
 import { createQueue } from "./queue.ts";
 import type { ClaimResult, Job, Queue } from "./queue.ts";
 import type { Command } from "./raft.ts";
+import type { Json } from "./plan.ts";
 
 // Agent jobs go through the real queue the way Raft feeds it: one command at a time, with a
 // clock the test sets. Only what a board's loop would send is made up here.
@@ -500,6 +501,54 @@ test("trimming keeps running and recent agent jobs with their steps, and still t
   assert.equal(tasks.filter((task) => !task.kind).length, 80);
   assert.equal(jobs.length, 30);
   assert.ok(tasks.every((task) => !("cap" in task)));
+});
+
+// One of everything an agent job goes through, in one log.
+function script(): Command[] {
+  const turn = (worker: string, task: string, n: number, at: number, yielded?: Yield): Command => ({ type: "turn", at, worker, task, n, run: 1, rec: rec(n, 1, worker, { kind: yielded?.kind ?? "tool" }), yield: yielded });
+  return [
+    { type: "noop", at: 0, term: 1, orchestrator: "Q-01" },
+    { type: "claim", at: 1, worker: "Q-02" },
+    { type: "claim", at: 1, worker: "Q-03" },
+    { type: "agent", at: 2, requestId: "r-1", owner: "o_owner", cap: "cap-1", prompt: "Check the launch", tools: TOOLS, timeZone: "Asia/Kolkata" },
+    { type: "claim", at: 3, worker: "Q-02" },
+    turn("Q-02", "T-1", 1, 4),
+    turn("Q-02", "T-1", 2, 5, spawn("a", "b")),
+    { type: "claim", at: 6, worker: "Q-02" },
+    { type: "claim", at: 6, worker: "Q-03" },
+    turn("Q-02", "T-2", 1, 7, final("A")),
+    turn("Q-03", "T-3", 1, 8, final("B")),
+    { type: "claim", at: 9, worker: "Q-02" },
+    // An argument JSON drops, which only the orchestrator's copy would otherwise keep.
+    turn("Q-02", "T-4", 1, 10, { ...propose, args: { ...propose.args, note: undefined as unknown as Json } }),
+    { type: "decide", at: 11, owner: "o_owner", action: "A-1", approve: true },
+    { type: "action", at: 12, action: "A-1", phase: "begin", attempt: "a1" },
+    { type: "action", at: 13, action: "A-1", phase: "end", attempt: "a1", ok: false, outcome: "Jira said no" },
+    { type: "sweep", at: 14 },
+    { type: "claim", at: 15, worker: "Q-02" },
+    // What a broken board could send: none of it may land, on any copy.
+    { type: "progress", at: 15, worker: "Q-02", task: "T-6", progress: NaN },
+    { ...turn("Q-02", "T-6", 1, 15), rec: { ...rec(1, 1, "Q-02"), ms: NaN } },
+    { ...turn("Q-02", "T-6", 1, 15), yield: { kind: "spawn", children: [{ label: "a", goal: "g" }] } },
+    { type: "decide", at: 15, owner: "o_owner", action: "A-1", approve: "yes" },
+    { type: "agent", at: 15, requestId: "r-2", owner: "o_owner", cap: "cap-1", prompt: "Again", tools: TOOLS, timeZone: { name: "UTC" } },
+    turn("Q-02", "T-6", 1, 16, final("Could not move it.")),
+  ];
+}
+
+test("every copy that applies the same log ends up the same, and a saved copy loads unchanged", () => {
+  // The orchestrator applies each command as the object it was sent; the others read it from JSON,
+  // where NaN becomes null and undefined fields go.
+  const [first, second] = [createQueue(), createQueue()];
+  for (const command of script()) first.apply(command);
+  for (const command of script()) second.apply(JSON.parse(JSON.stringify(command)));
+  assert.deepEqual(first.save(), second.save());
+  assert.equal(first.state().jobs[0].agent!.result, "Could not move it.");
+
+  const copy = createQueue();
+  copy.load(first.save());
+  assert.deepEqual(copy.save(), first.save());
+  assert.deepEqual(copy.state(), first.state());
 });
 
 test("every step of a job is told when it was asked and from which time zone, the same on a part and after a takeover", () => {
