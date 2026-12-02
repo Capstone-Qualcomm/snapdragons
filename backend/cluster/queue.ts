@@ -62,6 +62,9 @@ export type Task = {
   child?: boolean;
   goal?: string;
   answer?: string;
+  // The turns an agent step may take, fixed when it is made out of what the job has left, so steps
+  // running side by side cannot use up each other's turns.
+  budget?: number;
 };
 
 export type Plan = { scenario: string; prompt: string; pace: number; stage: number; stages: Array<{ label: string; short: string; icon: Icon }>; result: Json | null; error?: string };
@@ -336,6 +339,8 @@ export function createQueue() {
   function progress(worker: string, id: string, value: number, at: number, found?: Found, partial?: Json): boolean {
     const task = data.tasks.find((candidate) => candidate.id === id);
     if (!task || task.status !== "claimed" || task.worker !== worker) return false;
+    // NaN would be kept on the leader and turn into null on the followers, which read the command as JSON.
+    if (!Number.isFinite(value)) return false;
     // A live step's findings grow as it reads, so each report replaces the last.
     if (found) task.found = found;
     if (partial !== undefined) task.partial = partial;

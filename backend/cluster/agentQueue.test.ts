@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
+import { DEFAULT_LIMITS } from "./agent.ts";
 import type { ActionRecord, AgentCommand, TurnRec, Yield } from "./agent.ts";
 import { createQueue } from "./queue.ts";
 import type { ClaimResult, Job, Queue } from "./queue.ts";
@@ -137,6 +138,22 @@ test("a step lost mid-way resumes on another board after its last committed turn
   assert.equal(q.turn("Q-03", "T-1", 3, { run: 2 }), true);
 });
 
+test("a job that uses up its turns fails and drops its unfinished steps", () => {
+  const q = testQueue();
+  q.submit({ limits: { turns: 2 } });
+  q.claim("Q-02");
+  assert.equal(q.turn("Q-02", "T-1", 1), true);
+  assert.equal(q.turn("Q-02", "T-1", 2), true);
+  assert.equal(q.turn("Q-02", "T-1", 3), false);
+
+  const job = q.jobById("J-1")!;
+  assert.equal(job.agent!.error, "It used all 2 turns.");
+  assert.notEqual(job.doneAt, null);
+  assert.equal(q.task("T-1"), undefined);
+  // The board is free for other work.
+  assert.equal(q.queue.claimChangesState("Q-02"), false);
+});
+
 test("a time zone that is not a short name is dropped, and the job runs without one", () => {
   for (const timeZone of [42, null, { name: "UTC" }, ["UTC"], "", "x".repeat(65)]) {
     const q = testQueue();
@@ -195,4 +212,46 @@ test("a refresh and a plan run exactly as before alongside an agent job", () => 
   assert.ok(alone.state().jobs.every((job) => job.doneAt !== null));
   assert.deepEqual(others(mixed), others(alone));
   assert.equal(mixed.state().jobs.find((job) => job.agent)!.agent!.result, "Done");
+});
+
+test("a board cannot take more than its step's turns, however many the job has left", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  let accepted = 0;
+  for (let n = 1; n <= 39; n++) accepted += q.turn("Q-02", "T-1", n) ? 1 : 0;
+  assert.equal(accepted, 12);
+  assert.equal(q.jobById("J-1")!.agent!.turns, 12);
+  // The board that takes it over next is told it has no turns left, and answers.
+  q.expire("Q-02");
+  assert.equal(q.claim("Q-03").agent!.turnsLeft, 0);
+  assert.equal(q.turn("Q-03", "T-1", 13, { run: 2, yield: final("Twelve reads.") }), true);
+});
+
+test("limits a request asks for are kept only as whole numbers from 1 up to the defaults", () => {
+  const q = testQueue();
+  const bad = [NaN, -1, 0, 2.5, 1e9, Infinity, "10", null];
+  for (const value of bad) assert.deepEqual(q.submit({ limits: { turns: value, stepTurns: value, steps: value, fanout: value, deadlineMs: value } as never }).agent!.limits, DEFAULT_LIMITS, String(value));
+  assert.deepEqual(q.submit({ limits: "lots" as never }).agent!.limits, DEFAULT_LIMITS);
+  assert.deepEqual(q.submit({ limits: { turns: 5, stepTurns: 2, steps: 3, fanout: 1, deadlineMs: 30_000 } }).agent!.limits, { turns: 5, stepTurns: 2, steps: 3, fanout: 1, deadlineMs: 30_000 });
+
+  // NaN no longer switches the turn limit off.
+  const nan = testQueue();
+  nan.submit({ limits: { turns: NaN } });
+  let taken = 0;
+  for (let run = 1; run <= 5; run++) {
+    nan.claim("Q-02");
+    for (let n = taken + 1; n <= 100; n++) if (nan.turn("Q-02", "T-1", n, { run })) taken = n;
+  }
+  assert.equal(taken, 12);
+});
+
+test("a heartbeat that is not a finite number is refused, so no NaN reaches the queue", () => {
+  const q = testQueue();
+  q.job("Morning refresh", ["a"]);
+  q.claim("Q-02");
+  for (const progress of [NaN, Infinity, "0.5", null]) assert.equal(q.queue.apply({ type: "progress", at: 0, worker: "Q-02", task: "T-1", progress }), false);
+  assert.equal(q.task("T-1")!.progress, 0);
+  assert.equal(q.queue.apply({ type: "progress", at: 0, worker: "Q-02", task: "T-1", progress: 0.5 }), true);
+  assert.equal(q.task("T-1")!.progress, 0.5);
 });
