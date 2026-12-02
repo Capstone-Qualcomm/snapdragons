@@ -332,6 +332,14 @@ describe("Today refresh", () => {
     expect(posts).toEqual([]);
   });
 
+  // An agent job can wait a day for its owner's approval; Today must not wait on it as if it were a refresh.
+  it("does not follow an agent job as its refresh", async () => {
+    const agent = { prompt: "Private", tools: [], limits: { turns: 40, stepTurns: 12, steps: 8, fanout: 6, deadlineMs: 900_000 }, turns: 2, steps: 2, waitingSince: now, result: null };
+    clusterState = idleCluster({ jobs: [{ id: "J-3", name: "Private", queuedAt: now, doneAt: null, nodes: null, agent, private: true }] });
+    await openToday();
+    await waitFor(() => expect(posts.map((post) => post.path)).toEqual(["/api/cluster/refresh"]));
+  });
+
   it("gives the cluster no job when it opens if the cluster refreshed in the last five minutes, and still loads the sources", async () => {
     clusterState = idleCluster({ jobs: [{ id: "J-3", name: "Morning refresh", queuedAt: now - 60_000, doneAt: now - 55_000, nodes: 2 }] });
     await openToday();
