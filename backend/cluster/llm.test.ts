@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { createVerify, generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { complete } from "./llm.ts";
 import { createClusterServer } from "./server.ts";
@@ -177,4 +180,26 @@ test("a streamed reply flagged at the end fails, and the gateway cuts the board'
   const response = await fetch(`${gateway}/llm`, { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }], stream: true }) });
   assert.equal(response.status, 200);
   await assert.rejects(response.text());
+});
+
+// ---- The gateway's routes that ask the model straight away, for a browser that has connected a source.
+
+const MINE = "ab".repeat(32);
+const STRANGER = "ef".repeat(32);
+const APP = "http://app.test";
+const sessionsDir = mkdtempSync(join(tmpdir(), "llm-sessions-"));
+writeFileSync(join(sessionsDir, "slack-sessions.json"), JSON.stringify({ [MINE]: { connected: true } }));
+process.env.DATA_DIR = sessionsDir;
+
+async function gateway() {
+  const { server } = createClusterServer({ port: 0, nodePort: 4931, appUrl: APP });
+  const base = await listen(server);
+  return (path: string, body: unknown, sid = MINE) => fetch(base + path, { method: "POST", headers: { origin: APP, cookie: `sid=${sid}` }, body: JSON.stringify(body) });
+}
+
+test("the router tells a browser with no source connected so, with the code the page acts on", async () => {
+  const { calls } = await gcp({ reply: '{"destination":"agent"}' });
+  const answer = await (await gateway())("/api/assistant/route", { prompt: "Hi" }, STRANGER);
+  assert.deepEqual([answer.status, await answer.json()], [401, { error: "Connect a source before using Assistant actions.", code: "no_source" }]);
+  assert.equal(calls.models.length, 0);
 });
