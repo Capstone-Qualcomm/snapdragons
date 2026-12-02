@@ -56,6 +56,34 @@ const final = (answer: string): Yield => ({ kind: "final", answer });
 const spawn = (...labels: string[]): Yield => ({ kind: "spawn", children: labels.map((label) => ({ label, goal: `Find ${label}`, tools: [] })) });
 const propose: Extract<Yield, { kind: "propose" }> = { kind: "propose", tool: "jira.update_issue", args: { status: "Done", key: "X-1" }, why: "The thread says it shipped" };
 
+test("an agent request is queued once, as one step handed to a board that is not the orchestrator", () => {
+  const q = testQueue();
+  q.elect("Q-01");
+  q.claim("Q-02");
+  const job = q.submit({ requestId: "r-1", limits: { turns: 20 } });
+  assert.equal(q.submit({ requestId: "r-1" }).id, job.id);
+  assert.equal(q.queue.state().jobs.length, 1);
+  assert.equal(job.name, "Summarise my Slack threads about the launch");
+  assert.deepEqual(job.agent!.limits, { turns: 20, stepTurns: 12, steps: 8, fanout: 6, deadlineMs: 900_000 });
+
+  // The orchestrator's claims need no network hop, so it would win every step: the step waits for Q-02.
+  assert.equal(q.task("T-1")!.assignee, "Q-02");
+  assert.equal(q.claim("Q-01").task, null);
+  const claimed = q.claim("Q-02");
+  assert.equal(claimed.task!.id, "T-1");
+  assert.equal(claimed.task!.label, "Work it out");
+  assert.equal(claimed.task!.input, "Work out: Summarise my Slack threads about the launch");
+  assert.deepEqual(claimed.agent, { job: "J-1", prompt: "Summarise my Slack threads about the launch", askedAt: 0, goal: null, tools: TOOLS, cap: "cap-1", child: false, turnsLeft: 12, stepsLeft: 7, turnsSpare: 20, history: [] });
+
+  // The board's copy is its own, even when the board is the orchestrator, where the result is not serialized.
+  claimed.task!.turns!.push(rec(1, 1, "Q-02"));
+  claimed.agent!.tools.push("slack.send");
+  assert.deepEqual(q.task("T-1")!.turns, []);
+  assert.deepEqual(q.jobById("J-1")!.agent!.tools, TOOLS);
+  // Events are shown to everyone, so the person's words never appear in them.
+  assert.ok(q.queue.state().events.every((event) => !event.text.includes("Slack threads")));
+});
+
 test("a turn lands only from the board holding the step, in order, and a repeat is kept once", () => {
   const q = testQueue();
   q.submit();
@@ -125,6 +153,57 @@ test("a final answer on the main line finishes the job, and complete cannot fini
   assert.match(q.queue.state().events[0].text, /^J-1 answered in 1\.5 s on 1 nodes$/);
   // The board's loop retrying the last commit is told it landed.
   assert.equal(q.turn("Q-02", "T-1", 2, { yield: final("Three threads, all about the date.") }), true);
+});
+
+test("a split runs its parts on different boards, and the continuation waits for them and reads their answers", () => {
+  const q = testQueue();
+  q.elect("Q-01");
+  for (const worker of ["Q-01", "Q-02", "Q-03", "Q-04"]) q.claim(worker);
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1);
+  const children: Yield = { kind: "spawn", children: [
+    { label: "Slack", goal: "Find the launch threads", tools: ["slack.messages", "notion.page"] },
+    { label: "Jira", goal: "Find the launch tickets", tools: [] },
+    { label: "Dates", goal: "Find the dates", tools: ["notion.page"] },
+  ] };
+  assert.equal(q.turn("Q-02", "T-1", 2, { yield: children }), true);
+
+  const [slack, jira, dates, merge] = ["T-2", "T-3", "T-4", "T-5"].map((id) => q.task(id)!);
+  // The orchestrator is not handed parts while other boards are up.
+  assert.deepEqual([slack, jira, dates].map((task) => task.assignee), ["Q-02", "Q-03", "Q-04"]);
+  // A part only gets tools the job has, and one that names none gets none.
+  assert.deepEqual([slack, jira, dates].map((task) => task.tools), [["slack.messages"], [], []]);
+  assert.deepEqual(merge.after, ["T-2", "T-3", "T-4"]);
+  assert.equal(merge.label, "Put it together");
+  assert.equal(q.jobById("J-1")!.agent!.steps, 5);
+
+  assert.equal(q.claim("Q-01").task, null);
+  const part = q.claim("Q-03");
+  assert.equal(part.task!.id, "T-3");
+  assert.equal(part.agent!.goal, "Find the launch tickets");
+  assert.equal(part.agent!.child, true);
+  assert.deepEqual(part.agent!.history.map((step) => step.task), ["Work it out"]);
+  q.claim("Q-02");
+  q.claim("Q-04");
+  q.turn("Q-02", "T-2", 1, { yield: final("Two threads") });
+  q.turn("Q-03", "T-3", 1, { yield: final("Four tickets") });
+  assert.equal(q.claim("Q-01").task, null);
+  q.turn("Q-04", "T-4", 1, { yield: final("Ships Friday") });
+
+  // The continuation is handed out like the parts, so the orchestrator leaves it to Q-02.
+  assert.equal(merge.assignee, "Q-02");
+  assert.equal(q.claim("Q-01").task, null);
+  const continuation = q.claim("Q-02");
+  assert.equal(continuation.task!.id, "T-5");
+  assert.deepEqual(continuation.agent!.children, [
+    { label: "Slack", goal: "Find the launch threads", answer: "Two threads" },
+    { label: "Jira", goal: "Find the launch tickets", answer: "Four tickets" },
+    { label: "Dates", goal: "Find the dates", answer: "Ships Friday" },
+  ]);
+  assert.deepEqual(continuation.agent!.history, [{ task: "Work it out", turns: q.task("T-1")!.turns }]);
+  q.turn("Q-02", "T-5", 1, { yield: final("Ships Friday; four tickets open.") });
+  assert.equal(q.jobById("J-1")!.nodes, 3);
 });
 
 test("a split is cut to the job's fan-out, and a split past the step limit fails the job", () => {
@@ -744,4 +823,28 @@ test("a final answer of MAX_ANSWER is kept whole, and a part's failed answer is 
   q.claim("Q-02");
   q.turn("Q-02", "T-3", 1, { yield: final("y".repeat(MAX_ANSWER)) });
   assert.equal(q.jobById("J-1")!.agent!.result, "y".repeat(MAX_ANSWER));
+});
+
+test("every agent step goes to the least loaded board other than the orchestrator, and anyone takes it if that board is down", () => {
+  const q = testQueue();
+  q.elect("Q-01");
+  for (const worker of ["Q-01", "Q-02", "Q-03"]) q.claim(worker);
+  q.submit();
+  q.submit();
+  q.submit();
+  // Load is what each board holds or is waiting to be handed.
+  assert.deepEqual(["T-1", "T-2", "T-3"].map((id) => q.task(id)!.assignee), ["Q-02", "Q-03", "Q-02"]);
+  assert.equal(q.claim("Q-01").task, null);
+
+  // Q-02 died: the orchestrator may take its steps rather than leave them waiting.
+  q.expire("Q-02");
+  assert.equal(q.claim("Q-01").task!.id, "T-1");
+
+  // With no other board up, the orchestrator runs the step itself.
+  const alone = testQueue();
+  alone.elect("Q-01");
+  alone.claim("Q-01");
+  alone.submit();
+  assert.equal(alone.task("T-1")!.assignee, null);
+  assert.equal(alone.claim("Q-01").task!.id, "T-1");
 });

@@ -30,6 +30,8 @@ const KINDS: Array<TurnRec["kind"]> = ["tool", "repair", "final", "spawn", "prop
 export type AgentSeam = {
   data: () => Data;
   log: (at: number, text: string) => void;
+  // Boards that can be handed a step, as plan steps are handed out.
+  workersFor: () => string[];
   // Ending a step and counting a job's boards, done the same way as for every other step.
   finishRun: (task: Task, at: number) => void;
   nodesOf: (steps: Task[]) => number;
@@ -140,7 +142,7 @@ function decisionOf(record: ActionRecord): Decision {
   return { tool: record.tool, args: record.args, approved: record.status !== "rejected", outcome: outcomeOf(record), ...(record.status === "uncertain" && { unknown: true as const }) };
 }
 
-export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
+export function createAgentQueue({ data, log, workersFor, finishRun, nodesOf }: AgentSeam) {
   const taskById = (id: string) => data().tasks.find((task) => task.id === id);
   const jobById = (id: string | null) => data().jobs.find((job) => job.id === id);
   const actionById = (id: string) => data().actions.find((record) => record.id === id);
@@ -152,7 +154,18 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     return task;
   }
 
-  const addStep = (job: Job, input: string, fields: Partial<Task>) => addTask(job, input, { kind: "agent", turns: [], ...fields });
+  // The board with the fewest agent steps held or waiting for it. Every agent step is handed out this
+  // way: the orchestrator's own claims need no network hop, so it would otherwise win nearly every
+  // step, and the model work would crowd the node that keeps the log. null when no other board is up,
+  // and anyone may take a step whose board is down or busy, so the step still runs.
+  function leastLoaded(): string | null {
+    const load = (id: string) => data().tasks.filter((task) => task.kind === "agent" && (task.status === "claimed" ? task.worker === id : task.status === "queued" && task.assignee === id)).length;
+    let least: string | null = null;
+    for (const id of workersFor()) if (least === null || load(id) < load(least)) least = id;
+    return least;
+  }
+
+  const addStep = (job: Job, input: string, fields: Partial<Task>) => addTask(job, input, { kind: "agent", turns: [], assignee: leastLoaded(), ...fields });
 
   // Turns the job can still hand out: its limit, less what its finished steps took and what its
   // unfinished ones were given, so a step that answers early gives back what it did not use. ending
