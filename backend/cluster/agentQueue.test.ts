@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { DEFAULT_LIMITS, MAX_ANSWER } from "./agent.ts";
+import { DEFAULT_LIMITS, MAX_ANSWER, MAX_OBSERVATION, MAX_REPLY } from "./agent.ts";
 import type { ActionRecord, AgentCommand, TurnRec, Yield } from "./agent.ts";
 import { createQueue } from "./queue.ts";
 import type { ClaimResult, Job, Queue } from "./queue.ts";
@@ -477,6 +477,31 @@ test("stopping an agent job drops its unfinished steps and closes the write it w
   assert.equal(q.turn("Q-03", "T-4", 1), false);
 });
 
+test("trimming keeps running and recent agent jobs with their steps, and still trims old refresh steps", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1);
+  for (let n = 0; n < 12; n++) {
+    q.submit();
+    q.turn("Q-03", q.claim("Q-03").task!.id, 1, { yield: final(`answer ${n}`) });
+  }
+  for (let n = 1; n <= 100; n++) {
+    q.job("Morning refresh", [`step ${n}`]);
+    q.complete("Q-04", q.claim("Q-04").task!.id);
+  }
+
+  const { jobs, tasks } = q.queue.state();
+  const agentJobs = jobs.filter((job) => job.agent).map((job) => job.id);
+  assert.deepEqual(agentJobs, ["J-1", ...Array.from({ length: 10 }, (_, n) => `J-${n + 4}`)]);
+  // Each kept agent job still has its step and turns; the trimmed ones took theirs with them.
+  for (const id of agentJobs) assert.equal(tasks.filter((task) => task.job === id && "turnCount" in task && task.turnCount === 1).length, 1);
+  assert.equal(tasks.filter((task) => task.kind).length, 11);
+  assert.equal(tasks.filter((task) => !task.kind).length, 80);
+  assert.equal(jobs.length, 30);
+  assert.ok(tasks.every((task) => !("cap" in task)));
+});
+
 test("every step of a job is told when it was asked and from which time zone, the same on a part and after a takeover", () => {
   const q = testQueue();
   q.tick(1_764_533_100_000);
@@ -847,4 +872,61 @@ test("every agent step goes to the least loaded board other than the orchestrato
   alone.submit();
   assert.equal(alone.task("T-1")!.assignee, null);
   assert.equal(alone.claim("Q-01").task!.id, "T-1");
+});
+
+// A finished job of the most turns a job can take, each as long as the queue keeps: four on the main
+// line, then three parts and the continuation with nine each.
+function longestJob(q: ReturnType<typeof testQueue>): void {
+  q.submit({ prompt: "p".repeat(2000) });
+  const long = { reply: "r".repeat(MAX_REPLY), observation: "o".repeat(MAX_OBSERVATION) };
+  const step = (turns: number, last: Yield) => {
+    const { task } = q.claim("Q-02");
+    for (let n = 1; n <= turns; n++) assert.equal(q.turn("Q-02", task!.id, n, { rec: long, ...(n === turns && { yield: last }) }), true);
+  };
+  step(4, { kind: "spawn", children: ["a", "b", "c"].map((label) => ({ label: label.repeat(40), goal: "g".repeat(1000), tools: [] })) });
+  for (let part = 0; part < 4; part++) step(9, final("a".repeat(MAX_ANSWER)));
+}
+
+test("the shared state says how many turns each agent step took, not what they were, so the ten kept 40-turn jobs stay small", () => {
+  const q = testQueue();
+  for (let n = 0; n < 10; n++) longestJob(q);
+  const state = q.queue.state();
+  assert.equal(state.jobs.filter((job) => job.doneAt !== null && job.agent?.turns === 40).length, 10);
+  assert.ok(state.tasks.every((task) => !("turns" in task) && !("goal" in task) && !("answer" in task)));
+  assert.deepEqual(state.tasks.filter((task) => task.job === "J-10").map((task) => "turnCount" in task && task.turnCount), [4, 9, 9, 9, 9]);
+  // With the turns this would be about 2.9 MB, read by the gateway for every page's poll.
+  const size = JSON.stringify(state).length;
+  assert.ok(size < 150_000, `${size} bytes`);
+
+  // The job's owner still reads every turn of it.
+  const run = q.queue.agentJob("J-10")!;
+  assert.deepEqual(run.steps.map((step) => step.turns!.length), [4, 9, 9, 9, 9]);
+  assert.ok(run.steps.every((step) => step.turns!.every((turn) => turn.reply.length === MAX_REPLY && turn.observation!.length === MAX_OBSERVATION)));
+  assert.deepEqual(run.steps.map((step) => step.goal?.length ?? 0), [0, 1000, 1000, 1000, 0]);
+  assert.equal(run.steps.at(-1)!.answer, "a".repeat(MAX_ANSWER));
+});
+
+test("agentJob gives one agent job's whole run as a copy, without its tool handle, and nothing for any other job", () => {
+  const q = testQueue();
+  q.elect("Q-01");
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: propose });
+
+  const run = q.queue.agentJob("J-1")!;
+  assert.equal(run.job.agent!.prompt, "Summarise my Slack threads about the launch");
+  assert.deepEqual(run.steps.map((step) => [step.id, step.kind, step.turns?.length]), [["T-1", "agent", 1], ["T-2", "gate", undefined], ["T-3", "agent", 0]]);
+  assert.ok(run.steps.every((step) => !("cap" in step)));
+  assert.deepEqual(run.actions.map((record) => [record.id, record.status]), [["A-1", "proposed"]]);
+
+  // What it gave back is the caller's own: changing it changes nothing in the queue.
+  const before = q.queue.agentJob("J-1");
+  run.steps[0].turns!.push(rec(2, 1, "Q-02"));
+  run.job.agent!.result = "Changed";
+  run.actions[0].status = "done";
+  assert.deepEqual(q.queue.agentJob("J-1"), before);
+
+  q.job("Morning refresh", ["Fetch Slack"]);
+  q.queue.apply({ type: "plan", at: 0, scenario: "business", prompt: "Go" });
+  for (const id of ["J-2", "J-3", "J-99"]) assert.equal(q.queue.agentJob(id), null, id);
 });

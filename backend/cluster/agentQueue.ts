@@ -452,5 +452,14 @@ export function createAgentQueue({ data, log, workersFor, finishRun, nodesOf }: 
     return [...agentJobs.filter((job) => job.doneAt === null), ...agentJobs.filter((job) => job.doneAt !== null).slice(-KEEP_AGENT)].map((job) => job.id);
   }
 
-  return { submit, turn, decide, action, sweep, cancel, due, context, kept };
+  // One job's whole run, for its owner's page: its steps with their turns, goals and answers, and its
+  // writes. The shared state leaves these out, since every open page reads it about once a second.
+  // A copy, so the caller cannot change the queue; the tool handle stays out, as it does everywhere but the claim.
+  function detail(id: string) {
+    const job = jobById(id);
+    if (!job?.agent) return null;
+    return structuredClone({ job, steps: stepsOf(job).map(({ cap: _cap, ...step }) => step), actions: data().actions.filter((record) => record.job === id) });
+  }
+
+  return { submit, turn, decide, action, sweep, cancel, due, context, kept, detail };
 }

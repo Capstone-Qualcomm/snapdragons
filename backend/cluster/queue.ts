@@ -504,8 +504,10 @@ export function createQueue() {
     });
     // Newest first, the way the Cluster view shows them. Every open page reads this, so a refresh's
     // handle and an agent step's tool handle stay out: a board gets them with the step it claims, and nothing else needs them.
+    // An agent step's turns, goal and answer stay out too: they are most of the queue, and only the job's
+    // owner reads them, from agentJob. The Cluster view only needs how many turns a step took.
     // Proposed writes are here for their owner's page: the gateway keeps them, like an agent job's prompt, from everyone else.
-    const tasks = data.tasks.map(({ asker: _asker, cap: _cap, ...task }) => task);
+    const tasks = data.tasks.map(({ asker: _asker, cap: _cap, turns, goal: _goal, answer: _answer, ...task }) => (turns ? { ...task, turnCount: turns.length } : task));
     return { tasks, jobs: data.jobs, workers, terms: data.terms, events: [...data.events].reverse(), actions: data.actions };
   }
 
@@ -514,6 +516,7 @@ export function createQueue() {
     claimChangesState,
     state,
     agentDue: agents.due,
+    agentJob: agents.detail,
     save: () => structuredClone(data),
     load: (saved: unknown) => {
       data = structuredClone(saved as Data);
