@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, test } from "node:test";
-import { fetchAs, runTool } from "./agentTools.ts";
+import { fetchAs, runTool, specsFor, TOOLS } from "./agentTools.ts";
 import type { Json } from "./plan.ts";
 
 // Each tool runs for real against a stand-in source backend that records what it was sent and
@@ -128,6 +128,104 @@ for (const read of READS) {
   });
 }
 
+// What each write sends: the same body the app's own page sends for that action today.
+const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; body: unknown; answer: unknown; text: string }> = [
+  {
+    tool: "jira.update_issue",
+    args: { key: "APP-12", description: "Users go back.", storyPointEstimate: 5 },
+    path: "/api/jira/issues/APP-12",
+    body: { description: "Users go back.", storyPointEstimate: 5 },
+    answer: { ok: true },
+    text: "Updated APP-12: replaced the description, set story points to 5.",
+  },
+  {
+    tool: "jira.create_issue",
+    args: { projectKey: "APP", summary: "Add search", description: "From the roadmap." },
+    path: "/api/jira/issues/create",
+    body: { projectKey: "APP", summary: "Add search", description: "From the roadmap.", issueType: "Task" },
+    answer: { key: "APP-13", url: "https://x.atlassian.net/browse/APP-13" },
+    text: "Created APP-13: https://x.atlassian.net/browse/APP-13",
+  },
+  {
+    tool: "github.comment",
+    args: { repository: "acme/api.v2", number: 7, body: "Looks good." },
+    path: "/api/github/repos/acme/api.v2/issues/7/comments",
+    body: { body: "Looks good." },
+    answer: { ok: true },
+    text: "Commented on acme/api.v2#7.",
+  },
+  {
+    tool: "slack.send",
+    args: { id: "C0123ABC:1712345678.000100", text: "Checked it." },
+    path: "/api/slack/messages/C0123ABC%3A1712345678.000100/message",
+    body: { text: "Checked it." },
+    answer: { ok: true, ts: "1712345699.000300" },
+    text: "Sent the Slack message.",
+  },
+  {
+    tool: "outlook.reply",
+    args: { id: "AAMkAGI2=", comment: "Friday works." },
+    path: "/api/outlook/messages/AAMkAGI2%3D/reply",
+    body: { comment: "Friday works." },
+    answer: { ok: true, markedRead: true },
+    text: "Sent the reply.",
+  },
+  {
+    tool: "teams.send",
+    args: { id: "19:abc_def@unq.gbl.spaces:1712345678901", text: "Sure." },
+    path: "/api/teams/messages/19%3Aabc_def%40unq.gbl.spaces%3A1712345678901/message",
+    body: { text: "Sure." },
+    answer: { ok: true },
+    text: "Sent the Teams message.",
+  },
+];
+
+for (const write of WRITES) {
+  test(`${write.tool} POSTs to ${write.path} from the app's origin with the page's own body, and says what it did`, async () => {
+    const result = await run(write.tool, write.args, write.tool === "jira.create_issue" ? 201 : 200, write.answer);
+    assert.equal(result.seen.length, 1);
+    const [seen] = result.seen;
+    assert.deepEqual({ ...seen, body: JSON.parse(seen.body) }, { method: "POST", path: write.path, cookie: `sid=${SID}`, origin: APP, type: "application/json", body: write.body });
+    assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: write.text });
+  });
+}
+
+// How a stand-in source fails a write it was sent: it refuses it with its reason (nothing was done), or
+// it gives no clear answer, so the write may or may not have been made: a 5xx, the connection closed
+// with no response, no answer within the time given, or a 200 whose body is not JSON.
+type Failure = "refuse" | "5xx" | "closed" | "silent" | "garbled";
+const UNCLEAR: Failure[] = ["5xx", "closed", "silent", "garbled"];
+
+// Runs a write against a source that records each body, answers the calls before the failAt-th as
+// done, and fails that one as failure says. It is given 300 ms, so silence is a timeout.
+async function failWrite(name: string, args: Record<string, Json>, failure: Failure, failAt = 1) {
+  const seen: unknown[] = [];
+  const server = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    seen.push(JSON.parse(text));
+    const json = { "Content-Type": "application/json" };
+    if (seen.length !== failAt) return void res.writeHead(200, json).end(JSON.stringify({ ok: true }));
+    if (failure === "refuse") res.writeHead(400, json).end(JSON.stringify({ error: "The app said no." }));
+    else if (failure === "5xx") res.writeHead(503, json).end(JSON.stringify({ error: "The app is busy." }));
+    else if (failure === "closed") res.destroy();
+    else if (failure === "garbled") res.writeHead(200, { "Content-Type": "text/html" }).end("<html>Saved</html>");
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const result = await runTool(name, args, { fetchSource: fetchAs(SID, () => `http://127.0.0.1:${(server.address() as AddressInfo).port}`, APP, 300) });
+  server.closeAllConnections();
+  return { ...result, seen };
+}
+
+test("jira.update_issue changes the fields, then the status, and says which part was made when one fails", async () => {
+  const args = { key: "APP-12", transitionId: "31", storyPointEstimate: 5 };
+  assert.deepEqual(await failWrite("jira.update_issue", args, "refuse", 3), { ok: true, text: "Updated APP-12: set story points to 5, made transition 31.", seen: [{ storyPointEstimate: 5 }, { transitionId: "31" }] });
+  assert.deepEqual(await failWrite("jira.update_issue", args, "refuse", 2), { ok: false, text: "Updated APP-12: set story points to 5. But transition 31 was not made: The app said no.", seen: [{ storyPointEstimate: 5 }, { transitionId: "31" }] });
+  assert.deepEqual(await failWrite("jira.update_issue", args, "refuse", 1), { ok: false, text: "Nothing changed on APP-12: The app said no.", seen: [{ storyPointEstimate: 5 }] });
+  assert.deepEqual(await failWrite("jira.update_issue", { key: "APP-12", transitionId: "31" }, "refuse", 1), { ok: false, text: "Nothing changed on APP-12: The app said no.", seen: [{ transitionId: "31" }] });
+});
+
 test("a source slower than the time it is given is not waited on", async () => {
   const silent = createServer(() => {});
   servers.push(silent);
@@ -139,6 +237,56 @@ test("a source slower than the time it is given is not waited on", async () => {
   silent.closeAllConnections();
 });
 
+test("every tool is declared once, and the writes are exactly the ones a person approves", () => {
+  assert.equal(new Set(TOOLS.map((tool) => tool.name)).size, TOOLS.length);
+  assert.deepEqual(TOOLS.filter((tool) => tool.write).map((tool) => tool.name), WRITES.map((write) => write.tool));
+  assert.deepEqual(TOOLS.filter((tool) => !tool.write).map((tool) => tool.name), READS.map((read) => read.tool));
+  for (const tool of TOOLS) assert.ok(tool.required.every((name) => Object.hasOwn(tool.params, name)), tool.name);
+});
+
+test("specsFor gives the named tools' specs and nothing that runs them", () => {
+  const specs = specsFor(["slack.thread", "slack.send", "no.such"]);
+  assert.deepEqual(specs.map((spec) => spec.name), ["slack.thread", "slack.send"]);
+  assert.ok(specs.every((spec) => !("run" in spec)));
+  assert.deepEqual(specs[0].params.id.type, "string");
+});
+
+test("a source's refusal comes back in its own words, and a source that is down says so", async () => {
+  assert.deepEqual((await run("slack.messages", {}, 401, { error: "Slack is not connected. Connect Slack." })).text, "Slack is not connected. Connect Slack.");
+  const failed = await run("jira.update_issue", { key: "APP-12", description: "New" }, 400, { error: "Jira refused the description." });
+  assert.deepEqual({ ok: failed.ok, text: failed.text }, { ok: false, text: "Nothing changed on APP-12: Jira refused the description." });
+  const html = await run("github.my_issues", {}, 500, "<html>Bad gateway</html>");
+  assert.deepEqual({ ok: html.ok, text: html.text }, { ok: false, text: "GitHub answered with HTTP 500." });
+  const nowhere = await runTool("outlook.messages", {}, { fetchSource: fetchAs(SID, () => "http://127.0.0.1:1", APP) });
+  assert.deepEqual(nowhere, { ok: false, text: "The Outlook backend could not be reached." });
+});
+
 test("an empty list says so", async () => {
   assert.equal((await run("teams.messages", {}, 200, { messages: [] })).text, "No Teams messages.");
+});
+
+test("arguments outside a tool's declaration, or ids not shaped like the source's, never reach the source", async () => {
+  const cases: Array<[string, Record<string, Json>, RegExp]> = [
+    ["slack.thread", {}, /needs id/],
+    ["slack.thread", { id: "C0123ABC:1712345678.000100", channel: "C999" }, /no argument channel/],
+    ["github.comment", { repository: "acme/api", number: "7", body: "x" }, /number must be a number/],
+    ["slack.thread", { id: "../../connection/disconnect" }, /Slack message id/],
+    ["outlook.thread", { id: "AAMk?x=1" }, /email id/],
+    ["teams.send", { id: "19:abc@thread.v2", text: "hi" }, /Teams message id/],
+    ["notion.page", { id: "../pages" }, /Notion page id/],
+    ["jira.transitions", { key: "APP-12/../../create" }, /Jira issue key/],
+    ["jira.update_issue", { key: "APP-12" }, /at least one change/],
+    ["jira.update_issue", { key: "APP-12", transitionId: "31&x" }, /transitionId/],
+    ["github.comment", { repository: "acme/..", number: 7, body: "x" }, /owner\/name/],
+    ["github.comment", { repository: "acme/api/issues", number: 7, body: "x" }, /owner\/name/],
+    ["github.comment", { repository: "acme/api", number: 7.5, body: "x" }, /number must be/],
+    ["no.such", {}, /no tool called no\.such/],
+  ];
+  const source = await fakeSource(200, { messages: [] });
+  for (const [name, args, error] of cases) {
+    const result = await runTool(name, args, source.ctx);
+    assert.equal(result.ok, false, name);
+    assert.match(result.text, error);
+  }
+  assert.deepEqual(source.seen, []);
 });

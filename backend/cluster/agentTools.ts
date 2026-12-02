@@ -5,6 +5,9 @@ import type { Json } from "./plan.ts";
 // The tools an agent job can use. Each is a route a source backend already serves the app's own
 // pages, called as the person who asked, so a tool can do nothing that person's page could not.
 // The gateway runs them: boards see only their specs and the text they return.
+//
+// Reads run when a board asks. Writes are declared here so the model can propose one, but only
+// the gateway's executor runs a write, with the arguments the person approved.
 
 // How a tool reaches a source: a GET, or with a body a POST of it as JSON.
 export type ToolContext = { fetchSource: (source: string, path: string, body?: Record<string, Json>) => Promise<Response> };
@@ -54,7 +57,11 @@ function pathId(value: Json, shape: RegExp, what: string): string {
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]{1,19}-\d{1,9}$/;
 const SLACK_ID = /^[A-Z0-9]{2,20}:\d{1,12}\.\d{1,8}$/;
 const OUTLOOK_ID = /^[A-Za-z0-9+/=_-]{1,400}$/;
+const TEAMS_ID = /^19:[\w.@-]{1,200}:\d{1,20}$/;
 const NOTION_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/;
+// GitHub names have no slashes, and a repository cannot be called "." or "..", which a URL would read as a step up.
+const OWNER = /^[A-Za-z0-9-]{1,39}$/;
+const REPO = /^(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;
 
 // Whitespace folded, for text shown on one line.
 const oneLine = (value: unknown) => String(value ?? "").replace(/\s+/g, " ").trim();
@@ -222,6 +229,131 @@ export const TOOLS: Tool[] = [
       const id = pathId(args.id, NOTION_ID, "id must be a Notion page id from notion.pages.");
       const page = (await call(ctx, "notion", `/api/notion/pages/${id}/content`)) as NotionPage;
       return `${snip(page.title, 200)} (edited ${when(page.updatedAt)})\n${page.content || "The page is empty."}`;
+    },
+  },
+  {
+    name: "jira.update_issue",
+    source: "jira",
+    write: true,
+    description: "Change a Jira issue: move it with a transitionId from jira.transitions, replace its description, or set its story points (1, 2, 3, 5, 8, 13 or 21). Give the key and at least one change.",
+    params: {
+      key: { type: "string", description: "The issue key, like APP-12, from jira.my_issues." },
+      transitionId: { type: "string", description: "A transitionId from jira.transitions for this issue." },
+      description: { type: "string", description: "The new description, replacing the old one entirely." },
+      storyPointEstimate: { type: "number", description: "Story points: 1, 2, 3, 5, 8, 13 or 21." },
+    },
+    required: ["key"],
+    async run(args, ctx) {
+      const key = pathId(args.key, ISSUE_KEY, "key must be a Jira issue key like APP-12.");
+      if (args.transitionId !== undefined && !/^\d{1,10}$/.test(String(args.transitionId))) throw new Error("transitionId must be a transition id from jira.transitions.");
+      // Only the changes given, as the issue editor sends them: an absent field is left as it is.
+      const fields: Record<string, Json> = {};
+      for (const field of ["description", "storyPointEstimate"]) if (args[field] !== undefined) fields[field] = args[field];
+      if (!Object.keys(fields).length && args.transitionId === undefined) throw new Error("Give at least one change: transitionId, description or storyPointEstimate.");
+      const done = [
+        ...(fields.description !== undefined ? ["replaced the description"] : []),
+        ...(fields.storyPointEstimate !== undefined ? [`set story points to ${fields.storyPointEstimate}`] : []),
+      ];
+      // Jira changes the fields and then the status in two calls, and the status can fail after the fields
+      // changed. Sent one at a time, in that order, so the outcome can say which part was made.
+      const update = async (body: Record<string, Json>, before: string) => {
+        try {
+          await call(ctx, "jira", `/api/jira/issues/${key}`, body);
+        } catch (cause) {
+          throw new Error(`${before}: ${(cause as Error).message}`);
+        }
+      };
+      if (done.length) await update(fields, `Nothing changed on ${args.key}`);
+      if (args.transitionId !== undefined) {
+        await update({ transitionId: args.transitionId }, done.length ? `Updated ${args.key}: ${done.join(", ")}. But transition ${args.transitionId} was not made` : `Nothing changed on ${args.key}`);
+        done.push(`made transition ${args.transitionId}`);
+      }
+      return `Updated ${args.key}: ${done.join(", ")}.`;
+    },
+  },
+  {
+    name: "jira.create_issue",
+    source: "jira",
+    write: true,
+    description: "Create a Jira issue in a project. projectKey comes from jira.projects; issueType is Task unless you say otherwise.",
+    params: {
+      projectKey: { type: "string", description: "A project key from jira.projects, like APP." },
+      summary: { type: "string", description: "A one-line title, up to 255 characters." },
+      description: { type: "string", description: "The issue's description." },
+      issueType: { type: "string", description: "The issue type, like Task, Bug or Story. Task if left out." },
+    },
+    required: ["projectKey", "summary", "description"],
+    async run(args, ctx) {
+      // The same ticket the Assistant's Notion-to-Jira action sends.
+      const created = await call(ctx, "jira", "/api/jira/issues/create", { projectKey: args.projectKey, summary: args.summary, description: args.description, issueType: args.issueType ?? "Task" });
+      return `Created ${created.key}: ${created.url}`;
+    },
+  },
+  {
+    name: "github.comment",
+    source: "github",
+    write: true,
+    description: "Comment on a GitHub issue or pull request. repository and number come from github.my_issues.",
+    params: {
+      repository: { type: "string", description: "The repository as owner/name, from github.my_issues." },
+      number: { type: "number", description: "The issue or pull request number, from github.my_issues." },
+      body: { type: "string", description: "The comment, in Markdown." },
+    },
+    required: ["repository", "number", "body"],
+    async run(args, ctx) {
+      const [owner, repo, ...rest] = String(args.repository).split("/");
+      if (rest.length || !OWNER.test(owner) || !REPO.test(repo ?? "")) throw new Error("repository must be owner/name, from github.my_issues.");
+      if (!Number.isInteger(args.number) || (args.number as number) < 1) throw new Error("number must be an issue or pull request number from github.my_issues.");
+      await call(ctx, "github", `/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${args.number}/comments`, { body: args.body });
+      return `Commented on ${args.repository}#${args.number}.`;
+    },
+  },
+  {
+    name: "slack.send",
+    source: "slack",
+    write: true,
+    description: "Post a message in the Slack conversation a message is in (in the channel or direct message, not as a thread reply). id is a message id from slack.messages.",
+    params: {
+      id: { type: "string", description: "A message id from slack.messages; the message goes to its conversation." },
+      text: { type: "string", description: "The message to post." },
+    },
+    required: ["id", "text"],
+    async run(args, ctx) {
+      const id = pathId(args.id, SLACK_ID, "id must be a Slack message id from slack.messages, like C0123ABC:1712345678.000100.");
+      await call(ctx, "slack", `/api/slack/messages/${id}/message`, { text: args.text });
+      return "Sent the Slack message.";
+    },
+  },
+  {
+    name: "outlook.reply",
+    source: "outlook",
+    write: true,
+    description: "Reply to the sender of an email, and mark it read. id is an email id from outlook.messages or outlook.thread.",
+    params: {
+      id: { type: "string", description: "An email id from outlook.messages or outlook.thread." },
+      comment: { type: "string", description: "The reply's text." },
+    },
+    required: ["id", "comment"],
+    async run(args, ctx) {
+      const id = pathId(args.id, OUTLOOK_ID, "id must be an email id from outlook.messages or outlook.thread.");
+      const result = await call(ctx, "outlook", `/api/outlook/messages/${id}/reply`, { comment: args.comment });
+      return result.markedRead === false ? "Sent the reply, but the email could not be marked read." : "Sent the reply.";
+    },
+  },
+  {
+    name: "teams.send",
+    source: "teams",
+    write: true,
+    description: "Post a message in the Teams chat a message is in. id is a message id from teams.messages.",
+    params: {
+      id: { type: "string", description: "A message id from teams.messages; the message goes to its chat." },
+      text: { type: "string", description: "The message to post." },
+    },
+    required: ["id", "text"],
+    async run(args, ctx) {
+      const id = pathId(args.id, TEAMS_ID, "id must be a Teams message id from teams.messages, like 19:abc@thread.v2:1712345678901.");
+      await call(ctx, "teams", `/api/teams/messages/${id}/message`, { text: args.text });
+      return "Sent the Teams message.";
     },
   },
 ];
