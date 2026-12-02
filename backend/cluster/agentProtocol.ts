@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { MAX_OBSERVATION, partsPayable } from "./agent.ts";
+import { MAX_ARGS, MAX_OBSERVATION, partsPayable } from "./agent.ts";
 import type { Action, AgentContext, ToolSpec, TurnRec } from "./agent.ts";
+import { argsLength } from "./agentQueue.ts";
 import { jsonIn } from "./llm.ts";
 import type { Message } from "./llm.ts";
 import type { Json } from "./plan.ts";
@@ -30,6 +31,7 @@ const OLD_TEXT = 600;
 const HELPER_TEXT = 3000;
 
 const MAX_TASKS = 6;
+const MAX_LABEL = 40;
 const TYPES: Array<Action["type"]> = ["tool", "spawn", "propose", "final"];
 const CUT = "… [cut]";
 
@@ -256,4 +258,121 @@ export function buildMessages(context: AgentContext, turns: TurnRec[], manifest:
   const messages: Message[] = [{ role: "system", content: SYSTEM }, { role: "user", content: brief(context, tools, manifest) }, ...replayed];
   messages[messages.length - 1].content += `\n\n${lastTurn ? LAST_TURN : NEXT_TURN}`;
   return messages;
+}
+
+// ---- Checking a reply.
+
+export type Parsed = { ok: true; action: Action } | { ok: false; error: string };
+export type ParseOptions = Room & { manifest: ToolSpec[]; child: boolean; toolsAllowed: string[] };
+
+// A reply that fails a check. The message goes back to the model as is, so it says what to fix.
+class Invalid extends Error {}
+function invalid(message: string): never {
+  throw new Invalid(message);
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const kindOf = (value: unknown) => (value === null ? "null" : Array.isArray(value) ? "a list" : typeof value === "object" ? "an object" : `a ${typeof value}`);
+
+function readJson(reply: string): unknown {
+  try {
+    return jsonIn(reply);
+  } catch {
+    return undefined;
+  }
+}
+
+function actionIn(reply: string): Record<string, unknown> {
+  const parsed = readJson(reply);
+  if (parsed === undefined) invalid('Your reply was not JSON. Reply with only one JSON object: {"thought": "…", "action": {…}}.');
+  if (!isObject(parsed) || !isObject(parsed.action)) invalid('Put the action in "action": {"thought": "…", "action": {"type": "…", …}}.');
+  return parsed.action;
+}
+
+// A tool the step may name. One the gateway knows but this step may not use gets its own message,
+// so the model does not go looking for a different spelling.
+function lookup(name: unknown, tools: ToolSpec[], manifest: ToolSpec[]): ToolSpec {
+  const names = tools.map((tool) => tool.name).join(", ") || "none";
+  if (typeof name !== "string") invalid(`Say which tool in "tool": one of ${names}.`);
+  const tool = tools.find((candidate) => candidate.name === name);
+  if (tool) return tool;
+  invalid(manifest.some((candidate) => candidate.name === name) ? `You cannot use "${name}" in this step. Tools you can use: ${names}.` : `Unknown tool "${name}". Tools you can use: ${names}.`);
+}
+
+function checkArgs(tool: ToolSpec, args: unknown): Record<string, Json> {
+  if (args === undefined) return {};
+  if (!isObject(args)) invalid(`"args" must be an object of ${tool.name}'s arguments, like {"name": "value"}.`);
+  const declared = Object.keys(tool.params);
+  for (const name of Object.keys(args)) {
+    if (!Object.hasOwn(tool.params, name)) invalid(`${tool.name} has no argument "${name}". ${declared.length ? `Its arguments: ${declared.join(", ")}.` : "It takes no arguments."}`);
+  }
+  // Own keys only, so an argument named "constructor" is not found on every object.
+  for (const name of tool.required) if (!Object.hasOwn(args, name)) invalid(`${tool.name} needs the argument "${name}" (${tool.params[name].type}).`);
+  for (const [name, value] of Object.entries(args)) {
+    const param = tool.params[name];
+    if (typeof value !== param.type) invalid(`"${name}" must be a ${param.type}, not ${kindOf(value)}.`);
+    if (param.enum && !param.enum.includes(String(value))) invalid(`"${name}" must be one of: ${param.enum.join(", ")}.`);
+  }
+  return args as Record<string, Json>;
+}
+
+const isNames = (value: unknown): value is string[] => Array.isArray(value) && value.every((name) => typeof name === "string");
+
+// One part of a spawn. Its tools default to every read tool the step has, and never include a
+// write: a child only reads.
+function checkTask(task: unknown, n: number, reads: string[]): { label: string; goal: string; tools: string[] } {
+  if (!isObject(task)) invalid(`Task ${n} must be an object: {"label": "…", "goal": "…"}.`);
+  const { label, goal, tools = [] } = task;
+  if (typeof label !== "string" || !label.trim() || label.trim().length > MAX_LABEL) invalid(`Task ${n} needs a "label" of 1 to ${MAX_LABEL} characters.`);
+  if (typeof goal !== "string" || !goal.trim()) invalid(`Task ${n} needs a "goal": one sentence saying what it must find out.`);
+  if (!isNames(tools)) invalid(`Task ${n}'s "tools" must be a list of tool names.`);
+  const outside = tools.find((name) => !reads.includes(name));
+  if (outside !== undefined) invalid(`Task ${n} cannot use "${outside}". Its tools must come from: ${reads.join(", ") || "none"}.`);
+  return { label: label.trim(), goal: goal.trim(), tools: tools.length ? tools : reads };
+}
+
+function checkAction(action: Record<string, unknown>, tools: ToolSpec[], manifest: ToolSpec[], child: boolean, room: Room): Action {
+  const types = actionsFor(tools, child, room);
+  const type = action.type as Action["type"];
+  if (!types.includes(type)) {
+    invalid(typeof type !== "string" ? `The action needs a "type": one of ${types.join(", ")}.` : TYPES.includes(type) ? `You cannot use "${type}" in this step. Use one of: ${types.join(", ")}.` : `Unknown action type "${type}". Use one of: ${types.join(", ")}.`);
+  }
+  switch (type) {
+    case "tool": {
+      const tool = lookup(action.tool, tools, manifest);
+      return { type, tool: tool.name, args: checkArgs(tool, action.args) };
+    }
+    case "spawn": {
+      const { tasks } = action;
+      const most = partsFor(room);
+      if (!Array.isArray(tasks) || tasks.length < 1 || tasks.length > most) invalid(`"tasks" must be a list of 1 to ${most} parts${Array.isArray(tasks) ? `, not ${tasks.length}` : ""}.`);
+      const reads = tools.filter((tool) => !tool.write).map((tool) => tool.name);
+      return { type, tasks: tasks.map((task, index) => checkTask(task, index + 1, reads)) };
+    }
+    case "propose": {
+      const tool = lookup(action.tool, tools, manifest);
+      if (!tool.write) invalid(`"${tool.name}" only reads, so call it with a "tool" action instead of proposing it.`);
+      const args = checkArgs(tool, action.args);
+      if (argsLength(args) > MAX_ARGS) invalid(`The arguments are too long for the person to review (over ${MAX_ARGS.toLocaleString("en-US")} characters). Shorten them.`);
+      if (typeof action.why !== "string" || !action.why.trim()) invalid('propose needs a "why": one sentence telling the person why their request calls for this change.');
+      return { type, tool: tool.name, args, why: action.why.trim() };
+    }
+    case "final": {
+      // The model now and then answers with a structured object; the person still gets all of it.
+      const answer = typeof action.answer === "object" && action.answer !== null ? JSON.stringify(action.answer) : action.answer;
+      if (typeof answer !== "string" || !answer.trim()) invalid('final needs an "answer": your answer, as text.');
+      return { type, answer: answer.trim() };
+    }
+  }
+}
+
+// The action in a reply, checked against what this step may do, or why it cannot be used.
+export function parseAction(reply: string, { manifest, child, toolsAllowed, stepsLeft, turnsSpare }: ParseOptions): Parsed {
+  if (!reply.trim()) return { ok: false, error: "empty reply" };
+  try {
+    return { ok: true, action: checkAction(actionIn(reply), toolsFor(manifest, toolsAllowed, child), manifest, child, { stepsLeft, turnsSpare }) };
+  } catch (cause) {
+    if (cause instanceof Invalid) return { ok: false, error: cause.message };
+    throw cause;
+  }
 }
