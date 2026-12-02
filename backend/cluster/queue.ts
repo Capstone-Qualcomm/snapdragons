@@ -83,6 +83,17 @@ export function createQueue() {
   const workerById = (id: string) => data.workers.find((worker) => worker.id === id);
   const held = (worker: string) => data.tasks.filter((task) => task.status === "claimed" && task.worker === worker);
   const currentRun = (task: Task) => task.runs.at(-1)!;
+  // How many boards finished a job's steps, for its "done on N nodes".
+  const nodesOf = (steps: Task[]) => new Set(steps.flatMap((step) => step.runs.filter((run) => run.outcome === "done").map((run) => run.worker))).size;
+
+  // A step finished by the board holding it: its bar full, its run closed, and one more step to that board's name.
+  function finishRun(task: Task, at: number): void {
+    task.status = "done";
+    task.progress = 1;
+    Object.assign(currentRun(task), { end: at, heardAt: at, to: 1, outcome: "done" });
+    const entry = workerById(task.worker!);
+    if (entry) entry.done += 1;
+  }
 
   // A step waiting on others can be claimed once they are all done. A task
   // dropped from the history was done, so a missing id counts as done.
@@ -252,7 +263,7 @@ export function createQueue() {
     job.plan!.result = last?.output?.data ?? null;
     lighten(job);
     job.doneAt = at;
-    job.nodes = new Set(steps.flatMap((step) => step.runs.filter((run) => run.outcome === "done").map((run) => run.worker))).size;
+    job.nodes = nodesOf(steps);
     log(at, `Plan ${job.id} done in ${((at - job.queuedAt) / 1000).toFixed(1)} s on ${job.nodes} nodes`);
   }
 
@@ -314,14 +325,10 @@ export function createQueue() {
   function complete(worker: string, id: string, at: number, output?: StepOutput): Task | null {
     const task = data.tasks.find((candidate) => candidate.id === id);
     if (!task || task.status !== "claimed" || task.worker !== worker) return null;
-    task.status = "done";
-    task.progress = 1;
+    finishRun(task, at);
     // The output holds everything the checkpoint did.
     delete task.partial;
     if (task.skill || task.source) task.output = output ?? { summary: "Finished without a result", short: "Done", data: null };
-    Object.assign(currentRun(task), { end: at, heardAt: at, to: 1, outcome: "done" });
-    const entry = workerById(worker);
-    if (entry) entry.done += 1;
     log(at, `${worker} completed ${task.id}`);
 
     const job = data.jobs.find((candidate) => candidate.id === task.job);
@@ -331,7 +338,7 @@ export function createQueue() {
       if (steps.every((step) => step.status === "done")) startStage(job, job.plan.stage + 1, at);
     } else if (job && steps.every((step) => step.status === "done")) {
       job.doneAt = at;
-      job.nodes = new Set(steps.flatMap((step) => step.runs.filter((run) => run.outcome === "done").map((run) => run.worker))).size;
+      job.nodes = nodesOf(steps);
       log(at, `${job.id} done in ${((at - job.queuedAt) / 1000).toFixed(1)} s on ${job.nodes} nodes`);
     }
 
