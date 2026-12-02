@@ -5,6 +5,7 @@ import { Icon, IconTile } from "../../components/Icon";
 import { api } from "../../lib/api";
 import { boardName, send, stalled, useClock } from "../Cluster/cluster";
 import type { ClusterState, Job, Result, Section, Task } from "../Cluster/cluster";
+import { PlainText } from "./PlainText";
 import { SampleData } from "./Sample";
 import { Stage } from "./Stage";
 import { TodayAction, itemsForModel } from "./TodayAction";
@@ -440,7 +441,7 @@ function SectionView({ section }: { section: Section }) {
     case "list":
       return <ul className="result-list">{section.items.map((item) => <li key={item}>{item}</li>)}</ul>;
     case "text":
-      return <p className="result-text">{section.body}</p>;
+      return <PlainText text={section.body} />;
     case "cards":
       return (
         <div className="brief-grid">

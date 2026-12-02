@@ -523,7 +523,10 @@
 .table-scroll { overflow-x: auto; }
 .tab-body .table th { border-top: 0; }
 .tab-body .table td { vertical-align: top; }
-.result-text { max-width: 70ch; font-size: 15px; line-height: 1.65; }
+.result-text { display: grid; max-width: 70ch; gap: var(--s3); font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; }
+.result-text p { margin: 0; white-space: pre-wrap; }
+.result-text ul,
+.result-text ol { display: grid; gap: var(--s1); margin: 0; padding-left: 20px; }
 .result-list { display: grid; max-width: 75ch; gap: var(--s2); margin: 0; padding-left: 20px; line-height: 1.55; }
 
 .brief-grid {
