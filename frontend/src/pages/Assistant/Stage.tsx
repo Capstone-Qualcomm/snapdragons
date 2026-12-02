@@ -187,6 +187,9 @@ function OrchestratorNode({ id, stuck, job, tasks, act, style }: { id: string | 
 
   let activity: string;
   if (job.doneAt !== null) activity = plan.error ? "Stopped" : "Done";
+  else if (job.agent?.waitingSince != null) activity = "Waiting for your approval";
+  // An agent job's main line is one step at a time, so its stage is that step rather than a split.
+  else if (job.agent && stageTasks.length === 1) activity = stageTasks[0].worker ? `${stageTasks[0].label} · ${boardName(stageTasks[0].worker)}` : `Next: ${stageTasks[0].label}`;
   else if (own) activity = own.status === "claimed" ? `${own.label ?? "Merging"} · ${Math.round(own.progress * 100)}%` : `Next: ${own.label ?? "merge the results"}`;
   else activity = `Split into ${stageTasks.length} · ${back.length} back`;
 

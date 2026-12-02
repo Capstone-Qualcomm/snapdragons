@@ -1,0 +1,563 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { after, test } from "node:test";
+import { MAX_OBSERVATION } from "./agent.ts";
+import { fetchAs, runTool, specsFor, TOOLS } from "./agentTools.ts";
+import { parseAction } from "./agentProtocol.ts";
+import type { Json } from "./plan.ts";
+
+// Each tool runs for real against a stand-in source backend that records what it was sent and
+// answers as the real one does. Only the source backends are fake.
+
+const SID = "ab".repeat(32);
+const APP = "http://app.test";
+
+type Seen = { method: string; path: string; cookie?: string; origin?: string; type?: string; body: string };
+const servers: Array<ReturnType<typeof createServer>> = [];
+after(() => servers.forEach((server) => server.close()));
+
+// A source backend that answers every request with status and body (a string is sent as it is, not as JSON).
+async function fakeSource(status: number, body: unknown) {
+  const seen: Seen[] = [];
+  const server = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    seen.push({ method: req.method!, path: req.url!, cookie: req.headers.cookie, origin: req.headers.origin, type: req.headers["content-type"], body: text });
+    res.writeHead(status, { "Content-Type": typeof body === "string" ? "text/html" : "application/json" });
+    res.end(typeof body === "string" ? body : JSON.stringify(body));
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { seen, ctx: { fetchSource: fetchAs(SID, () => url, APP) } };
+}
+
+async function run(name: string, args: Record<string, Json>, status: number, body: unknown) {
+  const source = await fakeSource(status, body);
+  return { ...(await runTool(name, args, source.ctx)), seen: source.seen };
+}
+
+// What each read tool asks for and what the model is shown of a realistic answer.
+const READS: Array<{ tool: string; args: Record<string, Json>; path: string; answer: unknown; text: string }> = [
+  {
+    tool: "jira.my_issues",
+    args: {},
+    path: "/api/jira/issues",
+    answer: { issues: [
+      { key: "APP-12", summary: "Fix login redirect", status: "In Progress", issueType: "Bug", updated: "2026-11-29T10:12:00.000+0000", url: "https://x.atlassian.net/browse/APP-12", description: "Users land on /home after sign in.\n\nThey should go back.", sprints: ["Sprint 14"], labels: ["auth"], storyPointEstimate: 3, reporter: "Dana Lee" },
+      { key: "APP-9", summary: "Write the runbook", status: "To Do", issueType: "Task", updated: null, url: "https://x.atlassian.net/browse/APP-9", description: "", sprints: [], labels: [], storyPointEstimate: null, reporter: "Sam Ortiz" },
+    ] },
+    text: "2 open Jira issues:\nAPP-12 [In Progress, Bug, 3 points] Fix login redirect | sprint Sprint 14 | labels auth | updated 2026-11-29 10:12 UTC, reported by Dana Lee\n  Users land on /home after sign in. They should go back.\nAPP-9 [To Do, Task] Write the runbook | updated unknown time, reported by Sam Ortiz",
+  },
+  {
+    tool: "jira.projects",
+    args: {},
+    path: "/api/jira/projects",
+    answer: { projects: [{ id: "10000", key: "APP", name: "App" }, { id: "10001", key: "OPS", name: "Operations" }] },
+    text: "2 Jira projects:\nAPP: App\nOPS: Operations",
+  },
+  {
+    tool: "jira.transitions",
+    args: { key: "APP-12" },
+    path: "/api/jira/issues/APP-12/transitions",
+    answer: { transitions: [{ id: "31", name: "Done", status: "Done" }, { id: "21", name: "Start review", status: "In Review" }] },
+    text: "2 status changes for APP-12:\ntransitionId 31: \"Done\" moves it to Done\ntransitionId 21: \"Start review\" moves it to In Review",
+  },
+  {
+    tool: "github.my_issues",
+    args: {},
+    path: "/api/github/issues",
+    answer: { issues: [{ id: "github:acme/api#7", kind: "pull_request", repository: "acme/api", number: 7, title: "Retry webhooks", state: "open", updatedAt: "2026-11-28T08:00:00Z", url: "https://github.com/acme/api/pull/7" }] },
+    text: "1 open GitHub issues and pull requests:\nacme/api#7 [pull request] Retry webhooks | updated 2026-11-28 08:00 UTC | https://github.com/acme/api/pull/7",
+  },
+  {
+    tool: "slack.messages",
+    args: {},
+    path: "/api/slack/messages",
+    answer: { messages: [{ id: "C0123ABC:1712345678.000100", kind: "mention", from: "Priya", where: "#launch", text: "@you can you   check the deck?", sentAt: "2026-11-29T09:30:00.000Z", url: "https://slack.com/x" }] },
+    text: "1 Slack messages:\nC0123ABC:1712345678.000100 | mention from Priya in #launch | 2026-11-29 09:30 UTC | @you can you check the deck?",
+  },
+  {
+    tool: "slack.thread",
+    args: { id: "C0123ABC:1712345678.000100" },
+    path: "/api/slack/messages/C0123ABC%3A1712345678.000100/context",
+    answer: { messages: [{ id: "1712345678.000100", from: "Priya", sentAt: "2026-11-29T09:30:00.000Z", text: "Deck is in the drive" }, { id: "1712345690.000200", from: "You", sentAt: "2026-11-29T09:31:00.000Z", text: "On it" }] },
+    text: "2 unread messages in that conversation:\nPriya, 2026-11-29 09:30 UTC: Deck is in the drive\nYou, 2026-11-29 09:31 UTC: On it",
+  },
+  {
+    tool: "outlook.messages",
+    args: {},
+    path: "/api/outlook/messages",
+    answer: { messages: [{ id: "AAMkAGI2=", from: "Lee Chen", subject: "Budget for Q1", receivedAt: "2026-11-29T07:00:00Z", url: "https://outlook.office.com/x" }] },
+    text: "1 unread emails:\nAAMkAGI2= | from Lee Chen | 2026-11-29 07:00 UTC | Budget for Q1",
+  },
+  {
+    tool: "outlook.thread",
+    args: { id: "AAMk/AGI2=" },
+    path: "/api/outlook/messages/AAMk%2FAGI2%3D/thread",
+    answer: { messages: [{ id: "AAMk/AGI2=", from: "Lee Chen", subject: "Budget for Q1", receivedAt: "2026-11-29T07:00:00Z", content: "Can you send\nthe numbers by Friday?" }] },
+    text: "1 emails in that conversation:\nAAMk/AGI2= | from Lee Chen, 2026-11-29 07:00 UTC, \"Budget for Q1\":\n  Can you send the numbers by Friday?",
+  },
+  {
+    tool: "teams.messages",
+    args: {},
+    path: "/api/teams/messages",
+    answer: { messages: [{ id: "19:abc_def@unq.gbl.spaces:1712345678901", kind: "dm", from: "Ana", where: "Direct chat", text: "Lunch?", sentAt: "2026-11-29T11:00:00Z", url: "https://teams.microsoft.com/x" }] },
+    text: "1 Teams messages:\n19:abc_def@unq.gbl.spaces:1712345678901 | direct message from Ana in Direct chat | 2026-11-29 11:00 UTC | Lunch?",
+  },
+  {
+    tool: "notion.pages",
+    args: {},
+    path: "/api/notion/pages",
+    answer: { pages: [{ id: "1f2e3d4c-5b6a-4789-8abc-def012345678", title: "Roadmap", updatedAt: "2026-11-20T12:00:00.000Z", url: "https://notion.so/x" }] },
+    text: "1 Notion pages:\n1f2e3d4c-5b6a-4789-8abc-def012345678 | Roadmap | edited 2026-11-20 12:00 UTC",
+  },
+  {
+    tool: "notion.page",
+    args: { id: "1f2e3d4c-5b6a-4789-8abc-def012345678" },
+    path: "/api/notion/pages/1f2e3d4c-5b6a-4789-8abc-def012345678/content",
+    answer: { id: "1f2e3d4c-5b6a-4789-8abc-def012345678", title: "Roadmap", updatedAt: "2026-11-20T12:00:00.000Z", url: "https://notion.so/x", content: "Q1: ship search\nQ2: offline mode" },
+    text: "Roadmap (edited 2026-11-20 12:00 UTC)\nQ1: ship search\nQ2: offline mode",
+  },
+];
+
+for (const read of READS) {
+  test(`${read.tool} GETs ${read.path} as the browser and shows the model a compact answer`, async () => {
+    const result = await run(read.tool, read.args, 200, read.answer);
+    assert.deepEqual(result.seen, [{ method: "GET", path: read.path, cookie: `sid=${SID}`, origin: undefined, type: undefined, body: "" }]);
+    assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: read.text });
+  });
+}
+
+// What each write sends: the same body the app's own page sends for that action today.
+const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; body: unknown; answer: unknown; text: string }> = [
+  {
+    tool: "jira.update_issue",
+    args: { key: "APP-12", description: "Users go back.", storyPointEstimate: 5 },
+    path: "/api/jira/issues/APP-12",
+    body: { description: "Users go back.", storyPointEstimate: 5 },
+    answer: { ok: true },
+    text: "Updated APP-12: replaced the description, set story points to 5.",
+  },
+  {
+    tool: "jira.create_issue",
+    args: { projectKey: "APP", summary: "Add search", description: "From the roadmap." },
+    path: "/api/jira/issues/create",
+    body: { projectKey: "APP", summary: "Add search", description: "From the roadmap.", issueType: "Task" },
+    answer: { key: "APP-13", url: "https://x.atlassian.net/browse/APP-13" },
+    text: "Created APP-13: https://x.atlassian.net/browse/APP-13",
+  },
+  {
+    tool: "github.comment",
+    args: { repository: "acme/api.v2", number: 7, body: "Looks good." },
+    path: "/api/github/repos/acme/api.v2/issues/7/comments",
+    body: { body: "Looks good." },
+    answer: { ok: true },
+    text: "Commented on acme/api.v2#7.",
+  },
+  {
+    tool: "slack.send",
+    args: { id: "C0123ABC:1712345678.000100", text: "Checked it." },
+    path: "/api/slack/messages/C0123ABC%3A1712345678.000100/message",
+    body: { text: "Checked it." },
+    answer: { ok: true, ts: "1712345699.000300" },
+    text: "Sent the Slack message.",
+  },
+  {
+    tool: "outlook.reply",
+    args: { id: "AAMkAGI2=", comment: "Friday works." },
+    path: "/api/outlook/messages/AAMkAGI2%3D/reply",
+    body: { comment: "Friday works." },
+    answer: { ok: true, markedRead: true },
+    text: "Sent the reply.",
+  },
+  {
+    tool: "teams.send",
+    args: { id: "19:abc_def@unq.gbl.spaces:1712345678901", text: "Sure." },
+    path: "/api/teams/messages/19%3Aabc_def%40unq.gbl.spaces%3A1712345678901/message",
+    body: { text: "Sure." },
+    answer: { ok: true },
+    text: "Sent the Teams message.",
+  },
+];
+
+for (const write of WRITES) {
+  test(`${write.tool} POSTs to ${write.path} from the app's origin with the page's own body, and says what it did`, async () => {
+    const result = await run(write.tool, write.args, write.tool === "jira.create_issue" ? 201 : 200, write.answer);
+    assert.equal(result.seen.length, 1);
+    const [seen] = result.seen;
+    assert.deepEqual({ ...seen, body: JSON.parse(seen.body) }, { method: "POST", path: write.path, cookie: `sid=${SID}`, origin: APP, type: "application/json", body: write.body });
+    assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: write.text });
+  });
+}
+
+// How a stand-in source fails a write it was sent: it refuses it with its reason (nothing was done), or
+// it gives no clear answer, so the write may or may not have been made: a 5xx, the connection closed
+// with no response, no answer within the time given, or a 200 whose body is not JSON.
+type Failure = "refuse" | "5xx" | "closed" | "silent" | "garbled";
+const UNCLEAR: Failure[] = ["5xx", "closed", "silent", "garbled"];
+
+// Runs a write against a source that records each body, answers the calls before the failAt-th as
+// done, and fails that one as failure says. It is given 300 ms, so silence is a timeout.
+async function failWrite(name: string, args: Record<string, Json>, failure: Failure, failAt = 1) {
+  const seen: unknown[] = [];
+  const server = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    seen.push(JSON.parse(text));
+    const json = { "Content-Type": "application/json" };
+    if (seen.length !== failAt) return void res.writeHead(200, json).end(JSON.stringify({ ok: true }));
+    if (failure === "refuse") res.writeHead(400, json).end(JSON.stringify({ error: "The app said no." }));
+    else if (failure === "5xx") res.writeHead(503, json).end(JSON.stringify({ error: "The app is busy." }));
+    else if (failure === "closed") res.destroy();
+    else if (failure === "garbled") res.writeHead(200, { "Content-Type": "text/html" }).end("<html>Saved</html>");
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const result = await runTool(name, args, { fetchSource: fetchAs(SID, () => `http://127.0.0.1:${(server.address() as AddressInfo).port}`, APP, 300) });
+  server.closeAllConnections();
+  return { ...result, seen };
+}
+
+test("jira.update_issue changes the fields, then the status, and says which part was made when one fails", async () => {
+  const args = { key: "APP-12", transitionId: "31", storyPointEstimate: 5 };
+  assert.deepEqual(await failWrite("jira.update_issue", args, "refuse", 3), { ok: true, text: "Updated APP-12: set story points to 5, made transition 31.", seen: [{ storyPointEstimate: 5 }, { transitionId: "31" }] });
+  assert.deepEqual(await failWrite("jira.update_issue", args, "refuse", 2), { ok: false, text: "Updated APP-12: set story points to 5. But transition 31 was not made: The app said no.", seen: [{ storyPointEstimate: 5 }, { transitionId: "31" }] });
+  assert.deepEqual(await failWrite("jira.update_issue", args, "refuse", 1), { ok: false, text: "Nothing changed on APP-12: The app said no.", seen: [{ storyPointEstimate: 5 }] });
+  assert.deepEqual(await failWrite("jira.update_issue", { key: "APP-12", transitionId: "31" }, "refuse", 1), { ok: false, text: "Nothing changed on APP-12: The app said no.", seen: [{ transitionId: "31" }] });
+});
+
+test("jira.update_issue with no clear answer stops there, and says exactly which part may have been made", async () => {
+  const args = { key: "APP-12", transitionId: "31", storyPointEstimate: 5 };
+  // The fields were set; the move was sent and nothing clear came back.
+  assert.deepEqual(await failWrite("jira.update_issue", args, "closed", 2), { ok: null, text: "Updated APP-12: set story points to 5. Whether transition 31 was made is unknown: check Jira. The Jira backend could not be reached.", seen: [{ storyPointEstimate: 5 }, { transitionId: "31" }] });
+  // The fields may or may not have changed, so the move is not sent after them.
+  assert.deepEqual(await failWrite("jira.update_issue", args, "5xx", 1), { ok: null, text: "Whether APP-12 was changed is unknown: check Jira. The app is busy.", seen: [{ storyPointEstimate: 5 }] });
+  assert.deepEqual(await failWrite("jira.update_issue", { key: "APP-12", transitionId: "31" }, "garbled", 1), { ok: null, text: "Whether transition 31 was made on APP-12 is unknown: check Jira. Jira answered with something other than JSON.", seen: [{ transitionId: "31" }] });
+});
+
+test("every write the source refuses is failed, and every write sent without a clear answer is unknown, sent once", async () => {
+  for (const write of WRITES) {
+    const refused = await failWrite(write.tool, write.args, "refuse");
+    assert.deepEqual([refused.ok, refused.seen.length], [false, 1], `${write.tool} refused`);
+    assert.match(refused.text, /The app said no\.$/, `${write.tool} refused`);
+    for (const failure of UNCLEAR) {
+      const unclear = await failWrite(write.tool, write.args, failure);
+      assert.deepEqual([unclear.ok, unclear.seen.length], [null, 1], `${write.tool} ${failure}`);
+      assert.match(unclear.text, /^Whether .+ is unknown: check (Jira|GitHub|Slack|Outlook|Teams)\. /, `${write.tool} ${failure}`);
+    }
+  }
+});
+
+test("a write that never left, or never reached a source, is failed: nothing was sent", async () => {
+  const source = await fakeSource(200, { ok: true });
+  for (const [name, args] of [["slack.send", { id: "not-an-id", text: "hi" }], ["outlook.reply", { id: "AAMk?x=1", comment: "hi" }], ["teams.send", { id: "19:abc@thread.v2", text: "hi" }], ["github.comment", { repository: "acme", number: 7, body: "x" }], ["jira.update_issue", { key: "app-12", description: "x" }], ["jira.create_issue", { projectKey: "1APP", summary: "s", description: "d" }]] as const) {
+    assert.equal((await runTool(name, args, source.ctx)).ok, false, name);
+  }
+  assert.deepEqual(source.seen, []);
+  // The connection was refused, so the request never went out: a port that was just closed.
+  const closed = createServer();
+  await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(closed.address() as AddressInfo).port}`;
+  await new Promise((resolve) => closed.close(resolve));
+  assert.deepEqual(await runTool("slack.send", { id: "C0123ABC:1712345678.000100", text: "hi" }, { fetchSource: fetchAs(SID, () => url, APP) }), { ok: false, text: "The Slack backend could not be reached." });
+});
+
+test("a read with no clear answer is just a failed read", async () => {
+  for (const [status, body] of [[503, { error: "Busy." }], [200, "<html>"]] as const) assert.equal((await run("slack.messages", {}, status, body)).ok, false);
+});
+
+test("a source slower than the time it is given is not waited on", async () => {
+  const silent = createServer(() => {});
+  servers.push(silent);
+  await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+  const started = Date.now();
+  const result = await runTool("slack.messages", {}, { fetchSource: fetchAs(SID, () => `http://127.0.0.1:${(silent.address() as AddressInfo).port}`, APP, 200) });
+  assert.deepEqual(result, { ok: false, text: "The Slack backend could not be reached." });
+  assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+  silent.closeAllConnections();
+});
+
+test("every tool is declared once, and the writes are exactly the ones a person approves", () => {
+  assert.equal(new Set(TOOLS.map((tool) => tool.name)).size, TOOLS.length);
+  assert.deepEqual(TOOLS.filter((tool) => tool.write).map((tool) => tool.name), WRITES.map((write) => write.tool));
+  assert.deepEqual(TOOLS.filter((tool) => !tool.write).map((tool) => tool.name), READS.map((read) => read.tool));
+  for (const tool of TOOLS) assert.ok(tool.required.every((name) => Object.hasOwn(tool.params, name)), tool.name);
+});
+
+test("specsFor gives the named tools' specs and nothing that runs them", () => {
+  const specs = specsFor(["slack.thread", "slack.send", "no.such"]);
+  assert.deepEqual(specs.map((spec) => spec.name), ["slack.thread", "slack.send"]);
+  assert.ok(specs.every((spec) => !("run" in spec)));
+  assert.deepEqual(specs[0].params.id.type, "string");
+});
+
+test("a source's refusal comes back in its own words, and a source that is down says so", async () => {
+  assert.deepEqual((await run("slack.messages", {}, 401, { error: "Slack is not connected. Connect Slack." })).text, "Slack is not connected. Connect Slack.");
+  const failed = await run("jira.update_issue", { key: "APP-12", description: "New" }, 400, { error: "Jira refused the description." });
+  assert.deepEqual({ ok: failed.ok, text: failed.text }, { ok: false, text: "Nothing changed on APP-12: Jira refused the description." });
+  const html = await run("github.my_issues", {}, 500, "<html>Bad gateway</html>");
+  assert.deepEqual({ ok: html.ok, text: html.text }, { ok: false, text: "GitHub answered with HTTP 500." });
+  const nowhere = await runTool("outlook.messages", {}, { fetchSource: fetchAs(SID, () => "http://127.0.0.1:1", APP) });
+  assert.deepEqual(nowhere, { ok: false, text: "The Outlook backend could not be reached." });
+});
+
+// Paging. A long result is given a part at a time, and the model reads on with skip.
+
+const READ_ON = /\nShowing (items|characters) ([\d,]+)–([\d,]+) of ([\d,]+)\. Call again with "skip": (\d+) to read on\.$/;
+const AT_END = /\nShowing (items|characters) ([\d,]+)–([\d,]+) of ([\d,]+): the end\.$/;
+const TOO_LONG = /^([^]*)…\n\(Item (\d+) is too long to show whole: only its start is shown\.\)$/;
+const number = (text: string) => Number(text.replaceAll(",", ""));
+
+// Calls a tool from the start, then with each skip its last line gives, until the last line stops
+// saying how to read on. Every part must fit in what the model is shown and move forward.
+async function readOn(tool: string, args: Record<string, Json>, ctx: Parameters<typeof runTool>[2]) {
+  const parts: Array<{ skip: number; text: string }> = [];
+  for (let skip = 0; ;) {
+    const result = await runTool(tool, skip ? { ...args, skip } : args, ctx);
+    assert.equal(result.ok, true, result.text);
+    assert.ok(result.text.length <= MAX_OBSERVATION, `${tool} at skip ${skip}: ${result.text.length} characters`);
+    parts.push({ skip, text: result.text });
+    const next = result.text.match(READ_ON);
+    if (!next) return parts;
+    assert.equal(number(next[2]), skip + 1, `${tool}: a part starts where the last one stopped`);
+    assert.equal(Number(next[5]), number(next[3]), `${tool}: the skip offered is the last one shown`);
+    assert.ok(Number(next[5]) > skip, `${tool}: reading on moves forward`);
+    assert.ok(parts.length < 100, `${tool}: reading on ends`);
+    skip = Number(next[5]);
+  }
+}
+
+// Items of varied length, the eighth longer than everything the model can be shown at once.
+const pad = (index: number) => (index === 7 ? "y".repeat(5000) : "x".repeat((index * 37) % 150));
+const SENT = "2026-11-29T09:30:00.000Z";
+const LISTS: Array<{ tool: string; args: Record<string, Json>; key: string; item: (index: number) => unknown }> = [
+  { tool: "jira.my_issues", args: {}, key: "issues", item: (index) => ({ key: `APP-${index + 1}`, summary: `Issue ${index + 1}`, status: "To Do", issueType: "Task", updated: SENT, description: "Some words. ".repeat(index % 20), sprints: [], labels: [pad(index)], storyPointEstimate: null, reporter: "Dana" }) },
+  { tool: "jira.projects", args: {}, key: "projects", item: (index) => ({ key: `P${index}${pad(index)}`, name: `Project ${index}` }) },
+  { tool: "jira.transitions", args: { key: "APP-12" }, key: "transitions", item: (index) => ({ id: `${index}${pad(index)}`, name: `Step ${index}`, status: "Done" }) },
+  { tool: "github.my_issues", args: {}, key: "issues", item: (index) => ({ kind: "issue", repository: `acme/r${index}`, number: index + 1, title: `Title ${index}`, updatedAt: SENT, url: `https://github.com/acme/r${index}/issues/${index + 1}${pad(index)}` }) },
+  { tool: "slack.messages", args: {}, key: "messages", item: (index) => ({ id: `C1:${index}.1`, kind: "mention", from: `Person ${index}`, where: `#c${pad(index)}`, text: `hello ${index}`, sentAt: SENT }) },
+  { tool: "outlook.messages", args: {}, key: "messages", item: (index) => ({ id: `M${index}`, from: `Sender ${index}${pad(index)}`, subject: `Subject ${index}`, receivedAt: SENT }) },
+  { tool: "teams.messages", args: {}, key: "messages", item: (index) => ({ id: `19:a@b:${index}`, kind: "dm", from: `Person ${index}`, where: `Chat ${pad(index)}`, text: `hi ${index}`, sentAt: SENT }) },
+  { tool: "notion.pages", args: {}, key: "pages", item: (index) => ({ id: `page-${index}${pad(index)}`, title: `Page ${index}`, updatedAt: SENT }) },
+];
+
+// Lines of varied length, one longer than everything the model can be shown at once.
+const words = (index: number) => (index === 30 ? "long ".repeat(1500).trim() : `word${index} `.repeat((index * 7) % 60).trim());
+const TEXTS: Array<{ tool: string; args: Record<string, Json>; answer: unknown; full: string }> = [
+  (() => {
+    // A page keeps its own line breaks, and has a run with no break or space to cut at.
+    const content = Array.from({ length: 120 }, (_, index) => (index === 60 ? "z".repeat(5000) : words(index))).join("\n");
+    return { tool: "notion.page", args: { id: "1f2e3d4c-5b6a-4789-8abc-def012345678" }, answer: { id: "x", title: "Plan", updatedAt: SENT, content }, full: `Plan (edited 2026-11-29 09:30 UTC)\n${content}` };
+  })(),
+  (() => {
+    const messages = Array.from({ length: 80 }, (_, index) => ({ id: `${index}.1`, from: `P${index}`, sentAt: SENT, text: words(index) }));
+    return { tool: "slack.thread", args: { id: "C0123ABC:1712345678.000100" }, answer: { messages }, full: ["80 unread messages in that conversation:", ...messages.map((message) => `${message.from}, 2026-11-29 09:30 UTC: ${message.text}`)].join("\n") };
+  })(),
+  (() => {
+    const messages = Array.from({ length: 80 }, (_, index) => ({ id: `M${index}`, from: `P${index}`, subject: `S${index}`, receivedAt: SENT, content: words(index) }));
+    return { tool: "outlook.thread", args: { id: "AAMkAGI2=" }, answer: { messages }, full: ["80 emails in that conversation:", ...messages.map((message) => `${message.id} | from ${message.from}, 2026-11-29 09:30 UTC, "${message.subject}":\n  ${message.content}`)].join("\n") };
+  })(),
+];
+
+test("every read whose result can be long takes skip, and is in a paging test below", () => {
+  const paged = TOOLS.filter((tool) => Object.hasOwn(tool.params, "skip"));
+  assert.deepEqual(paged.map((tool) => tool.name).sort(), [...LISTS, ...TEXTS].map((entry) => entry.tool).sort());
+  for (const tool of paged) {
+    assert.equal(tool.write, false);
+    assert.equal(tool.params.skip.type, "number");
+    assert.ok(!tool.required.includes("skip"), tool.name);
+    assert.ok(tool.description.endsWith("Long results are given a part at a time; the last line says how to read on."), tool.name);
+  }
+  assert.match(TOOLS.find((tool) => tool.name === "notion.page")!.params.skip.description, /^How many characters to skip/);
+  assert.match(TOOLS.find((tool) => tool.name === "notion.pages")!.params.skip.description, /^How many items to skip/);
+});
+
+for (const list of LISTS) {
+  test(`${list.tool} read on with skip gives every item once, in order, from the same request`, async () => {
+    const items = Array.from({ length: 70 }, (_, index) => list.item(index));
+    const answer: Record<string, unknown> = { [list.key]: items };
+    const source = await fakeSource(200, answer);
+    const parts = await readOn(list.tool, list.args, source.ctx);
+    assert.ok(parts.length >= 3, `${parts.length} parts`);
+    const total = parts[0].text.split("\n")[0].match(/^(\d+) /)![1];
+    assert.equal(total, "70");
+    // Each part: its count, from where it starts, its items, then which items those were.
+    const shown: string[] = [];
+    for (const { skip, text } of parts) {
+      const lines = text.split("\n");
+      assert.ok(skip ? lines[0].endsWith(`, from item ${skip + 1}:`) : lines[0].endsWith(":"), lines[0]);
+      assert.match(text, parts.at(-1)!.text === text ? AT_END : READ_ON);
+      shown.push(lines.slice(1, -1).join("\n"));
+    }
+    assert.ok(parts.at(-1)!.text.endsWith("Showing items " + `${parts.at(-1)!.skip + 1}–70 of 70: the end.`));
+    // The same list, one item at a time, is what each item looks like whole.
+    const alone: string[] = [];
+    for (const item of items) {
+      answer[list.key] = [item];
+      const { text } = await runTool(list.tool, list.args, source.ctx);
+      alone.push(text.slice(text.indexOf("\n") + 1).replace(AT_END, ""));
+    }
+    // The item too long to show is shown alone and cut, with a note, and the next part goes past it.
+    const cut = shown.findIndex((part) => TOO_LONG.test(part));
+    assert.ok(cut > 0, "the long item is shown cut");
+    const [, start, position] = shown[cut].match(TOO_LONG)!;
+    assert.equal(position, "8");
+    assert.ok(start.length > 1000 && alone[7].startsWith(start.slice(0, 1000)), "what is shown of it is its start");
+    shown[cut] = alone[7];
+    assert.equal(shown.join("\n"), alone.join("\n"));
+    assert.ok(source.seen.every((seen) => seen.path === source.seen[0].path && seen.method === "GET" && seen.body === ""), "the source is asked the same thing every time");
+  });
+}
+
+for (const text of TEXTS) {
+  test(`${text.tool} read on with skip gives every character once, in order, cut between lines or words`, async () => {
+    const source = await fakeSource(200, text.answer);
+    const parts = await readOn(text.tool, text.args, source.ctx);
+    assert.ok(parts.length >= 3, `${parts.length} parts`);
+    const bodies = parts.map((part) => part.text.slice(0, part.text.lastIndexOf("\n")));
+    assert.equal(bodies.join(""), text.full);
+    parts.forEach((part, index) => {
+      const [, unit, first, last, total] = part.text.match(index === parts.length - 1 ? AT_END : READ_ON)!;
+      assert.deepEqual([unit, number(first), number(last), number(total)], ["characters", part.skip + 1, part.skip + bodies[index].length, text.full.length]);
+      // A cut ends at a line break if there is one in the last 300 characters, else at a space if there is one.
+      const near = bodies[index].slice(-300);
+      if (index < parts.length - 1 && /[\n ]/.test(near)) assert.match(bodies[index], near.includes("\n") ? /\n$/ : / $/, `${text.tool} part ${index + 1}`);
+    });
+    assert.ok(source.seen.every((seen) => seen.path === source.seen[0].path && seen.method === "GET" && seen.body === ""), "the source is asked the same thing every time");
+  });
+}
+
+test("a text exactly as long as the model is shown is given whole; one character more is given in parts", async () => {
+  const header = "Plan (edited 2026-11-29 09:30 UTC)\n";
+  const page = (length: number) => ({ id: "x", title: "Plan", updatedAt: SENT, content: "a\n".repeat(length).slice(0, length - header.length) });
+  const exact = await run("notion.page", { id: "1f2e3d4c5b6a47898abcdef012345678" }, 200, page(MAX_OBSERVATION));
+  assert.equal(exact.text, header + page(MAX_OBSERVATION).content);
+  const over = await run("notion.page", { id: "1f2e3d4c5b6a47898abcdef012345678" }, 200, page(MAX_OBSERVATION + 1));
+  assert.ok(over.text.length <= MAX_OBSERVATION, `${over.text.length} characters`);
+  assert.match(over.text, /\nShowing characters 1–[\d,]+ of 4,001\. Call again with "skip": \d+ to read on\.$/);
+});
+
+test("the last line keeps its room when the numbers in it are long", async () => {
+  // 12,345 items, each as long as fits beside it, read from the furthest skip allowed.
+  const pages = Array.from({ length: 12_345 }, (_, index) => ({ id: `${index}`.padStart(5, "0") + "p".repeat(index % 400), title: "T", updatedAt: SENT }));
+  const source = await fakeSource(200, { pages });
+  for (const skip of [0, 9_000, 10_000]) {
+    const { ok, text } = await runTool("notion.pages", { skip }, source.ctx);
+    assert.ok(ok);
+    assert.ok(text.length <= MAX_OBSERVATION && text.length > MAX_OBSERVATION - 500, `${text.length} characters at skip ${skip}`);
+    assert.match(text, new RegExp(`\\nShowing items ${(skip + 1).toLocaleString("en-US")}–[\\d,]+ of 12,345\\. Call again with "skip": \\d+ to read on\\.$`));
+  }
+  const long = await run("notion.pages", {}, 200, { pages: [{ id: "q".repeat(10_000), title: "T", updatedAt: SENT }, ...pages.slice(0, 20_000)] });
+  assert.ok(long.text.length <= MAX_OBSERVATION, `${long.text.length} characters`);
+  assert.match(long.text, /\n\(Item 1 is too long to show whole: only its start is shown\.\)\nShowing items 1–1 of 12,346\. Call again with "skip": 1 to read on\.$/);
+});
+
+test("a result that fits is given as it is, with no way to read on, even when skip is 0", async () => {
+  const read = READS.find((entry) => entry.tool === "jira.my_issues")!;
+  for (const args of [{}, { skip: 0 }] as Array<Record<string, Json>>) assert.deepEqual(await run(read.tool, args, 200, read.answer).then(({ ok, text }) => ({ ok, text })), { ok: true, text: read.text });
+  const page = READS.find((entry) => entry.tool === "notion.page")!;
+  assert.equal((await run(page.tool, { ...page.args, skip: 0 }, 200, page.answer)).text, page.text);
+});
+
+test("skip from the middle of a short list says where it starts and that it is the end", async () => {
+  const read = READS.find((entry) => entry.tool === "jira.transitions")!;
+  assert.equal((await run(read.tool, { ...read.args, skip: 1 }, 200, read.answer)).text, "2 status changes for APP-12, from item 2:\ntransitionId 21: \"Start review\" moves it to In Review\nShowing items 2–2 of 2: the end.");
+  const page = READS.find((entry) => entry.tool === "notion.page")!;
+  assert.equal((await run(page.tool, { ...page.args, skip: 38 }, 200, page.answer)).text, "Q1: ship search\nQ2: offline mode\nShowing characters 39–70 of 70: the end.");
+});
+
+test("skip past the end says how many there are, and is not a failure", async () => {
+  const issues = READS.find((entry) => entry.tool === "jira.my_issues")!;
+  assert.deepEqual(await run("jira.my_issues", { skip: 2 }, 200, issues.answer).then(({ ok, text }) => ({ ok, text })), { ok: true, text: "There are only 2 open Jira issues." });
+  const page = READS.find((entry) => entry.tool === "notion.page")!;
+  assert.deepEqual(await run(page.tool, { ...page.args, skip: 500 }, 200, page.answer).then(({ ok, text }) => ({ ok, text })), { ok: true, text: "There are only 70 characters." });
+  assert.equal((await run("teams.messages", { skip: 3 }, 200, { messages: [] })).text, "No Teams messages.");
+});
+
+test("a skip that is not a whole number in range fails with what it must be, and never reaches the source", async () => {
+  const cases: Array<[string, Record<string, Json>, string]> = [
+    ["slack.messages", { skip: -1 }, "skip must be a whole number from 0 to 10,000."],
+    ["slack.messages", { skip: 1.5 }, "skip must be a whole number from 0 to 10,000."],
+    ["outlook.messages", { skip: 10_001 }, "skip must be a whole number from 0 to 10,000."],
+    ["jira.my_issues", { skip: "18" }, "skip must be a number."],
+    ["notion.page", { id: "1f2e3d4c5b6a47898abcdef012345678", skip: 1_000_001 }, "skip must be a whole number from 0 to 1,000,000."],
+    ["outlook.thread", { id: "AAMkAGI2=", skip: -3900 }, "skip must be a whole number from 0 to 1,000,000."],
+    ["jira.update_issue", { key: "APP-12", description: "x", skip: 1 }, "jira.update_issue takes no argument skip."],
+  ];
+  const source = await fakeSource(200, { messages: [] });
+  for (const [name, args, text] of cases) assert.deepEqual(await runTool(name, args, source.ctx), { ok: false, text }, `${name} ${JSON.stringify(args)}`);
+  assert.deepEqual(source.seen, []);
+});
+
+test("an empty list says so", async () => {
+  assert.equal((await run("teams.messages", {}, 200, { messages: [] })).text, "No Teams messages.");
+});
+
+test("arguments outside a tool's declaration, or ids not shaped like the source's, never reach the source", async () => {
+  const cases: Array<[string, Record<string, Json>, RegExp]> = [
+    ["slack.thread", {}, /needs id/],
+    ["slack.thread", { id: "C0123ABC:1712345678.000100", channel: "C999" }, /no argument channel/],
+    ["github.comment", { repository: "acme/api", number: "7", body: "x" }, /number must be a number/],
+    ["slack.thread", { id: "../../connection/disconnect" }, /Slack message id/],
+    ["outlook.thread", { id: "AAMk?x=1" }, /email id/],
+    ["teams.send", { id: "19:abc@thread.v2", text: "hi" }, /Teams message id/],
+    ["notion.page", { id: "../pages" }, /Notion page id/],
+    ["jira.transitions", { key: "APP-12/../../create" }, /Jira issue key/],
+    ["jira.update_issue", { key: "APP-12" }, /at least one change/],
+    ["jira.update_issue", { key: "APP-12", transitionId: "31&x" }, /transitionId/],
+    ["github.comment", { repository: "acme/..", number: 7, body: "x" }, /owner\/name/],
+    ["github.comment", { repository: "acme/api/issues", number: 7, body: "x" }, /owner\/name/],
+    ["github.comment", { repository: "acme/api", number: 7.5, body: "x" }, /number must be/],
+    ["no.such", {}, /no tool called no\.such/],
+  ];
+  const source = await fakeSource(200, { messages: [] });
+  for (const [name, args, error] of cases) {
+    const result = await runTool(name, args, source.ctx);
+    assert.equal(result.ok, false, name);
+    assert.match(result.text, error);
+  }
+  assert.deepEqual(source.seen, []);
+});
+
+test("a write whose values Jira or the source would refuse, as the Assistant's prepare route judges them, is never sent", async () => {
+  const long = (n: number) => "x".repeat(n);
+  const ticket = { projectKey: "APP", summary: "Ship it", description: "Details" };
+  const cases: Array<[string, Record<string, Json>, RegExp]> = [
+    ["jira.update_issue", { key: "APP-12", storyPointEstimate: 4 }, /storyPointEstimate must be one of: 1, 2, 3, 5, 8, 13, 21/],
+    ["jira.update_issue", { key: "APP-12", storyPointEstimate: 0 }, /storyPointEstimate must be one of/],
+    ["jira.update_issue", { key: "APP-12", description: long(65_537) }, /description must be at most 65,536 characters/],
+    ["jira.create_issue", { ...ticket, projectKey: "1APP" }, /projectKey must be a Jira project key/],
+    ["jira.create_issue", { ...ticket, projectKey: "A" }, /projectKey must be a Jira project key/],
+    ["jira.create_issue", { ...ticket, summary: "   " }, /summary must be 1 to 255 characters/],
+    ["jira.create_issue", { ...ticket, summary: long(256) }, /summary must be 1 to 255 characters/],
+    ["jira.create_issue", { ...ticket, description: long(20_001) }, /description must be at most 20,000 characters/],
+    ["jira.create_issue", { ...ticket, issueType: long(51) }, /issueType must be at most 50 characters/],
+    ["github.comment", { repository: "acme/api", number: 7, body: long(65_537) }, /body must be at most 65,536 characters/],
+    ["slack.send", { id: "C0123ABC:1712345678.000100", text: long(65_537) }, /text must be at most/],
+    ["teams.send", { id: "19:abc@thread.v2:1712345678901", text: long(65_537) }, /text must be at most/],
+    ["outlook.reply", { id: "AAMkAD", comment: long(65_537) }, /comment must be at most/],
+  ];
+  const source = await fakeSource(200, { key: "APP-13", url: "https://x.atlassian.net/browse/APP-13" });
+  for (const [name, args, error] of cases) {
+    const result = await runTool(name, args, source.ctx);
+    assert.equal(result.ok, false, `${name} ${JSON.stringify(args).slice(0, 80)}`);
+    assert.match(result.text, error);
+  }
+  assert.deepEqual(source.seen, []);
+  // At the limits, each is sent.
+  for (const [name, args] of [["jira.update_issue", { key: "APP-12", storyPointEstimate: 21 }], ["jira.create_issue", { ...ticket, summary: long(255), description: long(20_000), issueType: long(50) }]] as const) {
+    assert.equal((await runTool(name, args, source.ctx)).ok, true, name);
+  }
+  assert.equal(source.seen.length, 2);
+});
+
+test("a board refuses story points off Jira's scale before proposing them, from the tool's own declaration", () => {
+  const options = { manifest: specsFor(["jira.update_issue"]), child: false, toolsAllowed: ["jira.update_issue"], stepsLeft: 7, turnsSpare: 40 };
+  const propose = (storyPointEstimate: number) => parseAction(JSON.stringify({ thought: "t", action: { type: "propose", tool: "jira.update_issue", args: { key: "APP-12", storyPointEstimate }, why: "Asked to." } }), options);
+  const refused = propose(4);
+  assert.equal(refused.ok, false);
+  assert.match(refused.ok ? "" : refused.error, /"storyPointEstimate" must be one of: 1, 2, 3, 5, 8, 13, 21/);
+  assert.equal(propose(8).ok, true);
+});

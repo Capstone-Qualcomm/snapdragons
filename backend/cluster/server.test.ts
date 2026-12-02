@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, test } from "node:test";
+import { afterEach, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createClusterServer, hidePrivateJobs, REFRESH } from "./server.ts";
+import { TOOLS } from "./agentTools.ts";
+import { createQueue } from "./queue.ts";
+import { createClusterServer, hidePrivateJobs, ownerOf, REFRESH } from "./server.ts";
 import { ITEMS } from "./worker.ts";
 
 // This machine's address on a network, if it has one.
@@ -209,21 +211,736 @@ test("the services give no source list for an unknown source, or for a handle th
   assert.equal(asked, 0);
 });
 
-test("a question about your own work shows only to the browser that asked", () => {
-  const mine = "a".repeat(64);
+test("a job of the removed private scenario, still in a saved log, is shown to nobody; a demo plan is shown to everyone", () => {
   const state = {
     nodes: [], workers: [], terms: [], events: [],
     jobs: [{ id: "J-1", plan: { scenario: "mywork", prompt: "What is blocked?", result: { headline: "QT1S-53" } } }, { id: "J-2", plan: { scenario: "ask", prompt: "Compare laptops", result: null } }],
-    tasks: [{ id: "T-1", job: "J-1", input: "Read items", params: { items: [{ title: "secret" }] }, output: { summary: "secret" }, preview: { pages: [] }, found: {}, status: "done", runs: [] }],
+    tasks: [{ id: "T-1", job: "J-1", input: "Read items", params: { items: [{ title: "secret" }] }, output: { summary: "secret" }, status: "done", runs: [] }, { id: "T-2", job: "J-2", input: "Split the job", status: "queued", runs: [] }],
   } as any;
-  const owners = new Map([["J-1", mine]]);
-  assert.equal(hidePrivateJobs(state, owners, mine), state);
-  for (const viewer of [undefined, "b".repeat(64)]) {
-    const seen = hidePrivateJobs(state, owners, viewer);
-    assert.equal(JSON.stringify(seen).includes("secret"), false);
-    assert.equal(JSON.stringify(seen).includes("QT1S-53"), false);
-    assert.equal(JSON.stringify(seen).includes("What is blocked?"), false);
-    // Anyone else's job is untouched.
-    assert.equal(seen.jobs[1].plan.prompt, "Compare laptops");
+  for (const viewer of [undefined, "a".repeat(64)]) {
+    const seen = hidePrivateJobs(state, viewer);
+    assert.deepEqual(seen.jobs.map((job: { id: string }) => job.id), ["J-2"]);
+    assert.deepEqual(seen.tasks.map((task: { id: string }) => task.id), ["T-2"]);
+    assert.equal(seen.jobs[0].plan.prompt, "Compare laptops");
   }
+});
+
+// Agent jobs. The gateway runs against the real queue behind a one-node stand-in for the cluster, and
+// stand-in source backends. A test plays the board: it claims a step and ends it the way the loop would.
+
+const MINE = "ab".repeat(32);
+const THEIRS = "cd".repeat(32);
+// A browser that never connected a source.
+const STRANGER = "ef".repeat(32);
+const APP = "http://app.test";
+
+// The two browsers have connected Slack, as the source backends save it.
+const sessionsDir = mkdtempSync(join(tmpdir(), "agent-sessions-"));
+writeFileSync(join(sessionsDir, "slack-sessions.json"), JSON.stringify({ [MINE]: { connected: true }, [THEIRS]: { connected: true } }));
+process.env.DATA_DIR = sessionsDir;
+
+const listen = (server: Server, host = "127.0.0.1") => new Promise<void>((resolve) => server.listen(0, host, resolve));
+const urlOf = (server: Server) => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+type Seen = { method: string; path: string; sid: string | null; origin?: string; body: string };
+
+// Stand-in source backends. Those named in on (Slack and Jira unless a test says otherwise) say they are
+// connected and on, the rest that they are off. Every call but the connection check is recorded. holdSlack
+// keeps Slack's answers back until released. A source named in hang never answers its connection check.
+// dropPosts makes every source take a POST and close the connection without answering.
+async function startSources(hang?: string, sourcesOn = ["slack", "jira"]) {
+  const seen: Seen[] = [];
+  const answers: Record<string, unknown> = {
+    "GET /api/slack/messages": { messages: [{ id: "C0123ABC:1712345678.000100", kind: "dm", from: "Priya", where: "Direct message", text: "Can you come to the review?", sentAt: "2026-11-29T09:30:00.000Z" }] },
+    "GET /api/jira/issues": { issues: [] },
+  };
+  let held: Promise<void> | null = null;
+  let release = () => {};
+  let dropping = false;
+  const urls: Record<string, string> = {};
+  for (const source of ["jira", "slack", "github", "outlook", "teams", "notion"]) {
+    const on = sourcesOn.includes(source);
+    const server = createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      res.setHeader("Content-Type", "application/json");
+      if (req.url === `/api/${source}/connection`) {
+        if (source === hang) return;
+        return res.end(JSON.stringify({ [source]: { configured: true, connected: on, enabled: on } }));
+      }
+      seen.push({ method: req.method!, path: req.url!, sid: req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1] ?? null, origin: req.headers.origin, body });
+      if (source === "slack" && held) await held;
+      if (dropping && req.method === "POST") return res.destroy();
+      res.end(JSON.stringify(answers[`${req.method} ${req.url}`] ?? { ok: true }));
+    });
+    servers.add(server);
+    await listen(server);
+    urls[source] = urlOf(server);
+  }
+  const holdSlack = () => {
+    held = new Promise<void>((resolve) => (release = () => { held = null; resolve(); }));
+  };
+  return { seen, urls, holdSlack, release: () => release(), dropPosts: () => (dropping = true), posts: () => seen.filter((request) => request.method === "POST") };
+}
+
+// The real queue behind a node that answers as the only orchestrator and applies each command as it comes,
+// as the orchestrator does once it commits. before sees each command first, so a test can stage a race; when
+// it says "lost", the command is applied and its answer never arrives, as when the orchestrator dies just then.
+// reset starts the cluster over with an empty queue. While down is set the node answers nothing, and while
+// old is set it answers as a node from before agent jobs, whose state has no actions. beforeAgent runs as
+// the gateway asks for a job's run, so a test can change the queue between the gateway's two reads.
+// requests are the paths the gateway asked for, in order.
+type Before = (command: Record<string, unknown>, apply: (command: Record<string, unknown>) => any) => void | "lost";
+async function startQueueNode(port: number, before: Before = () => {}) {
+  let queue = createQueue();
+  const control = { down: false, old: false, beforeAgent: () => {} };
+  const requests: string[] = [];
+  const apply = (command: Record<string, unknown>): any => JSON.parse(JSON.stringify(queue.apply({ ...command, at: Date.now() } as never) ?? null));
+  const node = createServer(async (req, res) => {
+    if (control.down) return res.destroy();
+    requests.push(req.url!);
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/status") return res.end(JSON.stringify({ id: "Q-01", role: "orchestrator", term: 1, orchestrator: "Q-01", votedFor: "Q-01", votes: ["Q-01"], members: ["Q-01"], commitIndex: 1, lastIndex: 1 }));
+    if (req.url === "/state") {
+      const { actions, ...state } = queue.state();
+      return res.end(JSON.stringify(control.old ? state : { ...state, actions }));
+    }
+    const agentJob = req.url!.match(/^\/agent\/(J-\d+)$/);
+    if (agentJob) {
+      control.beforeAgent();
+      const detail = queue.agentJob(agentJob[1]);
+      res.statusCode = detail ? 200 : 404;
+      return res.end(JSON.stringify(detail ?? { error: "No such agent job." }));
+    }
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const command = JSON.parse(body);
+    if (before(command, apply) === "lost") {
+      apply(command);
+      return res.destroy();
+    }
+    res.end(JSON.stringify({ result: apply(command) }));
+  });
+  servers.add(node);
+  await new Promise<void>((resolve) => node.listen(port, "127.0.0.1", resolve));
+  return { apply, control, requests, reset: () => (queue = createQueue()) };
+}
+
+// Ports for each test's node, so a closing one is never in the way. Nothing answers on the five after each.
+let nextNodePort = 5101;
+
+async function startAgentCluster(options: { auto?: boolean; before?: Before; hang?: string; on?: string[] } = {}) {
+  const nodePort = (nextNodePort += 10);
+  const sources = await startSources(options.hang, options.on);
+  // Each job's capability, in the order the gateway sent them, as only the queue sees them.
+  const caps: string[] = [];
+  const { apply, control, requests, reset } = await startQueueNode(nodePort, (command, apply) => {
+    if (command.type === "agent" && !caps.includes(command.cap as string)) caps.push(command.cap as string);
+    return options.before?.(command, apply);
+  });
+  const { server, servicesServer } = createClusterServer({ port: 0, nodePort, appUrl: APP, sourceUrls: sources.urls, auto: options.auto });
+  servers.add(server);
+  servers.add(servicesServer);
+  await listen(server);
+  await listen(servicesServer);
+  const base = urlOf(server);
+  const services = urlOf(servicesServer);
+  // As the app's page in a browser: a POST carries the app's origin, a GET none.
+  const ask = (path: string, sid?: string, body?: unknown, origin: string | null = APP) => fetch(base + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { ...(body !== undefined && origin && { origin }), ...(sid && { cookie: `sid=${sid}` }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const run = async (sid: string, prompt = "Reply to Priya") => (await (await ask("/api/assistant/run", sid, { prompt })).json()).job.id as string;
+  const tool = (name: string, body: unknown) => fetch(`${services}/tools/${name}`, { method: "POST", body: JSON.stringify(body) });
+  // A board takes the next step and ends it by proposing a write, the way the loop would. Returns the step's capability.
+  const propose = (tool: string, args: Record<string, unknown>) => {
+    const { task, agent } = apply({ type: "claim", worker: "Q-02" });
+    const run = task.runs.length;
+    assert.equal(apply({ type: "turn", worker: "Q-02", task: task.id, run, n: 1, rec: { n: 1, run, worker: "Q-02", kind: "propose", tool, reply: "{}", sha: "s1", ms: 5 }, yield: { kind: "propose", tool, args, why: "Priya asked." } }), true);
+    return agent.cap as string;
+  };
+  const job = async (id: string, sid = MINE) => (await ask(`/api/assistant/jobs/${id}`, sid)).json();
+  // The person's yes or no to a job's first proposal, naming it by its sha as the page shows it.
+  const decide = async (id: string, approve: boolean, sid = MINE) => {
+    const [action] = (await job(id, sid)).actions;
+    return ask(`/api/assistant/actions/${action.id}/decide`, sid, { approve, sha: action.sha });
+  };
+  // The cluster started over, its jobs numbered on from J-<from> so none takes an id the gateway has seen.
+  const startOver = (from: number) => {
+    reset();
+    for (let n = 1; n < from; n++) apply({ type: "job", name: "Filler", steps: ["Wait"] });
+  };
+  // Whether a capability still works, as a board finds out.
+  const works = async (cap: string) => (await fetch(`${services}/tools?cap=${cap}`)).status === 200;
+  return { apply, control, requests, sources, base, services, ask, run, tool, propose, job, decide, caps, startOver, works };
+}
+
+test("the agent routes answer only the app's own page, in a browser that has connected a source", async () => {
+  const { ask, base } = await startAgentCluster();
+  assert.equal((await ask("/api/assistant/run", MINE, { prompt: "Hi" }, null)).status, 403);
+  assert.equal((await ask("/api/assistant/run", MINE, { prompt: "Hi" }, "http://elsewhere.test")).status, 403);
+  assert.equal((await fetch(`${base}/api/assistant/jobs/J-1`, { headers: { origin: "http://elsewhere.test", cookie: `sid=${MINE}` } })).status, 403);
+  assert.equal((await ask("/api/assistant/run", undefined, { prompt: "Hi" })).status, 401);
+  assert.equal((await ask("/api/assistant/run", STRANGER, { prompt: "Hi" })).status, 401);
+  assert.equal((await ask("/api/assistant/run", MINE, {})).status, 400);
+  assert.equal((await ask("/api/assistant/run", MINE, { prompt: "   " })).status, 400);
+  assert.equal((await ask("/api/assistant/run", MINE, { prompt: "x".repeat(2001) })).status, 400);
+  // The page's own GET carries no origin.
+  assert.deepEqual(await (await ask("/api/assistant/jobs/J-1", MINE)).json(), { error: "No such job." });
+});
+
+test("a browser with no source connected, or none turned on, is told so with a code the page acts on", async () => {
+  const { ask } = await startAgentCluster({ on: [] });
+  const stranger = await ask("/api/assistant/run", STRANGER, { prompt: "Hi" });
+  assert.equal(stranger.status, 401);
+  assert.deepEqual(await stranger.json(), { error: "Connect a source before asking the agent.", code: "no_source" });
+  // Slack is connected for this browser, but no source says it is on.
+  const allOff = await ask("/api/assistant/run", MINE, { prompt: "Hi" });
+  assert.equal(allOff.status, 400);
+  assert.deepEqual(await allOff.json(), { error: "Connect a source and turn it on before asking the agent.", code: "no_source" });
+  // Other refusals carry no code.
+  assert.deepEqual(await (await ask("/api/assistant/run", MINE, { prompt: " " })).json(), { error: "Say what you want done, in up to 2000 characters." });
+});
+
+test("the page's time zone rides on the job to its boards, and one this node does not know is left out without refusing the job", async () => {
+  const sent: Array<Record<string, unknown>> = [];
+  const { ask, apply } = await startAgentCluster({ before: (command) => void (command.type === "agent" && sent.push(command)) });
+  const start = async (timeZone: unknown) => {
+    const answer = await ask("/api/assistant/run", MINE, { prompt: "What is due today?", timeZone });
+    assert.equal(answer.status, 201, JSON.stringify(timeZone));
+    return (await answer.json()).job;
+  };
+  const job = await start("America/Chicago");
+  const { agent } = apply({ type: "claim", worker: "Q-02" });
+  assert.deepEqual([agent.askedAt, agent.timeZone], [job.queuedAt, "America/Chicago"]);
+  apply({ type: "cancel", job: job.id });
+  // Named as this node's ICU data names it.
+  apply({ type: "cancel", job: (await start("america/chicago")).id });
+  // A job without one still starts, and its boards say the time in UTC.
+  for (const timeZone of ["Mars/Olympus_Mons", "x".repeat(65), 42, "", null]) {
+    const { id } = await start(timeZone);
+    assert.equal("timeZone" in apply({ type: "claim", worker: "Q-02" }).agent, false, JSON.stringify(timeZone));
+    apply({ type: "cancel", job: id });
+  }
+  assert.deepEqual(sent.map((command) => command.timeZone), ["America/Chicago", "America/Chicago", undefined, undefined, undefined, undefined, undefined]);
+  assert.ok(sent.slice(2).every((command) => !("timeZone" in command)));
+});
+
+test("a browser runs up to two agent jobs at once, with the tools of the sources it has on, and sees only its own", async () => {
+  const { ask, run, apply, job } = await startAgentCluster();
+  const first = await run(MINE, "Find what Priya needs from me");
+  await run(MINE);
+  const third = await ask("/api/assistant/run", MINE, { prompt: "One more" });
+  assert.equal(third.status, 429);
+  const theirs = await run(THEIRS, "Summarise my week");
+
+  // Each browser sees its own jobs in the shared state, and the other's as private.
+  const shown = async (sid: string) => (await (await ask("/api/cluster/state", sid)).json()).jobs.map((entry: { id: string; private?: boolean }) => [entry.id, entry.private ?? false]);
+  assert.deepEqual(await shown(MINE), [[first, false], ["J-2", false], [theirs, true]]);
+  assert.deepEqual(await shown(THEIRS), [[first, true], ["J-2", true], [theirs, false]]);
+  // Someone else's job is not found, rather than forbidden, so its id says nothing.
+  assert.equal((await ask(`/api/assistant/jobs/${first}`, THEIRS)).status, 404);
+  const own = await job(first);
+  assert.equal(own.job.agent.prompt, "Find what Priya needs from me");
+  assert.deepEqual(own.steps.map((step: { kind: string; turns: unknown[] }) => [step.kind, step.turns]), [["agent", []]]);
+  assert.deepEqual(own.actions, []);
+
+  // Slack and Jira are on for this browser, the others are not, so the job has their tools alone.
+  const { agent } = apply({ type: "claim", worker: "Q-02" });
+  assert.deepEqual(agent.tools, TOOLS.filter((tool) => tool.source === "slack" || tool.source === "jira").map((tool) => tool.name));
+  const seen = await (await ask("/api/cluster/state", THEIRS)).json();
+  assert.equal(JSON.stringify(seen).includes("Priya"), false);
+  assert.equal(seen.jobs.find((entry: { id: string }) => entry.id === first).name, "Private");
+});
+
+test("the services run a capability's read tools as its browser, and refuse anything else", async () => {
+  const { run, propose, tool, services, sources } = await startAgentCluster();
+  await run(MINE);
+  // A board proposing is how the test gets the step and its capability; the proposal itself is not used here.
+  const cap = propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+
+  assert.equal((await fetch(`${services}/tools?cap=nope`)).status, 410);
+  const { tools } = await (await fetch(`${services}/tools?cap=${cap}`)).json();
+  assert.deepEqual(tools.map((spec: { name: string }) => spec.name), TOOLS.filter((spec) => spec.source === "slack" || spec.source === "jira").map((spec) => spec.name));
+  assert.ok(tools.every((spec: object) => !("run" in spec)));
+
+  assert.equal((await tool("no.such", { cap, args: {} })).status, 404);
+  assert.equal((await tool("slack.messages", { cap: "nope", args: {} })).status, 410);
+  const notGiven = await tool("outlook.messages", { cap, args: {} });
+  assert.equal(notGiven.status, 403);
+  assert.match((await notGiven.json()).error, /may not use outlook\.messages/);
+  const write = await tool("slack.send", { cap, args: { id: "C0123ABC:1712345678.000100", text: "On my way" } });
+  assert.equal(write.status, 403);
+  assert.match((await write.json()).error, /propose it instead/);
+
+  const read = await tool("slack.messages", { cap, args: {} });
+  assert.equal(read.status, 200);
+  assert.deepEqual(await read.json(), { ok: true, text: "1 Slack messages:\nC0123ABC:1712345678.000100 | direct message from Priya in Direct message | 2026-11-29 09:30 UTC | Can you come to the review?" });
+  assert.deepEqual(sources.seen.map((request) => [request.method, request.path, request.sid]), [["GET", "/api/slack/messages", MINE]]);
+
+  // Half an hour on, with the job not waiting for anyone, the capability is no good.
+  mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  try {
+    mock.timers.tick(30 * 60_000 + 1);
+    assert.equal((await tool("slack.messages", { cap, args: {} })).status, 410);
+    assert.equal((await fetch(`${services}/tools?cap=${cap}`)).status, 410);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a browser's calls to one source run two at a time", async () => {
+  const { run, propose, tool, sources } = await startAgentCluster();
+  await run(MINE);
+  const cap = propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  sources.holdSlack();
+  const first = tool("slack.messages", { cap, args: {} });
+  const second = tool("slack.messages", { cap, args: {} });
+  while (sources.seen.length < 2) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal((await tool("slack.messages", { cap, args: {} })).status, 429);
+  // Another source is not held up by Slack.
+  assert.equal((await tool("jira.my_issues", { cap, args: {} })).status, 200);
+  sources.release();
+  assert.deepEqual([(await first).status, (await second).status], [200, 200]);
+  assert.equal((await tool("slack.messages", { cap, args: {} })).status, 200);
+});
+
+test("the tools refuse anyone but the boards, as the model does", { skip: !lan && "no network address to try" }, async () => {
+  const { server, servicesServer } = createClusterServer({ port: 0 });
+  servers.add(server);
+  servers.add(servicesServer);
+  await listen(servicesServer, "0.0.0.0");
+  const response = await fetch(`http://${lan}:${(servicesServer.address() as AddressInfo).port}/tools?cap=x`);
+  assert.equal(response.status, 403);
+  assert.match((await response.json()).error, /Only the boards/);
+});
+
+test("an approved write runs once, as the job's browser, with the arguments the person was shown", async () => {
+  const { run, propose, ask, job, sources } = await startAgentCluster();
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  const [proposed] = (await job(id)).actions;
+  assert.deepEqual([proposed.id, proposed.status, proposed.args], ["A-1", "proposed", { id: "C0123ABC:1712345678.000100", text: "On my way" }]);
+  assert.notEqual((await job(id)).job.agent.waitingSince, null);
+
+  // The cluster's state is everyone's, the owner's page included, so no write and no arguments are in it.
+  for (const viewer of [MINE, THEIRS]) {
+    const shared = await (await ask("/api/cluster/state", viewer)).json();
+    assert.equal("actions" in shared, false);
+    assert.equal(JSON.stringify(shared).includes("On my way"), false);
+  }
+
+  // Another browser cannot decide it, nor learn that it exists.
+  assert.equal((await ask("/api/assistant/actions/A-1/decide", THEIRS, { approve: true })).status, 404);
+  assert.deepEqual(sources.posts(), []);
+
+  // Arguments in the request are not the ones approved, so they are not the ones sent.
+  const approved = await ask("/api/assistant/actions/A-1/decide", MINE, { approve: true, sha: proposed.sha, tool: "teams.send", args: { id: "C9999:1.2", text: "Something else" } });
+  assert.equal(approved.status, 200);
+  const { action } = await approved.json();
+  assert.deepEqual([action.status, action.outcome], ["done", "Sent the Slack message."]);
+  assert.deepEqual(sources.posts(), [{ method: "POST", path: "/api/slack/messages/C0123ABC%3A1712345678.000100/message", sid: MINE, origin: APP, body: JSON.stringify({ text: "On my way" }) }]);
+
+  const again = await ask("/api/assistant/actions/A-1/decide", MINE, { approve: true, sha: proposed.sha });
+  assert.equal(again.status, 409);
+  assert.equal(sources.posts().length, 1);
+  assert.equal((await job(id)).job.agent.waitingSince, null);
+});
+
+test("an approved write the app took without answering is uncertain at once, not failed, and is never sent again", async () => {
+  const { run, propose, ask, job, sources, apply } = await startAgentCluster();
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  const [proposed] = (await job(id)).actions;
+  sources.dropPosts();
+
+  const approved = await ask("/api/assistant/actions/A-1/decide", MINE, { approve: true, sha: proposed.sha });
+  assert.equal(approved.status, 200);
+  const { action } = await approved.json();
+  assert.deepEqual([action.status, action.outcome], ["uncertain", "Whether the Slack message was sent is unknown: check Slack. The Slack backend could not be reached."]);
+  assert.equal(sources.posts().length, 1);
+  // The job carries on now, and its next step is told the write may have happened.
+  assert.equal((await job(id)).job.agent.waitingSince, null);
+  const { agent } = apply({ type: "claim", worker: "Q-02" });
+  assert.deepEqual([agent.decision.unknown, agent.decision.outcome], [true, `Unknown: ${action.outcome}`]);
+
+  const again = await ask("/api/assistant/actions/A-1/decide", MINE, { approve: true, sha: proposed.sha });
+  assert.equal(again.status, 409);
+  assert.equal(sources.posts().length, 1);
+});
+
+test("a turned-down write is never sent", async () => {
+  const { run, propose, ask, sources } = await startAgentCluster();
+  await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  assert.equal((await ask("/api/assistant/actions/A-1/decide", MINE, { approve: "yes" })).status, 400);
+  const rejected = await ask("/api/assistant/actions/A-1/decide", MINE, { approve: false });
+  assert.equal((await rejected.json()).action.status, "rejected");
+  assert.equal((await ask("/api/assistant/actions/A-1/decide", MINE, { approve: true })).status, 409);
+  assert.deepEqual(sources.posts(), []);
+});
+
+test("only the browser that asked can stop its job, and a stopped job's write is never sent", async () => {
+  const { run, propose, ask, job, sources } = await startAgentCluster();
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  assert.equal((await ask("/api/assistant/stop", THEIRS, { job: id })).status, 404);
+  assert.equal((await job(id)).job.doneAt, null);
+  const stopped = await ask("/api/assistant/stop", MINE, { job: id });
+  assert.equal(stopped.status, 200);
+  assert.equal((await stopped.json()).job.agent.error, "Stopped before it finished.");
+  assert.equal((await ask("/api/assistant/stop", MINE, { job: id })).status, 409);
+  assert.equal((await ask("/api/assistant/actions/A-1/decide", MINE, { approve: true })).status, 409);
+  assert.deepEqual(sources.posts(), []);
+});
+
+test("a write whose job stopped between the approval and the run is not sent", async () => {
+  // The person presses Stop in another tab just as the gateway is about to begin the write.
+  const { run, propose, decide, sources } = await startAgentCluster({
+    before: (command, apply) => {
+      if (command.type === "action" && command.phase === "begin") apply({ type: "cancel", job: "J-1" });
+    },
+  });
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  const answer = await decide(id, true);
+  assert.equal(answer.status, 409);
+  const body = await answer.json();
+  assert.equal(body.action.status, "rejected");
+  assert.match(body.error, /not carried out: it is rejected/);
+  assert.deepEqual(sources.posts(), []);
+});
+
+test("auto refresh waits for a running agent job, but not for one waiting on a person's approval", async () => {
+  const { run, propose, ask } = await startAgentCluster({ auto: true });
+  await run(MINE);
+  const refreshes = async () => (await (await ask("/api/cluster/state")).json()).jobs.filter((entry: { name: string }) => entry.name === REFRESH.name).length;
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  assert.equal(await refreshes(), 0);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  for (let tries = 0; tries < 50 && (await refreshes()) === 0; tries++) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(await refreshes(), 1);
+});
+
+test("someone else's agent job shows as running, with nothing of what it is about", () => {
+  const owner = ownerOf(MINE);
+  const state = {
+    nodes: [], workers: [], terms: [], events: [], actions: [],
+    jobs: [{ id: "J-3", name: "Email Sam about the layoffs", queuedAt: 1, doneAt: null, nodes: null, agent: { owner, prompt: "Email Sam about the layoffs", tools: ["outlook.reply"], turns: 2, steps: 3, waitedMs: 0, waitingSince: null, result: "Sent Sam the dates", timeZone: "Europe/Oslo" } }],
+    tasks: [
+      { id: "T-1", job: "J-3", kind: "agent", status: "done", input: "Work out: Email Sam about the layoffs", label: "Work it out", turnCount: 1, runs: [], after: [], lostBy: [] },
+      { id: "T-2", job: "J-3", kind: "agent", child: true, status: "claimed", input: "Read Sam's mail", label: "Read Sam's mail", turnCount: 2, runs: [], after: [], lostBy: [] },
+    ],
+  } as any;
+  assert.equal(hidePrivateJobs(state, MINE), state, "the owner sees all of it, not marked private");
+  for (const viewer of [undefined, THEIRS]) {
+    const seen = hidePrivateJobs(state, viewer);
+    // Marked, so a page never has to compare names with "Private".
+    assert.equal(seen.jobs[0].private, true);
+    // Where the person is, by their time zone, is theirs too.
+    assert.equal(/Sam|layoff|Layoff|Oslo/.test(JSON.stringify(seen)), false, JSON.stringify(seen));
+    const { timeZone: _zone, ...agent } = state.jobs[0].agent;
+    assert.deepEqual(seen.jobs[0].agent, { ...agent, owner: "Private", prompt: "Private", tools: [], result: null });
+    assert.equal(JSON.stringify(seen).includes(owner), false, "nothing ties the person's jobs together");
+    assert.deepEqual(seen.tasks.map((task: any) => [task.kind, task.label, task.turnCount, task.child]), [["agent", "Work it out", 1, undefined], ["agent", "Private", 2, true]]);
+  }
+  // A job that ran out of turns says what it had found so far, which is the person's own mail.
+  const stopped = { ...state, jobs: [{ ...state.jobs[0], doneAt: 2, agent: { ...state.jobs[0].agent, result: null, error: "Ran out of turns. So far: Sam wrote about the layoffs" } }] };
+  assert.equal(hidePrivateJobs(stopped, THEIRS).jobs[0].agent.error, "Private");
+  assert.equal(hidePrivateJobs(stopped, MINE).jobs[0].agent.error, stopped.jobs[0].agent.error);
+});
+
+test("a job's turns are read from a node for its owner alone, and the shared state says only how many there are", async () => {
+  const { run, apply, ask, job, requests } = await startAgentCluster();
+  const id = await run(MINE);
+  const { task } = apply({ type: "claim", worker: "Q-02" });
+  apply({ type: "turn", worker: "Q-02", task: task.id, run: 1, n: 1, rec: { n: 1, run: 1, worker: "Q-02", kind: "tool", tool: "slack.messages", ok: true, reply: '{"thought":"Read Slack"}', observation: "Priya wants the review notes", sha: "s1", ms: 5 } });
+
+  const own = await job(id);
+  assert.deepEqual(Object.keys(own).sort(), ["actions", "job", "steps"]);
+  assert.deepEqual(own.steps[0].turns.map((turn: { reply: string; observation: string }) => [turn.reply, turn.observation]), [['{"thought":"Read Slack"}', "Priya wants the review notes"]]);
+  assert.equal("cap" in own.steps[0], false);
+  for (const viewer of [MINE, THEIRS, undefined]) {
+    const shared = await (await ask("/api/cluster/state", viewer)).json();
+    assert.equal(/review notes|Read Slack/.test(JSON.stringify(shared)), false);
+    assert.equal(shared.tasks.find((entry: { id: string }) => entry.id === task.id).turnCount, 1);
+  }
+
+  // Someone else's request is turned away on the shared state, before any node is asked for the run.
+  const runReads = () => requests.filter((path) => path.startsWith("/agent/")).length;
+  const before = runReads();
+  const theirs = await ask(`/api/assistant/jobs/${id}`, THEIRS);
+  assert.equal(theirs.status, 404);
+  assert.equal(JSON.stringify(await theirs.json()).includes("Priya"), false);
+  assert.equal(runReads(), before);
+});
+
+test("a job's run is unavailable while no node answers", async () => {
+  const { run, ask, job, control } = await startAgentCluster();
+  const id = await run(MINE);
+  assert.equal((await job(id)).job.id, id);
+  // The gateway still remembers the job from its last read, so it knows whose it is, but nobody has the run.
+  control.down = true;
+  assert.equal((await ask(`/api/assistant/jobs/${id}`, MINE)).status, 503);
+});
+
+test("a cluster started over between the gateway's two reads does not show someone else's job of the same id", async () => {
+  const { run, ask, apply, control, startOver } = await startAgentCluster();
+  const id = await run(MINE);
+  control.beforeAgent = () => {
+    control.beforeAgent = () => {};
+    startOver(1);
+    apply({ type: "agent", requestId: "r-theirs", owner: ownerOf(THEIRS), cap: "c-theirs", prompt: "Their secret plans", tools: [] });
+  };
+  const answer = await ask(`/api/assistant/jobs/${id}`, MINE);
+  assert.equal(answer.status, 404);
+  assert.equal(JSON.stringify(await answer.json()).includes("secret"), false);
+});
+
+test("the one stop route stops a demo plan for anyone, and an agent job only for the browser that asked", async () => {
+  const { run, base, apply, job } = await startAgentCluster();
+  const id = await run(MINE, "Email my lawyer about the settlement");
+  // Nobody, someone else, and the owner's cookie from another site.
+  for (const headers of [{}, { origin: APP, cookie: `sid=${THEIRS}` }, { origin: "http://elsewhere.test", cookie: `sid=${MINE}` }, { cookie: `sid=${MINE}` }] as Array<Record<string, string>>) {
+    const answer = await fetch(`${base}/api/assistant/stop`, { method: "POST", headers, body: JSON.stringify({ job: id }) });
+    assert.equal(answer.status, 404);
+    assert.equal(JSON.stringify(await answer.json()).includes("lawyer"), false);
+  }
+  assert.equal((await job(id)).job.doneAt, null);
+  const stopped = await fetch(`${base}/api/assistant/stop`, { method: "POST", headers: { origin: APP, cookie: `sid=${MINE}` }, body: JSON.stringify({ job: id }) });
+  assert.equal(stopped.status, 200);
+  assert.notEqual((await job(id)).job.doneAt, null);
+  // A scenario plan stops there, as before, for whoever asks.
+  const plan = apply({ type: "plan", scenario: "ask", prompt: "Compare laptops", pace: 1 });
+  assert.equal((await fetch(`${base}/api/assistant/stop`, { method: "POST", body: JSON.stringify({ job: plan.id }) })).status, 200);
+  assert.equal((await fetch(`${base}/api/assistant/stop`, { method: "POST", body: JSON.stringify({ job: "J-99" }) })).status, 409);
+});
+
+test("run with a demo card starts its plan for anyone; run without one starts an agent job for the browser", async () => {
+  const { base, ask, apply } = await startAgentCluster();
+  const plan = await fetch(`${base}/api/assistant/run`, { method: "POST", body: JSON.stringify({ scenario: "ask", prompt: "Compare laptops" }) });
+  assert.equal(plan.status, 201);
+  const agent = await ask("/api/assistant/run", MINE, { prompt: "Reply to Priya" });
+  assert.equal(agent.status, 201);
+  const state = await (await ask("/api/cluster/state", MINE)).json();
+  const [planJob, agentJob] = [(await plan.json()).job.id, (await agent.json()).job.id].map((id) => state.jobs.find((entry: { id: string }) => entry.id === id));
+  assert.deepEqual([planJob.plan.scenario, planJob.agent], ["ask", undefined]);
+  assert.deepEqual([agentJob.plan, agentJob.agent.prompt], [undefined, "Reply to Priya"]);
+  // Without a card, the request is the person's own, so it needs their browser.
+  assert.equal((await fetch(`${base}/api/assistant/run`, { method: "POST", body: JSON.stringify({ prompt: "Reply to Priya" }) })).status, 403);
+  assert.equal(apply({ type: "claim", worker: "Q-02" }).agent.prompt, "Reply to Priya");
+});
+
+test("a cluster started over numbers its jobs from J-1 again, and one browser's write never runs as another", async () => {
+  const { run, propose, decide, sources, caps, startOver, works } = await startAgentCluster();
+  assert.equal(await run(MINE, "My old job"), "J-1");
+  startOver(1);
+  assert.equal(await run(THEIRS, "Their job"), "J-1");
+  // The old J-1's capability went when the new J-1 took its id.
+  assert.deepEqual([await works(caps[0]), await works(caps[1])], [false, true]);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  assert.equal((await decide("J-1", true, THEIRS)).status, 200);
+  assert.deepEqual(sources.posts().map((request) => request.sid), [THEIRS]);
+});
+
+test("a stopped or finished job's capability stops working", async () => {
+  const { run, apply, ask, caps, works } = await startAgentCluster();
+  const stopped = await run(MINE);
+  assert.equal((await ask("/api/assistant/stop", MINE, { job: stopped })).status, 200);
+  assert.equal(await works(caps[0]), false);
+
+  await run(MINE);
+  const { task } = apply({ type: "claim", worker: "Q-02" });
+  const run1 = task.runs.length;
+  assert.equal(apply({ type: "turn", worker: "Q-02", task: task.id, run: run1, n: 1, rec: { n: 1, run: run1, worker: "Q-02", kind: "final", reply: "{}", sha: "s1", ms: 5 }, yield: { kind: "final", answer: "Nothing needs you." } }), true);
+  assert.equal(await works(caps[1]), true, "until the gateway next reads the cluster");
+  await ask("/api/cluster/state", MINE);
+  assert.equal(await works(caps[1]), false);
+});
+
+test("a browser holds at most four capabilities, and the oldest of its own make room for a new one", async () => {
+  const { run, caps, startOver, works } = await startAgentCluster();
+  // Jobs lost when the cluster started over leave their capabilities behind until they expire.
+  let next = 1;
+  for (const round of [1, 2]) {
+    await run(MINE);
+    await run(MINE);
+    next += 2;
+    startOver(next);
+    assert.equal(caps.length, round * 2);
+  }
+  await run(THEIRS);
+  await run(MINE);
+  assert.deepEqual(await Promise.all(caps.map(works)), [false, true, true, true, true, true]);
+});
+
+test("a full gateway turns a new job away rather than push out someone else's, and makes room from expired ones", async () => {
+  // A hundred browsers with two jobs each fill the gateway; one of them waits on its person's approval.
+  const crowd = Array.from({ length: 99 }, (_, n) => (n + 1).toString(16).padStart(64, "0"));
+  const latecomer = "f".repeat(64);
+  const sessions = JSON.parse(readFileSync(join(sessionsDir, "slack-sessions.json"), "utf8"));
+  for (const sid of [...crowd, latecomer]) sessions[sid] = { connected: true };
+  writeFileSync(join(sessionsDir, "slack-sessions.json"), JSON.stringify(sessions));
+  const { run, propose, ask, decide, sources } = await startAgentCluster();
+  const waiting = await run(THEIRS);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  await run(THEIRS);
+  for (const sid of crowd) {
+    await run(sid);
+    await run(sid);
+  }
+  const turnedAway = await ask("/api/assistant/run", latecomer, { prompt: "Me too" });
+  assert.equal(turnedAway.status, 429);
+  assert.match((await turnedAway.json()).error, /other people's/);
+
+  // An hour on, every capability but the one whose job waits at a gate has expired.
+  mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  try {
+    mock.timers.tick(60 * 60_000);
+    assert.equal((await ask("/api/assistant/run", latecomer, { prompt: "Me too" })).status, 201);
+    assert.equal((await decide(waiting, true, THEIRS)).status, 200);
+    assert.deepEqual(sources.posts().map((request) => request.sid), [THEIRS]);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a browser starts at most ten agent jobs a minute, so it cannot churn through capabilities", async () => {
+  const { run, propose, ask, decide, sources } = await startAgentCluster();
+  const waiting = await run(THEIRS);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  for (let n = 0; n < 10; n++) assert.equal((await ask("/api/assistant/stop", MINE, { job: await run(MINE, `Spam ${n}`) })).status, 200);
+  const eleventh = await ask("/api/assistant/run", MINE, { prompt: "Spam 10" });
+  assert.equal(eleventh.status, 429);
+  assert.match((await eleventh.json()).error, /a minute/);
+  assert.equal((await decide(waiting, true, THEIRS)).status, 200);
+  assert.equal(sources.posts().length, 1);
+});
+
+test("a write left approved but never begun runs on the person's next yes, once, and a no still stops it", async () => {
+  const sent: unknown[] = [];
+  const { run, propose, apply, ask, decide, sources } = await startAgentCluster({
+    before: (command) => {
+      if (command.type === "decide") sent.push(command.approve);
+    },
+  });
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  // The gateway sent the yes, and stopped before it began the write.
+  apply({ type: "decide", owner: ownerOf(MINE), action: "A-1", approve: true });
+  const approved = await decide(id, true);
+  assert.equal(approved.status, 200);
+  assert.deepEqual(sent, [], "it went straight to beginning the write");
+  assert.equal((await approved.json()).action.status, "done");
+  assert.equal(sources.posts().length, 1);
+  assert.equal((await decide(id, true)).status, 409);
+  assert.equal(sources.posts().length, 1);
+
+  // A no to one left approved stops it for good.
+  await ask("/api/assistant/stop", MINE, { job: id });
+  const second = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "Never mind" });
+  apply({ type: "decide", owner: ownerOf(MINE), action: "A-2", approve: true });
+  const rejected = await decide(second, false);
+  assert.deepEqual(sent, [false]);
+  assert.equal(rejected.status, 200);
+  assert.equal((await rejected.json()).action.status, "rejected");
+  assert.equal((await decide(second, true)).status, 409);
+  assert.equal(sources.posts().length, 1);
+});
+
+test("a yes whose answer from the queue was lost runs the write once, however often it is pressed", async () => {
+  let lose = true;
+  const { run, propose, decide, job, sources } = await startAgentCluster({
+    before: (command) => {
+      if (command.type === "decide" && lose) {
+        lose = false;
+        return "lost";
+      }
+    },
+  });
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  await decide(id, true);
+  await decide(id, true);
+  assert.equal(sources.posts().length, 1);
+  assert.equal((await job(id)).actions[0].status, "done");
+});
+
+test("a yes must name the proposal the page showed, and only a write is ever run", async () => {
+  const { run, propose, ask, decide, job, sources } = await startAgentCluster();
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  for (const body of [{ approve: true }, { approve: true, sha: "0".repeat(64) }, { approve: false, sha: "0".repeat(64) }]) {
+    const answer = await ask("/api/assistant/actions/A-1/decide", MINE, body);
+    assert.equal(answer.status, 409);
+    assert.match((await answer.json()).error, /changed/);
+  }
+  assert.equal((await job(id)).actions[0].status, "proposed");
+  // A board that proposes a read gets a record, but a yes to it runs nothing.
+  await ask("/api/assistant/stop", MINE, { job: id });
+  const read = await run(MINE);
+  propose("slack.messages", {});
+  const answer = await decide(read, true);
+  assert.equal(answer.status, 409);
+  assert.match((await answer.json()).error, /not a change/);
+  assert.deepEqual(sources.seen, []);
+});
+
+test("a body that is not a JSON object gets a 400", async () => {
+  const { base } = await startAgentCluster();
+  for (const path of ["/api/assistant/run", "/api/assistant/stop", "/api/assistant/actions/A-1/decide"]) {
+    for (const body of ["null", "[1]", "3"]) {
+      const answer = await fetch(base + path, { method: "POST", headers: { origin: APP, cookie: `sid=${MINE}` }, body });
+      assert.equal(answer.status, 400, `${path} ${body}`);
+    }
+  }
+});
+
+test("a job whose submit got no answer keeps its capability, since its boards may be running it", async () => {
+  const { ask, apply, caps, tool } = await startAgentCluster({ before: (command) => (command.type === "agent" ? "lost" : undefined) });
+  assert.equal((await ask("/api/assistant/run", MINE, { prompt: "Reply to Priya" })).status, 503);
+  // Every try carried the same requestId, so the queue made one job of them.
+  const { task, agent } = apply({ type: "claim", worker: "Q-02" });
+  assert.equal(task.job, "J-1");
+  assert.equal(apply({ type: "claim", worker: "Q-03" }).task, null);
+  assert.deepEqual([caps.length, agent.cap], [1, caps[0]]);
+  assert.equal((await tool("slack.messages", { cap: agent.cap, args: {} })).status, 200);
+});
+
+test("a job whose submit never reached a node leaves no capability behind", async () => {
+  const { run, ask, control, caps, startOver, works } = await startAgentCluster();
+  // Three capabilities for this browser, two of them for jobs lost when the cluster started over.
+  await run(MINE);
+  startOver(2);
+  await run(MINE);
+  startOver(3);
+  await run(MINE);
+  control.down = true;
+  const answer = await ask("/api/assistant/run", MINE, { prompt: "Reply to Priya" });
+  assert.equal(answer.status, 503);
+  assert.match((await answer.json()).error, /No node is running/);
+  control.down = false;
+  // Had the failed one been kept, this would be the browser's fifth, and its oldest would go.
+  await run(MINE);
+  assert.deepEqual(await Promise.all(caps.map(works)), [true, true, true, true]);
+});
+
+test("a source that does not say whether it is connected is left out, without holding the job up", async () => {
+  const { ask, apply } = await startAgentCluster({ hang: "jira" });
+  const started = Date.now();
+  assert.equal((await ask("/api/assistant/run", MINE, { prompt: "Reply to Priya" })).status, 201);
+  assert.ok(Date.now() - started < 10_000, `took ${Date.now() - started} ms`);
+  const { agent } = apply({ type: "claim", worker: "Q-02" });
+  assert.deepEqual(agent.tools, TOOLS.filter((tool) => tool.source === "slack").map((tool) => tool.name));
+});
+
+test("a cluster whose nodes keep no actions yet still answers the agent routes", async () => {
+  const { run, ask, job, control } = await startAgentCluster();
+  control.old = true;
+  const id = await run(MINE);
+  assert.deepEqual((await job(id)).actions, []);
+  assert.equal((await ask("/api/assistant/actions/A-1/decide", MINE, { approve: false })).status, 404);
+  assert.equal((await ask("/api/cluster/state", MINE)).status, 200);
 });

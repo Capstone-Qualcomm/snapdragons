@@ -133,6 +133,7 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
   // log; a new orchestrator starts everyone's clock again when it takes over.
   const lastSeen = new Map<string, number>();
   let orchestratorTerm = -1;
+  let sweeping = false;
 
   function checkLeases(): void {
     if (off) return;
@@ -147,6 +148,13 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
       if (!worker.alive || Date.now() - lastSeen.get(worker.id)! <= leaseMs) continue;
       lastSeen.set(worker.id, Infinity);
       raft.submit({ type: "expire", worker: worker.id, at: Date.now() }).catch(() => lastSeen.delete(worker.id));
+    }
+    // Applying the log never reads a clock, so an agent job past its deadline, or a write left waiting
+    // too long, ends only when the orchestrator sends a sweep. One at a time; one that fails is sent
+    // again on a later tick.
+    if (!sweeping && queue.agentDue(Date.now())) {
+      sweeping = true;
+      raft.submit({ type: "sweep", at: Date.now() }).catch(() => {}).finally(() => (sweeping = false));
     }
   }
 
@@ -200,6 +208,12 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
       // The gateway reads these to draw the cluster.
       if (path === "/status") return send(res, 200, raft.status());
       if (path === "/state") return send(res, 200, queue.state());
+      // An agent job's whole run, which /state leaves out, for the gateway to show the job's owner.
+      const agentJob = path.match(/^\/agent\/(J-\d+)$/);
+      if (agentJob) {
+        const detail = queue.agentJob(agentJob[1]);
+        return detail ? send(res, 200, detail) : send(res, 404, { error: "No such agent job." });
+      }
       if (path === "/raft/vote") return send(res, 200, raft.handleVote((await readBody(req)) as never));
       if (path === "/raft/append") return send(res, 200, raft.handleAppend((await readBody(req)) as never));
       if (path === "/client") return send(res, 200, { result: await request(await readBody(req)) });
@@ -209,7 +223,8 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
       send(res, status, { error: cause instanceof Error ? cause.message : "Node error." });
     }
   });
-  // /client changes the members and /power turns the board off, so only peers and the gateway may reach a node:
+  // /client changes the members, /power turns the board off, and /state and /agent show what people's jobs
+  // read in their apps (the gateway shows those only to their owners), so only peers and the gateway may reach a node:
   // loopback on one laptop, the boards' tailnet on a board (its container has no other network).
   server.listen(port, host);
 

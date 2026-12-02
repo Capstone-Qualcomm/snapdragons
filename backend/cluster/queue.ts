@@ -1,3 +1,5 @@
+import type { ActionCommand, ActionRecord, AgentCommand, AgentContext, AgentJob, DecideCommand, TurnCommand, TurnRec } from "./agent.ts";
+import { createAgentQueue } from "./agentQueue.ts";
 import type { Found, Icon, Json, Meter, Preview, StepOutput } from "./plan.ts";
 import type { Command } from "./raft.ts";
 import { scenarioById } from "./scenarios/index.ts";
@@ -49,18 +51,34 @@ export type Task = {
   // that asked, or null when nobody did. Only the gateway knows whose sign-in a handle stands for.
   source?: string;
   asker?: string | null;
+  // A step of an agent job, or the gate where one waits for a person's decision. A step keeps its
+  // committed turns, so a board taking it over starts after the last one.
+  kind?: "agent" | "gate";
+  turns?: TurnRec[];
+  tools?: string[];
+  // The gateway's handle for the job's tools. Like asker, only the board running the step gets it.
+  cap?: string;
+  // A child is one part of a split job: it reads toward its goal and gives an answer.
+  child?: boolean;
+  goal?: string;
+  answer?: string;
+  // The turns an agent step may take, fixed when it is made out of what the job has left, so steps
+  // running side by side cannot use up each other's turns.
+  budget?: number;
 };
 
 export type Plan = { scenario: string; prompt: string; pace: number; stage: number; stages: Array<{ label: string; short: string; icon: Icon }>; result: Json | null; error?: string };
-export type Job = { id: string; name: string; queuedAt: number; doneAt: number | null; nodes: number | null; plan?: Plan };
+export type Job = { id: string; name: string; queuedAt: number; doneAt: number | null; nodes: number | null; plan?: Plan; agent?: AgentJob };
 export type Worker = { id: string; alive: boolean; leaving: boolean; done: number };
 export type ClusterEvent = { at: number; text: string };
 // When each orchestrator took over, from the empty entry it commits first.
 export type Term = { term: number; orchestrator: string; at: number };
-export type ClaimResult = { task: Task | null; leave?: boolean };
+// An agent step comes with what its board needs to write the prompt.
+export type ClaimResult = { task: Task | null; leave?: boolean; agent?: AgentContext };
 
 // requests are the gateway's last few job and plan requests, by the id it gave each, and the job each made.
-type Data = { nextTask: number; nextJob: number; tasks: Task[]; jobs: Job[]; workers: Worker[]; events: ClusterEvent[]; terms: Term[]; requests: Array<{ id: string; job: string }> };
+// actions are the writes agent jobs proposed.
+export type Data = { nextTask: number; nextJob: number; tasks: Task[]; jobs: Job[]; workers: Worker[]; events: ClusterEvent[]; terms: Term[]; requests: Array<{ id: string; job: string }>; actions: ActionRecord[]; nextAction: number };
 
 // Old finished work is dropped past these, so an always-on cluster does not grow forever.
 // The last two plans and their steps are kept, so their results stay on screen.
@@ -73,7 +91,7 @@ const KEEP_REQUESTS = 20;
 const percent = (progress: number) => `${Math.round(progress * 100)}%`;
 
 export function createQueue() {
-  let data: Data = { nextTask: 1, nextJob: 1, tasks: [], jobs: [], workers: [], events: [], terms: [], requests: [] };
+  let data: Data = { nextTask: 1, nextJob: 1, tasks: [], jobs: [], workers: [], events: [], terms: [], requests: [], actions: [], nextAction: 1 };
 
   function log(at: number, text: string): void {
     data.events.push({ at, text });
@@ -83,6 +101,17 @@ export function createQueue() {
   const workerById = (id: string) => data.workers.find((worker) => worker.id === id);
   const held = (worker: string) => data.tasks.filter((task) => task.status === "claimed" && task.worker === worker);
   const currentRun = (task: Task) => task.runs.at(-1)!;
+  // How many boards finished a job's steps, for its "done on N nodes".
+  const nodesOf = (steps: Task[]) => new Set(steps.flatMap((step) => step.runs.filter((run) => run.outcome === "done").map((run) => run.worker))).size;
+
+  // A step finished by the board holding it: its bar full, its run closed, and one more step to that board's name.
+  function finishRun(task: Task, at: number): void {
+    task.status = "done";
+    task.progress = 1;
+    Object.assign(currentRun(task), { end: at, heardAt: at, to: 1, outcome: "done" });
+    const entry = workerById(task.worker!);
+    if (entry) entry.done += 1;
+  }
 
   // A step waiting on others can be claimed once they are all done. A task
   // dropped from the history was done, so a missing id counts as done.
@@ -98,10 +127,13 @@ export function createQueue() {
     return !!entry && entry.alive && !entry.leaving && id !== orchestrator();
   };
   const workersFor = () => data.workers.filter((worker) => available(worker.id)).map((worker) => worker.id);
+  const agents = createAgentQueue({ data: () => data, log, workersFor, finishRun, nodesOf });
 
   // The orchestrator plans and merges; the other boards do the plan's steps.
   // With no other board up, the orchestrator does them itself so the plan still finishes.
+  // A gate waits for a person, so no board ever takes it.
   function may(worker: string, task: Task): boolean {
+    if (task.kind === "gate") return false;
     if (task.role === "orchestrator") return worker === orchestrator();
     if (task.skill && worker === orchestrator()) return workersFor().length === 0;
     return true;
@@ -163,13 +195,13 @@ export function createQueue() {
 
   // An Assistant plan: the scenario's first stage is queued now, and each next
   // stage is planned from the outputs of the one before when its last step is done.
-  function addPlan(id: string, prompt: string, pace: number, at: number, context?: Json): Job {
+  function addPlan(id: string, prompt: string, pace: number, at: number): Job {
     const scenario = scenarioById(id);
     if (!scenario) throw new Error(`No scenario ${id}.`);
     const job: Job = { id: `J-${data.nextJob++}`, name: scenario.title, queuedAt: at, doneAt: null, nodes: null, plan: { scenario: id, prompt, pace, stage: -1, stages: scenario.stages.map(({ label, short, icon }) => ({ label, short, icon })), result: null } };
     data.jobs.push(job);
-    log(at, `${orchestrator() ?? "The orchestrator"} got ${scenario.private ? "a private job" : `a job: "${prompt}"`}`);
-    startStage(job, 0, at, context);
+    log(at, `${orchestrator() ?? "The orchestrator"} got a job: "${prompt}"`);
+    startStage(job, 0, at);
     trimJobs();
     return job;
   }
@@ -180,14 +212,13 @@ export function createQueue() {
       .map((task) => ({ skill: task.skill!, stage: task.stage!, params: task.params ?? null, output: task.output!, worker: task.runs.at(-1)!.worker }));
   }
 
-  // context is what the person's own request brought along (their open items); only the first stage sees it, and it is not kept on the job.
-  function startStage(job: Job, stage: number, at: number, context?: Json): void {
+  function startStage(job: Job, stage: number, at: number): void {
     const plan = job.plan!;
     const scenario = scenarioById(plan.scenario)!;
     if (stage >= scenario.stages.length) return finishPlan(job, at);
     let specs;
     try {
-      specs = scenario.stages[stage].plan(doneSteps(job), plan.prompt, context);
+      specs = scenario.stages[stage].plan(doneSteps(job), plan.prompt);
     } catch (cause) {
       plan.error = `Stage ${stage + 1} could not be planned: ${(cause as Error).message}`;
       return finishPlan(job, at);
@@ -252,13 +283,14 @@ export function createQueue() {
     job.plan!.result = last?.output?.data ?? null;
     lighten(job);
     job.doneAt = at;
-    job.nodes = new Set(steps.flatMap((step) => step.runs.filter((run) => run.outcome === "done").map((run) => run.worker))).size;
+    job.nodes = nodesOf(steps);
     log(at, `Plan ${job.id} done in ${((at - job.queuedAt) / 1000).toFixed(1)} s on ${job.nodes} nodes`);
   }
 
   // Stop: the plan's unfinished steps are dropped, so a board still on one finds it gone when it reports.
   function cancel(id: string, at: number): Job | null {
     const job = data.jobs.find((entry) => entry.id === id);
+    if (job?.agent) return agents.cancel(job, at);
     if (!job?.plan || job.doneAt !== null) return null;
     data.tasks = data.tasks.filter((task) => task.job !== id || task.status === "done");
     job.plan.error = "Stopped before it finished.";
@@ -268,11 +300,35 @@ export function createQueue() {
     return job;
   }
 
-  // Finished refreshes go first; the last plans stay so their results can still be read.
+  // Finished refreshes go first; the last plans and agent jobs stay so their results can still be read.
   function trimJobs(): void {
     const plans = data.jobs.filter((job) => job.plan).slice(-KEEP_PLANS).map((job) => job.id);
-    const oldestDone = data.jobs.findIndex((old) => old.doneAt !== null && !plans.includes(old.id));
-    if (data.jobs.length > KEEP_JOBS && oldestDone !== -1) data.jobs.splice(oldestDone, 1);
+    const kept = [...plans, ...agents.kept()];
+    const oldestDone = data.jobs.findIndex((old) => old.doneAt !== null && !kept.includes(old.id));
+    if (data.jobs.length > KEEP_JOBS && oldestDone !== -1) {
+      const [old] = data.jobs.splice(oldestDone, 1);
+      // An agent job's steps hold its whole transcript, so they and its writes go with it.
+      if (old.agent) {
+        data.tasks = data.tasks.filter((task) => task.job !== old.id);
+        data.actions = data.actions.filter((record) => record.job !== old.id);
+      }
+    }
+  }
+
+  // Old finished steps are dropped, all the excess at once, so a burst of steps cannot leave old ones
+  // piling up. A running plan's later stages read its earlier steps' outputs, so those are never
+  // dropped, and neither are the steps of a running or recent agent job.
+  function trimTasks(): void {
+    const plans = data.jobs.filter((entry) => entry.plan);
+    const kept = new Set([...plans.slice(-KEEP_PLANS), ...plans.filter((entry) => entry.doneAt === null)].map((entry) => entry.id).concat(agents.kept()));
+    const finished = data.tasks.filter((candidate) => candidate.status === "done" && !kept.has(candidate.job ?? ""));
+    for (const old of finished.slice(0, Math.max(0, finished.length - KEEP_DONE))) data.tasks.splice(data.tasks.indexOf(old), 1);
+  }
+
+  function addAgent(command: AgentCommand, at: number): Job | null {
+    const job = agents.submit(command, at);
+    if (job) trimJobs();
+    return job;
   }
 
   function claim(worker: string, at: number): ClaimResult {
@@ -291,7 +347,12 @@ export function createQueue() {
     task.worker = worker;
     task.runs.push({ worker, start: at, heardAt: at, end: null, from: task.progress, to: task.progress, outcome: "running" });
     const from = task.lostBy.at(-1);
-    log(at, from ? `${worker} resumed ${task.id} (${task.input}) at ${percent(task.progress)}, lost by ${from}` : `${worker} claimed ${task.id} (${task.input})`);
+    // An agent step's input is the person's own words, and events are shown to everyone.
+    const named = task.kind === "agent" ? task.id : `${task.id} (${task.input})`;
+    log(at, from ? `${worker} resumed ${named} at ${percent(task.progress)}, lost by ${from}` : `${worker} claimed ${named}`);
+    // On the orchestrator the result is not copied on its way to the board, and the board's loop
+    // must not be able to change the queue's own step.
+    if (task.kind === "agent") return structuredClone({ task, agent: agents.context(task) });
     return { task };
   }
 
@@ -299,6 +360,8 @@ export function createQueue() {
   function progress(worker: string, id: string, value: number, at: number, found?: Found, partial?: Json): boolean {
     const task = data.tasks.find((candidate) => candidate.id === id);
     if (!task || task.status !== "claimed" || task.worker !== worker) return false;
+    // NaN would be kept on the leader and turn into null on the followers, which read the command as JSON.
+    if (!Number.isFinite(value)) return false;
     // A live step's findings grow as it reads, so each report replaces the last.
     if (found) task.found = found;
     if (partial !== undefined) task.partial = partial;
@@ -311,17 +374,14 @@ export function createQueue() {
 
   // Only the worker holding the claim can finish the task. A worker that lost
   // its lease and comes back late gets null here, so it cannot overwrite the new owner.
+  // An agent step ends with its last turn instead.
   function complete(worker: string, id: string, at: number, output?: StepOutput): Task | null {
     const task = data.tasks.find((candidate) => candidate.id === id);
-    if (!task || task.status !== "claimed" || task.worker !== worker) return null;
-    task.status = "done";
-    task.progress = 1;
+    if (!task || task.kind || task.status !== "claimed" || task.worker !== worker) return null;
+    finishRun(task, at);
     // The output holds everything the checkpoint did.
     delete task.partial;
     if (task.skill || task.source) task.output = output ?? { summary: "Finished without a result", short: "Done", data: null };
-    Object.assign(currentRun(task), { end: at, heardAt: at, to: 1, outcome: "done" });
-    const entry = workerById(worker);
-    if (entry) entry.done += 1;
     log(at, `${worker} completed ${task.id}`);
 
     const job = data.jobs.find((candidate) => candidate.id === task.job);
@@ -331,16 +391,11 @@ export function createQueue() {
       if (steps.every((step) => step.status === "done")) startStage(job, job.plan.stage + 1, at);
     } else if (job && steps.every((step) => step.status === "done")) {
       job.doneAt = at;
-      job.nodes = new Set(steps.flatMap((step) => step.runs.filter((run) => run.outcome === "done").map((run) => run.worker))).size;
+      job.nodes = nodesOf(steps);
       log(at, `${job.id} done in ${((at - job.queuedAt) / 1000).toFixed(1)} s on ${job.nodes} nodes`);
     }
 
-    // A running plan's later stages read its earlier steps' outputs, so those are never dropped.
-    const plans = data.jobs.filter((entry) => entry.plan);
-    const kept = new Set([...plans.slice(-KEEP_PLANS), ...plans.filter((entry) => entry.doneAt === null)].map((entry) => entry.id));
-    const finished = data.tasks.filter((candidate) => candidate.status === "done" && !kept.has(candidate.job ?? ""));
-    // All the excess at once, so a burst of steps cannot leave old ones piling up.
-    for (const old of finished.slice(0, Math.max(0, finished.length - KEEP_DONE))) data.tasks.splice(data.tasks.indexOf(old), 1);
+    trimTasks();
     return task;
   }
 
@@ -387,7 +442,8 @@ export function createQueue() {
         if (at !== undefined) log(at, `Members are now ${(command.members as string[]).join(", ") || "none"}`);
         return null;
       case "job":
-      case "plan": {
+      case "plan":
+      case "agent": {
         // The gateway sends a request again when the orchestrator died before answering it, so a request
         // the queue already took gets back the job it made instead of making a second one.
         const seen = data.requests.find((request) => request.id === command.requestId);
@@ -395,7 +451,11 @@ export function createQueue() {
         const job =
           command.type === "job"
             ? addJob(command.name as string, command.steps as string[], command.then as string | undefined, at, command.fetch as { sources: string[]; asker: string | null } | undefined)
-            : addPlan(command.scenario as string, command.prompt as string, (command.pace as number) || 1, at, command.context as Json | undefined);
+            : command.type === "plan"
+              ? addPlan(command.scenario as string, command.prompt as string, (command.pace as number) || 1, at)
+              : addAgent(command as unknown as AgentCommand, at);
+        // An agent request with fields of the wrong kind makes nothing.
+        if (!job) return null;
         if (typeof command.requestId === "string") data.requests.push({ id: command.requestId, job: job.id });
         if (data.requests.length > KEEP_REQUESTS) data.requests.shift();
         return job;
@@ -412,6 +472,18 @@ export function createQueue() {
         return expire(worker, at);
       case "leave":
         return leave(worker, at);
+      case "turn": {
+        const accepted = agents.turn(command as unknown as TurnCommand, at);
+        // A turn can finish a step, the way complete() does for other steps.
+        trimTasks();
+        return accepted;
+      }
+      case "decide":
+        return agents.decide(command as unknown as DecideCommand, at);
+      case "action":
+        return agents.action(command as unknown as ActionCommand, at);
+      case "sweep":
+        return agents.sweep(at);
       default:
         return null;
     }
@@ -430,20 +502,28 @@ export function createQueue() {
       return { ...worker, current: current?.id ?? null, takenFrom: current?.lostBy.at(-1) ?? null };
     });
     // Newest first, the way the Cluster view shows them. Every open page reads this, so a refresh's
-    // handle stays out: a board gets it with the step it claims, and nothing else needs it.
-    const tasks = data.tasks.map(({ asker: _asker, ...task }) => task);
-    return { tasks, jobs: data.jobs, workers, terms: data.terms, events: [...data.events].reverse() };
+    // handle and an agent step's tool handle stay out: a board gets them with the step it claims, and nothing else needs them.
+    // An agent step's turns, goal and answer stay out too: they are most of the queue, and only the job's
+    // owner reads them, from agentJob. The Cluster view only needs how many turns a step took.
+    // Proposed writes are here for their owner's page: the gateway keeps them, like an agent job's prompt, from everyone else.
+    const tasks = data.tasks.map(({ asker: _asker, cap: _cap, turns, goal: _goal, answer: _answer, ...task }) => (turns ? { ...task, turnCount: turns.length } : task));
+    return { tasks, jobs: data.jobs, workers, terms: data.terms, events: [...data.events].reverse(), actions: data.actions };
   }
 
   return {
     apply,
     claimChangesState,
     state,
+    agentDue: agents.due,
+    agentJob: agents.detail,
     save: () => structuredClone(data),
     load: (saved: unknown) => {
       data = structuredClone(saved as Data);
       // A queue saved before requests were kept has none.
       data.requests ??= [];
+      // And one saved before agent jobs has no actions.
+      data.actions ??= [];
+      data.nextAction ??= 1;
     },
   };
 }

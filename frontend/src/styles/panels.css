@@ -220,7 +220,8 @@
 }
 
 .error-banner p { flex: 1; }
-.error-banner .text-button { color: var(--fail); font-weight: 600; }
+.error-banner .text-button,
+.error-banner a { color: var(--fail); font-weight: 600; }
 
 .skeleton-row {
   display: grid;
