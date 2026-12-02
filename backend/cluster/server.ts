@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hasConnectedSession } from "../sessions.mts";
+import { MAX_TIME_ZONE } from "./agent.ts";
+import type { AgentJob } from "./agent.ts";
 import { call, fetchAs, listIn, MAX_TEXT, runTool, SourceError, specsFor, STORY_POINTS, ticketProblem, TITLES, TOOLS } from "./agentTools.ts";
 import { complete, jsonFrom } from "./llm.ts";
 import type { Message } from "./llm.ts";
@@ -69,8 +71,12 @@ const PACES: Record<string, number> = { slow: 1.6, normal: 1, fast: 0.5 };
 
 // How long an agent job's capability lets its boards use tools.
 const CAP_MS = 30 * 60_000;
-// Per browser: tool calls to one source at once.
+// Per browser: unfinished agent jobs, and tool calls to one source at once.
+const MAX_AGENT_JOBS = 2;
 const MAX_TOOL_CALLS = 2;
+const MAX_PROMPT = 2000;
+// How long a source has to say whether it is connected before a job starts without its tools.
+const CONNECTION_CHECK_MS = 5000;
 
 type ServerOptions = {
   port?: number;
@@ -100,7 +106,7 @@ type NodeStatus = {
   lastIndex: number;
 };
 
-type QueueState = { tasks: unknown[]; jobs: Array<{ doneAt: number | null; plan?: unknown }>; workers: unknown[]; terms: unknown[]; events: unknown[] };
+type QueueState = { tasks: Array<{ job: string | null }>; jobs: Array<{ id: string; name: string; queuedAt: number; doneAt: number | null; plan?: unknown; agent?: AgentJob }>; workers: unknown[]; terms: unknown[]; events: unknown[] };
 const EMPTY_QUEUE: QueueState = { tasks: [], jobs: [], workers: [], terms: [], events: [] };
 
 // The browser's sign-in, from the sid cookie every source backend sets.
@@ -129,6 +135,17 @@ function perMinute(limit: number) {
 
 // The tag an agent job carries for the browser that asked, so its jobs can be told apart without its sid in the log.
 export const ownerOf = (sid: string) => "o_" + createHash("sha256").update(sid).digest("hex").slice(0, 24);
+
+// The time zone a page sent with its request, as this node's ICU data names it, or none. One it does
+// not know, or that is not a name at all, is left out rather than refused: the job still runs, in UTC.
+function timeZoneOf(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value || value.length > MAX_TIME_ZONE) return undefined;
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone;
+  } catch {
+    return undefined;
+  }
+}
 
 // A private job (a question about someone's own work) carries their items, questions and answer. Everyone but the
 // browser that asked sees it as a job that is running, with nothing of what it is about.
@@ -234,6 +251,8 @@ export function createClusterServer(options: ServerOptions = {}) {
     const cap = typeof id === "string" ? caps.get(id) : undefined;
     return cap && Date.now() < cap.expiresAt ? cap : undefined;
   };
+  // Agent jobs being submitted by each owner right now, so two clicks at once cannot both get past the limit.
+  const starting = new Map<string, number>();
   // Tool calls in flight, by owner and source.
   const toolCalls = new Map<string, number>();
   // Counts kept only while above zero, so the maps hold just what is in flight.
@@ -260,6 +279,48 @@ export function createClusterServer(options: ServerOptions = {}) {
       return [200, await runTool(name, body.args as Record<string, Json>, { fetchSource: fetchAs(cap.sid, sourceUrl, appOrigin) })];
     } finally {
       count(toolCalls, key, -1);
+    }
+  }
+
+  // The tools of the sources this browser has connected and turned on, by each source's own answer, so the
+  // model is not offered tools that could only say "not connected". A source that does not answer, or not
+  // within CONNECTION_CHECK_MS, is left out, so one hung source does not hold up every request.
+  async function toolsFor(sid: string): Promise<string[]> {
+    const fetchSource = fetchAs(sid, sourceUrl, appOrigin, CONNECTION_CHECK_MS);
+    const sources = [...new Set(TOOLS.map((tool) => tool.source))];
+    const on = await Promise.all(sources.map(async (source) => {
+      try {
+        const status = (await (await fetchSource(source, `/api/${source}/connection`)).json()) as Record<string, { connected?: unknown; enabled?: unknown }> | null;
+        return status?.[source]?.connected === true && status[source].enabled === true;
+      } catch {
+        return false;
+      }
+    }));
+    return TOOLS.filter((tool) => on[sources.indexOf(tool.source)]).map((tool) => tool.name);
+  }
+
+  // An agent job for the browser that asked, with the tools of the sources it has on.
+  async function startAgent(sid: string, owner: string, body: Record<string, unknown>): Promise<[number, unknown]> {
+    const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+    if (!prompt || prompt.length > MAX_PROMPT) return [400, { error: `Say what you want done, in up to ${MAX_PROMPT} characters.` }];
+    const { jobs } = await clusterState();
+    const unfinished = jobs.filter((job) => job.agent?.owner === owner && job.doneAt === null).length + (starting.get(owner) ?? 0);
+    if (unfinished >= MAX_AGENT_JOBS) return [429, { error: `You already have ${MAX_AGENT_JOBS} requests running. Wait for one to finish, or stop one.` }];
+    // Counted from here, in the same tick as the check, until the job is in the queue.
+    count(starting, owner, 1);
+    const id = randomUUID();
+    try {
+      const tools = await toolsFor(sid);
+      // The code tells the page to offer the way to Connections, whatever the sentence says.
+      if (!tools.length) return [400, { error: "Connect a source and turn it on before asking the agent.", code: "no_source" }];
+      const cap: Cap = { sid, owner, tools, expiresAt: Date.now() + CAP_MS };
+      caps.set(id, cap);
+      const timeZone = timeZoneOf(body.timeZone);
+      const job = (await clusterRequest({ type: "agent", owner, cap: id, prompt, tools, ...(timeZone && { timeZone }) })) as { id: string };
+      cap.job = job.id;
+      return [201, { job }];
+    } finally {
+      count(starting, owner, -1);
     }
   }
 
@@ -416,14 +477,20 @@ export function createClusterServer(options: ServerOptions = {}) {
     return (reading ??= readState().finally(() => (reading = null)));
   }
 
+  // Every node that has applied as much as anyone has the same queue, so read the one that answers
+  // quickest: real boards reach the gateway through relays, some far slower than others.
+  function queueSource(nodes: NodeStatus[]): NodeStatus | undefined {
+    const newest = Math.max(...nodes.map((node) => node.commitIndex));
+    return boards ? nodes.filter((node) => node.commitIndex === newest).sort((a, b) => (answeredIn.get(a.id) ?? Infinity) - (answeredIn.get(b.id) ?? Infinity))[0] : (orchestratorOf(nodes) ?? [...nodes].sort((a, b) => b.commitIndex - a.commitIndex)[0]);
+  }
+  // A board sends a whole queue through its relay, which takes longer than a status.
+  const queueMs = boards ? 10_000 : statusMs;
+
   async function readState() {
     const nodes = await statuses();
     const orchestrator = orchestratorOf(nodes);
-    // Every node that has applied as much as anyone has the same queue, so read the one that answers
-    // quickest: real boards reach the gateway through relays, some far slower than others.
-    const newest = Math.max(...nodes.map((node) => node.commitIndex));
-    const source = boards ? nodes.filter((node) => node.commitIndex === newest).sort((a, b) => (answeredIn.get(a.id) ?? Infinity) - (answeredIn.get(b.id) ?? Infinity))[0] : (orchestrator ?? [...nodes].sort((a, b) => b.commitIndex - a.commitIndex)[0]);
-    if (source) lastQueue = await nodeJson<QueueState>(source.id, "/state", undefined, boards ? 10_000 : statusMs).catch(() => lastQueue);
+    const source = queueSource(nodes);
+    if (source) lastQueue = await nodeJson<QueueState>(source.id, "/state", undefined, queueMs).catch(() => lastQueue);
     if (source) lastMembers = orchestrator?.members ?? source.members;
     const queue = lastQueue;
     const members = lastMembers;
@@ -465,7 +532,10 @@ export function createClusterServer(options: ServerOptions = {}) {
       if (bytes > maxBytes) throw new Error("Request body is too large.");
       chunks.push(data);
     }
-    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    // Every route reads fields of the body, so null or a list is as bad as JSON that does not parse.
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new SyntaxError("Request body must be a JSON object.");
+    return body as Record<string, unknown>;
   }
 
   async function addNode(): Promise<[number, unknown]> {
@@ -778,7 +848,14 @@ export function createClusterServer(options: ServerOptions = {}) {
       }
       if (post && url.pathname === "/api/assistant/run") {
         const body = await readBody(req, 2_500_000);
-        const scenario = scenarioById(String(body.scenario ?? ""));
+        // With no demo card named, the request is the person's own: an agent job for their browser.
+        if (body.scenario === undefined) {
+          const who = guard(req, "Connect a source before asking the agent.");
+          if ("refused" in who) return send(res, ...who.refused);
+          const [status, answer] = await startAgent(who.sid, who.owner, body);
+          return send(res, status, answer);
+        }
+        const scenario = scenarioById(String(body.scenario));
         if (!scenario) return send(res, 400, { error: "Pick one of the demo scenarios." });
         const prompt = typeof body.prompt === "string" && body.prompt.trim() ? body.prompt.trim().slice(0, 500) : scenario.prompt;
         const pace = PACES[String(body.pace)] ?? 1;
