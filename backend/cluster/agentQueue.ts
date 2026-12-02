@@ -1,5 +1,7 @@
-import { DEFAULT_LIMITS, MAX_ANSWER, MAX_OBSERVATION, MAX_REPLY, MAX_TIME_ZONE, partsPayable } from "./agent.ts";
-import type { AgentCommand, AgentContext, Decision, Limits, PartAnswer, TurnCommand, TurnRec, Yield } from "./agent.ts";
+import { createHash } from "node:crypto";
+import { DEFAULT_LIMITS, MAX_ANSWER, MAX_ARGS, MAX_OBSERVATION, MAX_REPLY, MAX_TIME_ZONE, partsPayable } from "./agent.ts";
+import type { ActionRecord, AgentCommand, AgentContext, DecideCommand, Decision, Limits, PartAnswer, TurnCommand, TurnRec, Yield } from "./agent.ts";
+import type { Json } from "./plan.ts";
 import type { Data, Job, Task } from "./queue.ts";
 
 // The queue's side of agent jobs: what applying an agent, turn, decide, action or sweep command
@@ -37,6 +39,21 @@ function limitsFrom(asked: unknown): Limits {
   return Object.fromEntries(entries) as Limits;
 }
 
+// Sorted keys, so the same arguments always hash the same however they were written.
+function canonical(value: Json): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value !== null && typeof value === "object") return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
+  return JSON.stringify(value);
+}
+
+// How long proposed arguments are, as they are kept and hashed. The board's checks measure with this
+// too, so a proposal they let through is never too long here.
+export const argsLength = (args: Record<string, Json>) => canonical(args).length;
+
+function actionSha(tool: string, args: Record<string, Json>): string {
+  return createHash("sha256").update(`${tool}\n${canonical(args)}`).digest("hex");
+}
+
 // Why the job cannot take one more turn, or null if it can. The step budgets keep a working board
 // well inside the job's own limit, so that check only stops a board that ignores its budget.
 function overLimit(job: Job, at: number): string | null {
@@ -45,9 +62,21 @@ function overLimit(job: Job, at: number): string | null {
   return null;
 }
 
+// What a continuation is told about the write it waited on.
+function outcomeOf(record: ActionRecord): string {
+  if (record.status === "rejected") return record.outcome ?? "The person said no.";
+  return "Unknown: check the app before trying again.";
+}
+
+// What a step was told about the write it waited on.
+function decisionOf(record: ActionRecord): Decision {
+  return { tool: record.tool, args: record.args, approved: record.status !== "rejected", outcome: outcomeOf(record), ...(record.status === "uncertain" && { unknown: true as const }) };
+}
+
 export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
   const taskById = (id: string) => data().tasks.find((task) => task.id === id);
   const jobById = (id: string | null) => data().jobs.find((job) => job.id === id);
+  const actionById = (id: string) => data().actions.find((record) => record.id === id);
   const stepsOf = (job: Job) => data().tasks.filter((task) => task.job === job.id);
 
   function addTask(job: Job, input: string, fields: Partial<Task>): Task {
@@ -95,6 +124,14 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     log(at, `${job.id} stopped: ${reason}`);
   }
 
+  function finishGate(job: Job, record: ActionRecord, at: number): void {
+    const gate = taskById(record.gate);
+    if (gate) Object.assign(gate, { status: "done", progress: 1 });
+    const agent = job.agent!;
+    if (agent.waitingSince !== null) agent.waitedMs += at - agent.waitingSince;
+    agent.waitingSince = null;
+  }
+
   // Why a step's last turn breaks the job's rules, or null if it does not. Checked before the turn is
   // kept, so a refused turn leaves nothing behind but the job's failure.
   function refusal(job: Job, task: Task, yielded: Yield): string | null {
@@ -108,6 +145,9 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     // which agentProtocol's checks read too, with spare counted down from AgentContext.turnsSpare.
     const payable = partsPayable(spare(job, task, task.turns!.length + 1));
     if (yielded.kind === "spawn") return parts > payable ? "It had too few turns left to split." : null;
+    if (parts > payable) return "It had no turns left to carry on after the decision.";
+    if (!agent.tools.includes(yielded.tool)) return `It proposed ${yielded.tool}, which it was not given.`;
+    if (argsLength(yielded.args) > MAX_ARGS) return `It proposed ${yielded.tool} with arguments too long to show the person.`;
     return null;
   }
 
@@ -156,7 +196,7 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
   function settle(job: Job, task: Task, yielded: Yield, at: number): void {
     finishRun(task, at);
     if (yielded.kind === "spawn") return spawn(job, task, yielded.children.slice(0, job.agent!.limits.fanout), at);
-    if (yielded.kind !== "final") return;
+    if (yielded.kind === "propose") return propose(job, task, yielded, at);
     // A child's answer is read by the continuation waiting on it, which becomes ready on its own. One
     // that could not finish says so, and the continuation still has the other parts.
     if (task.child) {
@@ -192,12 +232,44 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     log(at, `${task.id} split ${job.id} into ${ids.length} parts`);
   }
 
+  // The job waits at a gate nobody can claim until the person decides and the write is done.
+  function propose(job: Job, task: Task, { tool, args, why }: Extract<Yield, { kind: "propose" }>, at: number): void {
+    const budget = Math.min(job.agent!.limits.stepTurns, spare(job, task, task.turns!.length));
+    const gate = addTask(job, `Waiting for approval: ${tool}`, { kind: "gate", label: "Approval" });
+    addStep(job, "Carry on after the decision", { label: "Continue", tools: task.tools, cap: task.cap, after: [gate.id], budget });
+    data().actions.push({ id: `A-${data().nextAction++}`, job: job.id, gate: gate.id, tool, args, why, sha: actionSha(tool, args), status: "proposed", proposedAt: at });
+    job.agent!.waitingSince = at;
+    job.agent!.steps += 1;
+    log(at, `${job.id} waits for approval of ${tool}`);
+  }
+
+  // Only the person who asked can decide. A yes sent again (the gateway did not hear back) gets the
+  // same record, and a no after a yes still stops a write nobody has begun to run.
+  function decide(command: DecideCommand, at: number): ActionRecord | null {
+    const record = actionById(command.action);
+    const job = record && jobById(record.job);
+    if (!record || job?.agent?.owner !== command.owner) return null;
+    if (record.status === "approved" && command.approve) return record;
+    if (record.status !== "proposed" && !(record.status === "approved" && !command.approve)) return null;
+    if (command.approve) {
+      record.status = "approved";
+      log(at, `${job.id}: ${record.tool} approved`);
+    } else {
+      record.status = "rejected";
+      finishGate(job, record, at);
+      log(at, `${job.id}: ${record.tool} turned down`);
+    }
+    return record;
+  }
+
   // What a step waited on: its parts' answers, or the decision on a write. Read from the steps and
   // writes the job already keeps, so nothing is held twice in the log.
   function waitedOn(task: Task, steps: Task[]): { children?: PartAnswer[]; decision?: Decision } {
     const before = steps.filter((step) => task.after.includes(step.id));
     const children = before.filter((step) => step.child).map((step) => ({ label: step.label!, goal: step.goal!, answer: step.answer ?? "No answer." }));
-    return { ...(children.length > 0 && { children }) };
+    const gate = before.find((step) => step.kind === "gate");
+    const record = gate && data().actions.find((entry) => entry.gate === gate.id);
+    return { ...(children.length > 0 && { children }), ...(record && { decision: decisionOf(record) }) };
   }
 
   // Everything a board needs to write the step's prompt: the request, what the main line did
@@ -224,5 +296,5 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     };
   }
 
-  return { submit, turn, context };
+  return { submit, turn, decide, context };
 }
