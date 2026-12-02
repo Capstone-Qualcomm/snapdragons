@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hasConnectedSession } from "../sessions.mts";
+import { MAX_TEXT, STORY_POINTS, ticketProblem } from "./agentTools.ts";
 import { complete, jsonFrom } from "./llm.ts";
 import type { Message } from "./llm.ts";
 import { fileStorage } from "./node.ts";
@@ -715,8 +716,9 @@ export function createClusterServer(options: ServerOptions = {}) {
         let intent: Record<string, unknown>;
         try { intent = jsonFrom<Record<string, unknown>>(answer); } catch { return send(res, 502, { error: "The Assistant could not prepare an action. Please try again." }); }
         if (intent.ready === false && typeof intent.question === "string") return send(res, 200, { ready: false, question: intent.question.slice(0, 500) });
-        const validTickets = target.action === "createJiraTickets" && Array.isArray(intent.value) && intent.value.length > 0 && intent.value.length <= 30 && intent.value.every((ticket) => ticket && typeof ticket === "object" && typeof ticket.projectKey === "string" && /^[A-Za-z][A-Za-z0-9_]{1,19}$/.test(ticket.projectKey) && typeof ticket.summary === "string" && ticket.summary.trim().length > 0 && ticket.summary.length <= 255 && typeof ticket.description === "string" && ticket.description.length <= 20_000 && typeof ticket.issueType === "string" && ticket.issueType.length <= 50);
-        const validValue = typeof intent.value === "string" && intent.value.length <= 65_536 || target.action === "delete" && intent.value === null || target.action === "storyPoints" && (intent.value === null || typeof intent.value === "number" && [1, 2, 3, 5, 8, 13, 21].includes(intent.value)) || validTickets;
+        // The same limits the agent's write tools hold a proposal to (agentTools.ts).
+        const validTickets = target.action === "createJiraTickets" && Array.isArray(intent.value) && intent.value.length > 0 && intent.value.length <= 30 && intent.value.every((ticket) => !ticketProblem(ticket));
+        const validValue = typeof intent.value === "string" && intent.value.length <= MAX_TEXT || target.action === "delete" && intent.value === null || target.action === "storyPoints" && (intent.value === null || typeof intent.value === "number" && STORY_POINTS.includes(intent.value)) || validTickets;
         if (!validValue) return send(res, 502, { error: "The Assistant could not prepare a valid action. Please clarify the requested change." });
         return send(res, 200, { ready: true, source: item.source, itemId: item.id, todayId: item.todayId, title: item.title, action: target.action, value: intent.value });
         } finally { activeRankings--; }

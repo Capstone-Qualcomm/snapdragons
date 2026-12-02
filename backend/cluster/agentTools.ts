@@ -11,10 +11,31 @@ import type { Json } from "./plan.ts";
 
 // How a tool reaches a source: a GET, or with a body a POST of it as JSON.
 export type ToolContext = { fetchSource: (source: string, path: string, body?: Record<string, Json>) => Promise<Response> };
-export type Tool = ToolSpec & { run: (args: Record<string, Json>, ctx: ToolContext) => Promise<string> };
+// check says why arguments of the right types are still not ones the source should be sent, or null.
+export type Tool = ToolSpec & { run: (args: Record<string, Json>, ctx: ToolContext) => Promise<string>; check?: (args: Record<string, Json>) => string | null };
 
 // Each source by name, as the person sees it.
 export const TITLES: Record<string, string> = { jira: "Jira", github: "GitHub", slack: "Slack", outlook: "Outlook", teams: "Teams", notion: "Notion" };
+
+// What a drafted change may be, the same whether the Assistant's prepare route drafted it or the agent
+// proposed it: Jira's story point scale, and the sizes the sources take.
+export const STORY_POINTS = [1, 2, 3, 5, 8, 13, 21];
+export const MAX_TEXT = 65_536;
+const PROJECT_KEY = /^[A-Za-z][A-Za-z0-9_]{1,19}$/;
+
+// Why a ticket is not one Jira will create, or null.
+export function ticketProblem(ticket: unknown): string | null {
+  if (!ticket || typeof ticket !== "object") return "A ticket must be an object.";
+  const { projectKey, summary, description, issueType } = ticket as Record<string, unknown>;
+  if (typeof projectKey !== "string" || !PROJECT_KEY.test(projectKey)) return "projectKey must be a Jira project key like APP, from jira.projects.";
+  if (typeof summary !== "string" || !summary.trim() || summary.length > 255) return "summary must be 1 to 255 characters.";
+  if (typeof description !== "string" || description.length > 20_000) return "description must be at most 20,000 characters.";
+  if (typeof issueType !== "string" || issueType.length > 50) return "issueType must be at most 50 characters.";
+  return null;
+}
+
+// Text a write sends, no longer than the Assistant's prepare route lets a draft be.
+const textWithin = (name: string) => (args: Record<string, Json>) => (String(args[name] ?? "").length > MAX_TEXT ? `${name} must be at most ${MAX_TEXT.toLocaleString("en-US")} characters.` : null);
 
 // A source's routes as the browser behind sid, the way the app's own page calls them: with its sid
 // cookie, and on a POST the app's origin, since the source backends take POSTs from the app only.
@@ -240,9 +261,10 @@ export const TOOLS: Tool[] = [
       key: { type: "string", description: "The issue key, like APP-12, from jira.my_issues." },
       transitionId: { type: "string", description: "A transitionId from jira.transitions for this issue." },
       description: { type: "string", description: "The new description, replacing the old one entirely." },
-      storyPointEstimate: { type: "number", description: "Story points: 1, 2, 3, 5, 8, 13 or 21." },
+      storyPointEstimate: { type: "number", description: "Story points.", enum: STORY_POINTS.map(String) },
     },
     required: ["key"],
+    check: textWithin("description"),
     async run(args, ctx) {
       const key = pathId(args.key, ISSUE_KEY, "key must be a Jira issue key like APP-12.");
       if (args.transitionId !== undefined && !/^\d{1,10}$/.test(String(args.transitionId))) throw new Error("transitionId must be a transition id from jira.transitions.");
@@ -283,6 +305,7 @@ export const TOOLS: Tool[] = [
       issueType: { type: "string", description: "The issue type, like Task, Bug or Story. Task if left out." },
     },
     required: ["projectKey", "summary", "description"],
+    check: (args) => ticketProblem({ ...args, issueType: args.issueType ?? "Task" }),
     async run(args, ctx) {
       // The same ticket the Assistant's Notion-to-Jira action sends.
       const created = await call(ctx, "jira", "/api/jira/issues/create", { projectKey: args.projectKey, summary: args.summary, description: args.description, issueType: args.issueType ?? "Task" });
@@ -300,6 +323,7 @@ export const TOOLS: Tool[] = [
       body: { type: "string", description: "The comment, in Markdown." },
     },
     required: ["repository", "number", "body"],
+    check: textWithin("body"),
     async run(args, ctx) {
       const [owner, repo, ...rest] = String(args.repository).split("/");
       if (rest.length || !OWNER.test(owner) || !REPO.test(repo ?? "")) throw new Error("repository must be owner/name, from github.my_issues.");
@@ -318,6 +342,7 @@ export const TOOLS: Tool[] = [
       text: { type: "string", description: "The message to post." },
     },
     required: ["id", "text"],
+    check: textWithin("text"),
     async run(args, ctx) {
       const id = pathId(args.id, SLACK_ID, "id must be a Slack message id from slack.messages, like C0123ABC:1712345678.000100.");
       await call(ctx, "slack", `/api/slack/messages/${id}/message`, { text: args.text });
@@ -334,6 +359,7 @@ export const TOOLS: Tool[] = [
       comment: { type: "string", description: "The reply's text." },
     },
     required: ["id", "comment"],
+    check: textWithin("comment"),
     async run(args, ctx) {
       const id = pathId(args.id, OUTLOOK_ID, "id must be an email id from outlook.messages or outlook.thread.");
       const result = await call(ctx, "outlook", `/api/outlook/messages/${id}/reply`, { comment: args.comment });
@@ -350,6 +376,7 @@ export const TOOLS: Tool[] = [
       text: { type: "string", description: "The message to post." },
     },
     required: ["id", "text"],
+    check: textWithin("text"),
     async run(args, ctx) {
       const id = pathId(args.id, TEAMS_ID, "id must be a Teams message id from teams.messages, like 19:abc@thread.v2:1712345678901.");
       await call(ctx, "teams", `/api/teams/messages/${id}/message`, { text: args.text });
@@ -358,9 +385,9 @@ export const TOOLS: Tool[] = [
   },
 ];
 
-// What a step is told about the tools it may use, without what runs them.
+// What a step is told about the tools it may use, without what runs or checks them.
 export function specsFor(names: string[]): ToolSpec[] {
-  return TOOLS.filter((tool) => names.includes(tool.name)).map(({ run: _run, ...spec }) => spec);
+  return TOOLS.filter((tool) => names.includes(tool.name)).map(({ run: _run, check: _check, ...spec }) => spec);
 }
 
 // The arguments as declared: no others, the required ones there, each of its type. Checked here as
@@ -371,6 +398,7 @@ function argsError(tool: Tool, args: unknown): string | null {
     const param = Object.hasOwn(tool.params, name) ? tool.params[name] : undefined;
     if (!param) return `${tool.name} takes no argument ${name}.`;
     if (typeof value !== param.type || (param.type === "number" && !Number.isFinite(value))) return `${name} must be a ${param.type}.`;
+    if (param.enum && !param.enum.includes(String(value))) return `${name} must be one of: ${param.enum.join(", ")}.`;
   }
   const missing = tool.required.find((name) => !Object.hasOwn(args, name));
   return missing ? `${tool.name} needs ${missing}.` : null;
@@ -388,7 +416,7 @@ function fit(text: string): string {
 export async function runTool(name: string, args: Record<string, Json>, ctx: ToolContext): Promise<{ ok: boolean; text: string }> {
   const tool = TOOLS.find((candidate) => candidate.name === name);
   if (!tool) return { ok: false, text: `There is no tool called ${name}.` };
-  const invalid = argsError(tool, args);
+  const invalid = argsError(tool, args) ?? tool.check?.(args) ?? null;
   if (invalid) return { ok: false, text: invalid };
   try {
     return { ok: true, text: fit(await tool.run(args, ctx)) };

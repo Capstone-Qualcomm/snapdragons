@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, test } from "node:test";
 import { fetchAs, runTool, specsFor, TOOLS } from "./agentTools.ts";
+import { parseAction } from "./agentProtocol.ts";
 import type { Json } from "./plan.ts";
 
 // Each tool runs for real against a stand-in source backend that records what it was sent and
@@ -289,4 +290,45 @@ test("arguments outside a tool's declaration, or ids not shaped like the source'
     assert.match(result.text, error);
   }
   assert.deepEqual(source.seen, []);
+});
+
+test("a write whose values Jira or the source would refuse, as the Assistant's prepare route judges them, is never sent", async () => {
+  const long = (n: number) => "x".repeat(n);
+  const ticket = { projectKey: "APP", summary: "Ship it", description: "Details" };
+  const cases: Array<[string, Record<string, Json>, RegExp]> = [
+    ["jira.update_issue", { key: "APP-12", storyPointEstimate: 4 }, /storyPointEstimate must be one of: 1, 2, 3, 5, 8, 13, 21/],
+    ["jira.update_issue", { key: "APP-12", storyPointEstimate: 0 }, /storyPointEstimate must be one of/],
+    ["jira.update_issue", { key: "APP-12", description: long(65_537) }, /description must be at most 65,536 characters/],
+    ["jira.create_issue", { ...ticket, projectKey: "1APP" }, /projectKey must be a Jira project key/],
+    ["jira.create_issue", { ...ticket, projectKey: "A" }, /projectKey must be a Jira project key/],
+    ["jira.create_issue", { ...ticket, summary: "   " }, /summary must be 1 to 255 characters/],
+    ["jira.create_issue", { ...ticket, summary: long(256) }, /summary must be 1 to 255 characters/],
+    ["jira.create_issue", { ...ticket, description: long(20_001) }, /description must be at most 20,000 characters/],
+    ["jira.create_issue", { ...ticket, issueType: long(51) }, /issueType must be at most 50 characters/],
+    ["github.comment", { repository: "acme/api", number: 7, body: long(65_537) }, /body must be at most 65,536 characters/],
+    ["slack.send", { id: "C0123ABC:1712345678.000100", text: long(65_537) }, /text must be at most/],
+    ["teams.send", { id: "19:abc@thread.v2:1712345678901", text: long(65_537) }, /text must be at most/],
+    ["outlook.reply", { id: "AAMkAD", comment: long(65_537) }, /comment must be at most/],
+  ];
+  const source = await fakeSource(200, { key: "APP-13", url: "https://x.atlassian.net/browse/APP-13" });
+  for (const [name, args, error] of cases) {
+    const result = await runTool(name, args, source.ctx);
+    assert.equal(result.ok, false, `${name} ${JSON.stringify(args).slice(0, 80)}`);
+    assert.match(result.text, error);
+  }
+  assert.deepEqual(source.seen, []);
+  // At the limits, each is sent.
+  for (const [name, args] of [["jira.update_issue", { key: "APP-12", storyPointEstimate: 21 }], ["jira.create_issue", { ...ticket, summary: long(255), description: long(20_000), issueType: long(50) }]] as const) {
+    assert.equal((await runTool(name, args, source.ctx)).ok, true, name);
+  }
+  assert.equal(source.seen.length, 2);
+});
+
+test("a board refuses story points off Jira's scale before proposing them, from the tool's own declaration", () => {
+  const options = { manifest: specsFor(["jira.update_issue"]), child: false, toolsAllowed: ["jira.update_issue"], stepsLeft: 7, turnsSpare: 40 };
+  const propose = (storyPointEstimate: number) => parseAction(JSON.stringify({ thought: "t", action: { type: "propose", tool: "jira.update_issue", args: { key: "APP-12", storyPointEstimate }, why: "Asked to." } }), options);
+  const refused = propose(4);
+  assert.equal(refused.ok, false);
+  assert.match(refused.ok ? "" : refused.error, /"storyPointEstimate" must be one of: 1, 2, 3, 5, 8, 13, 21/);
+  assert.equal(propose(8).ok, true);
 });
