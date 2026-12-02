@@ -1,4 +1,4 @@
-import type { ActionRecord, AgentCommand, AgentContext, AgentJob, DecideCommand, TurnCommand, TurnRec } from "./agent.ts";
+import type { ActionCommand, ActionRecord, AgentCommand, AgentContext, AgentJob, DecideCommand, TurnCommand, TurnRec } from "./agent.ts";
 import { createAgentQueue } from "./agentQueue.ts";
 import type { Found, Icon, Json, Meter, Preview, StepOutput } from "./plan.ts";
 import type { Command } from "./raft.ts";
@@ -461,6 +461,8 @@ export function createQueue() {
         return agents.turn(command as unknown as TurnCommand, at);
       case "decide":
         return agents.decide(command as unknown as DecideCommand, at);
+      case "action":
+        return agents.action(command as unknown as ActionCommand, at);
       default:
         return null;
     }

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { DEFAULT_LIMITS, MAX_ANSWER, MAX_ARGS, MAX_OBSERVATION, MAX_REPLY, MAX_TIME_ZONE, partsPayable } from "./agent.ts";
-import type { ActionRecord, AgentCommand, AgentContext, DecideCommand, Decision, Limits, PartAnswer, TurnCommand, TurnRec, Yield } from "./agent.ts";
+import type { ActionCommand, ActionRecord, AgentCommand, AgentContext, DecideCommand, Decision, Limits, PartAnswer, TurnCommand, TurnRec, Yield } from "./agent.ts";
 import type { Json } from "./plan.ts";
 import type { Data, Job, Task } from "./queue.ts";
 
@@ -8,6 +8,7 @@ import type { Data, Job, Task } from "./queue.ts";
 // does to the queue's data. Like the rest of the queue it only reads the command and the data,
 // never a clock or the network, so every node that applies the same log ends up the same.
 
+const MAX_OUTCOME = 2000;
 // A board's word for what it sends is not enough, so a split's parts and a proposal's arguments
 // are held to the sizes the board's own checks allow.
 const MAX_LABEL = 40;
@@ -65,6 +66,8 @@ function overLimit(job: Job, at: number): string | null {
 // What a continuation is told about the write it waited on.
 function outcomeOf(record: ActionRecord): string {
   if (record.status === "rejected") return record.outcome ?? "The person said no.";
+  if (record.status === "done") return `Done: ${record.outcome}`;
+  if (record.status === "failed") return `Failed: ${record.outcome}`;
   return "Unknown: check the app before trying again.";
 }
 
@@ -262,6 +265,28 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     return record;
   }
 
+  // begin is the gateway's claim on running the write: only one attempt gets the record back, and
+  // only that attempt may say how it went. The same attempt asking again gets the same answer.
+  function action(command: ActionCommand, at: number): ActionRecord | null {
+    const record = actionById(command.action);
+    if (!record) return null;
+    if (command.phase === "begin") {
+      if (record.status === "executing" && record.attempt === command.attempt) return record;
+      if (record.status !== "approved") return null;
+      Object.assign(record, { status: "executing", attempt: command.attempt, startedAt: at });
+      log(at, `${record.job} is running ${record.tool}`);
+      return record;
+    }
+    if (record.attempt !== command.attempt) return null;
+    if (record.status === "done" || record.status === "failed") return record;
+    if (record.status !== "executing") return null;
+    Object.assign(record, { status: command.ok ? "done" : "failed", outcome: cut(command.outcome ?? "", MAX_OUTCOME) });
+    const job = jobById(record.job);
+    if (job) finishGate(job, record, at);
+    log(at, `${record.job} ran ${record.tool}: ${record.status}`);
+    return record;
+  }
+
   // What a step waited on: its parts' answers, or the decision on a write. Read from the steps and
   // writes the job already keeps, so nothing is held twice in the log.
   function waitedOn(task: Task, steps: Task[]): { children?: PartAnswer[]; decision?: Decision } {
@@ -296,5 +321,5 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     };
   }
 
-  return { submit, turn, decide, context };
+  return { submit, turn, decide, action, context };
 }
