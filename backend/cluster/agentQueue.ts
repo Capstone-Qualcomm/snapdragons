@@ -134,7 +134,8 @@ function outcomeOf(record: ActionRecord): string {
   if (record.status === "rejected") return record.outcome ?? "The person said no.";
   if (record.status === "done") return `Done: ${record.outcome}`;
   if (record.status === "failed") return `Failed: ${record.outcome}`;
-  return "Unknown: check the app before trying again.";
+  // The gateway's own sentence when it ended the write unanswered; none when the sweep found it left running.
+  return record.outcome ? `Unknown: ${record.outcome}` : "Unknown: check the app before trying again.";
 }
 
 // What a step was told about the write it waited on.
@@ -369,9 +370,11 @@ export function createAgentQueue({ data, log, workersFor, finishRun, nodesOf }: 
   }
 
   // begin is the gateway's claim on running the write: only one attempt gets the record back, and
-  // only that attempt may say how it went. The same attempt asking again gets the same answer.
+  // only that attempt may say how it went. The same attempt asking again gets the same answer. end's
+  // ok is null when the app was sent the write and no clear answer came back, so it may have been
+  // made: the record is uncertain at once, for the person to check, rather than failed and asked again.
   function action(command: ActionCommand, at: number): ActionRecord | null {
-    if ((command.phase !== "begin" && command.phase !== "end") || !isString(command.attempt) || !isFlag(command.ok) || !(command.outcome === undefined || isString(command.outcome))) return null;
+    if ((command.phase !== "begin" && command.phase !== "end") || !isString(command.attempt) || !(command.ok === null || isFlag(command.ok)) || !(command.outcome === undefined || isString(command.outcome))) return null;
     const record = actionById(command.action);
     if (!record) return null;
     if (command.phase === "begin") {
@@ -382,9 +385,11 @@ export function createAgentQueue({ data, log, workersFor, finishRun, nodesOf }: 
       return record;
     }
     if (record.attempt !== command.attempt) return null;
-    if (record.status === "done" || record.status === "failed") return record;
+    // An end already taken has its outcome. One the sweep marked uncertain has none, and its attempt is
+    // too late to say how it went.
+    if (record.outcome !== undefined && (record.status === "done" || record.status === "failed" || record.status === "uncertain")) return record;
     if (record.status !== "executing") return null;
-    Object.assign(record, { status: command.ok ? "done" : "failed", outcome: cut(command.outcome ?? "", MAX_OUTCOME) });
+    Object.assign(record, { status: command.ok === null ? "uncertain" : command.ok ? "done" : "failed", outcome: cut(command.outcome ?? "", MAX_OUTCOME) });
     const job = jobById(record.job);
     if (job) finishGate(job, record, at);
     log(at, `${record.job} ran ${record.tool}: ${record.status}`);

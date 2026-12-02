@@ -41,7 +41,7 @@ function testQueue() {
     },
     decide: (action: string, approve: boolean, owner = "o_owner") => run("decide", { owner, action, approve }) as ActionRecord | null,
     begin: (action: string, attempt: string) => run("action", { action, phase: "begin", attempt }) as ActionRecord | null,
-    end: (action: string, attempt: string, ok: boolean, outcome: string) => run("action", { action, phase: "end", attempt, ok, outcome }) as ActionRecord | null,
+    end: (action: string, attempt: string, ok: boolean | null, outcome: string) => run("action", { action, phase: "end", attempt, ok, outcome }) as ActionRecord | null,
     sweep: () => run("sweep"),
     cancel: (job: string) => run("cancel", { job }) as Job | null,
     complete: (worker: string, task: string) => run("complete", { worker, task }),
@@ -419,6 +419,97 @@ test("a write left executing too long is marked uncertain, and the continuation 
   const continuation = q.claim("Q-02");
   assert.equal(continuation.agent!.decision!.outcome, "Unknown: check the app before trying again.");
   assert.equal(continuation.agent!.decision!.approved, true);
+});
+
+test("a write sent with no clear answer back is uncertain at once, keeps what came back, and its continuation is told", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: propose });
+  q.decide("A-1", true);
+  q.tick(1_000);
+  q.begin("A-1", "a1");
+  q.tick(5_000);
+
+  // ok that is neither a flag nor null is refused, and changes nothing.
+  const before = q.queue.save();
+  for (const ok of ["unknown", 0, {}, "null"]) assert.equal(q.queue.apply({ type: "action", at: 6_000, action: "A-1", phase: "end", attempt: "a1", ok, outcome: "x" }), null, JSON.stringify(ok));
+  assert.deepEqual(q.queue.save(), before);
+
+  const said = "Whether X-1 was changed is unknown: check Jira. Jira answered with HTTP 503.";
+  const ended = q.end("A-1", "a1", null, said)!;
+  assert.deepEqual([ended.status, ended.outcome], ["uncertain", said]);
+  assert.equal(q.task("T-2")!.status, "done");
+  assert.equal(q.jobById("J-1")!.agent!.waitingSince, null);
+  // Not left for the sweep: nothing is due, now or after the two minutes.
+  assert.equal(q.queue.agentDue(6_000 + 120_001), false);
+
+  // The gateway sent its end again, or a different one for the same attempt: the same record, nothing else changes.
+  const after = q.queue.save();
+  assert.deepEqual(q.end("A-1", "a1", null, said), ended);
+  assert.deepEqual(q.end("A-1", "a1", true, "Moved"), ended);
+  assert.equal(q.end("A-1", "a2", null, said), null);
+  assert.deepEqual(q.queue.save(), after);
+
+  assert.deepEqual(q.claim("Q-02").agent!.decision, { tool: "jira.update_issue", args: { status: "Done", key: "X-1" }, approved: true, outcome: `Unknown: ${said}`, unknown: true });
+
+  // The same log read as JSON by another node comes out the same: null survives the trip, where undefined would not.
+  const commands: Command[] = [
+    { type: "agent", at: 0, requestId: "r-1", owner: "o_owner", cap: "cap-1", prompt: "Check", tools: TOOLS },
+    { type: "claim", at: 1, worker: "Q-02" },
+    { type: "turn", at: 2, worker: "Q-02", task: "T-1", n: 1, run: 1, rec: rec(1, 1, "Q-02", { kind: "propose" }), yield: propose },
+    { type: "decide", at: 3, owner: "o_owner", action: "A-1", approve: true },
+    { type: "action", at: 4, action: "A-1", phase: "begin", attempt: "a1" },
+    { type: "action", at: 5, action: "A-1", phase: "end", attempt: "a1", ok: null, outcome: said },
+  ];
+  const [object, json] = [createQueue(), createQueue()];
+  for (const command of commands) object.apply(command);
+  for (const command of commands) json.apply(JSON.parse(JSON.stringify(command)));
+  assert.deepEqual(json.save(), object.save());
+  assert.equal(json.state().actions[0].status, "uncertain");
+});
+
+test("every later main-line step is given what each earlier one waited on: the parts' answers and every decision, in order", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: spawn("Jira", "Slack", "Dates") });
+  for (const [id, answer] of [["T-2", "Four tickets"], ["T-3", "Two threads"], ["T-4", "Ships Friday"]]) {
+    assert.equal(q.claim("Q-02").task!.id, id);
+    q.turn("Q-02", id, 1, { yield: final(answer) });
+  }
+  const parts = [
+    { label: "Jira", goal: "Find Jira", answer: "Four tickets" },
+    { label: "Slack", goal: "Find Slack", answer: "Two threads" },
+    { label: "Dates", goal: "Find Dates", answer: "Ships Friday" },
+  ];
+  // Put together, then propose the first write.
+  assert.equal(q.claim("Q-02").task!.id, "T-5");
+  q.turn("Q-02", "T-5", 1, { yield: propose });
+  q.decide("A-1", true);
+  q.begin("A-1", "a1");
+  q.end("A-1", "a1", true, "Moved X-1 to Done");
+
+  const first = q.claim("Q-02");
+  assert.equal(first.task!.id, "T-7");
+  assert.equal(first.agent!.children, undefined, "the parts are not what this step waited on");
+  assert.deepEqual(first.agent!.history.map(({ turns: _turns, ...step }) => step), [{ task: "Work it out" }, { task: "Put it together", children: parts }]);
+  assert.equal(first.agent!.decision!.outcome, "Done: Moved X-1 to Done");
+
+  // A second write, whose answer never came back.
+  q.turn("Q-02", "T-7", 1, { yield: { ...propose, args: { key: "X-2", status: "Done" } } });
+  q.decide("A-2", true);
+  q.begin("A-2", "a2");
+  q.end("A-2", "a2", null, "Whether X-2 was changed is unknown: check Jira.");
+
+  const last = q.claim("Q-02").agent!;
+  assert.deepEqual(last.history.map(({ turns: _turns, ...step }) => step), [
+    { task: "Work it out" },
+    { task: "Put it together", children: parts },
+    { task: "Continue", decision: { tool: "jira.update_issue", args: { status: "Done", key: "X-1" }, approved: true, outcome: "Done: Moved X-1 to Done" } },
+  ]);
+  assert.deepEqual(last.history.map((step) => step.turns), ["T-1", "T-5", "T-7"].map((id) => q.task(id)!.turns));
+  assert.deepEqual(last.decision, { tool: "jira.update_issue", args: { key: "X-2", status: "Done" }, approved: true, outcome: "Unknown: Whether X-2 was changed is unknown: check Jira.", unknown: true });
 });
 
 test("a write nobody decides on in a day, or approved and never run, is turned down and the job carries on", () => {

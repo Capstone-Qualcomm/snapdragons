@@ -37,6 +37,23 @@ export function ticketProblem(ticket: unknown): string | null {
 // Text a write sends, no longer than the Assistant's prepare route lets a draft be.
 const textWithin = (name: string) => (args: Record<string, Json>) => (String(args[name] ?? "").length > MAX_TEXT ? `${name} must be at most ${MAX_TEXT.toLocaleString("en-US")} characters.` : null);
 
+// A source's refusal or failure, in its own words where it gave some, with the status to pass on.
+// unknown is set when the request may have reached the source and no clear answer came back (no
+// answer, a timeout, a 5xx, a body that could not be read): a write sent then may or may not have been
+// made. A 4xx is the source refusing, so nothing was done.
+export class SourceError extends Error {
+  status: number;
+  unknown: boolean;
+  constructor(message: string, status: number, unknown = false) {
+    super(message);
+    this.status = status;
+    this.unknown = unknown;
+  }
+}
+
+// Errors fetch gives when the connection was never made, so nothing was sent.
+const NOT_SENT = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"];
+
 // A source's routes as the browser behind sid, the way the app's own page calls them: with its sid
 // cookie, and on a POST the app's origin, since the source backends take POSTs from the app only.
 // A tool gets as long as the app's own page waits; a quick question can be given less.
@@ -54,17 +71,30 @@ async function call(ctx: ToolContext, source: string, path: string, body?: Recor
   let response: Response;
   try {
     response = await ctx.fetchSource(source, path, body);
-  } catch {
-    throw new Error(`The ${TITLES[source]} backend could not be reached.`);
+  } catch (cause) {
+    const code = ((cause as Error).cause as { code?: unknown } | undefined)?.code;
+    throw new SourceError(`The ${TITLES[source]} backend could not be reached.`, 502, !NOT_SENT.includes(code as string));
   }
   const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!response.ok) throw new Error(typeof data?.error === "string" ? data.error : `${TITLES[source]} answered with HTTP ${response.status}.`);
-  if (!data) throw new Error(`${TITLES[source]} answered with something other than JSON.`);
+  const refused = response.status >= 400 && response.status < 500;
+  if (!response.ok) throw new SourceError(typeof data?.error === "string" ? data.error : `${TITLES[source]} answered with HTTP ${response.status}.`, response.status, !refused);
+  if (!data) throw new SourceError(`${TITLES[source]} answered with something other than JSON.`, 502, true);
   return data;
 }
 
+// A write's call. When it may have been made, the error says so in the tool's own words (unsure), so
+// the person checks the app instead of asking again and having it made twice.
+async function send(ctx: ToolContext, source: string, path: string, body: Record<string, Json>, unsure: string): Promise<Record<string, unknown>> {
+  try {
+    return await call(ctx, source, path, body);
+  } catch (cause) {
+    if (cause instanceof SourceError && cause.unknown) throw new SourceError(`${unsure}: check ${TITLES[source]}. ${cause.message}`, cause.status, true);
+    throw cause;
+  }
+}
+
 function listIn<T>(data: Record<string, unknown>, key: string, source: string): T[] {
-  if (!Array.isArray(data[key])) throw new Error(`${TITLES[source]} answered without its ${key}.`);
+  if (!Array.isArray(data[key])) throw new SourceError(`${TITLES[source]} answered without its ${key}.`, 502);
   return data[key] as T[];
 }
 
@@ -277,17 +307,20 @@ export const TOOLS: Tool[] = [
         ...(fields.storyPointEstimate !== undefined ? [`set story points to ${fields.storyPointEstimate}`] : []),
       ];
       // Jira changes the fields and then the status in two calls, and the status can fail after the fields
-      // changed. Sent one at a time, in that order, so the outcome can say which part was made.
-      const update = async (body: Record<string, Json>, before: string) => {
+      // changed. Sent one at a time, in that order, so the outcome can say which part was made. A call
+      // that may have been made stops there: the status is not sent after fields that may not have changed.
+      const update = async (body: Record<string, Json>, before: string, unsure: string) => {
         try {
-          await call(ctx, "jira", `/api/jira/issues/${key}`, body);
+          await send(ctx, "jira", `/api/jira/issues/${key}`, body, unsure);
         } catch (cause) {
+          if (cause instanceof SourceError && cause.unknown) throw cause;
           throw new Error(`${before}: ${(cause as Error).message}`);
         }
       };
-      if (done.length) await update(fields, `Nothing changed on ${args.key}`);
+      if (done.length) await update(fields, `Nothing changed on ${args.key}`, `Whether ${args.key} was changed is unknown`);
       if (args.transitionId !== undefined) {
-        await update({ transitionId: args.transitionId }, done.length ? `Updated ${args.key}: ${done.join(", ")}. But transition ${args.transitionId} was not made` : `Nothing changed on ${args.key}`);
+        const made = done.length ? `Updated ${args.key}: ${done.join(", ")}.` : null;
+        await update({ transitionId: args.transitionId }, made ? `${made} But transition ${args.transitionId} was not made` : `Nothing changed on ${args.key}`, made ? `${made} Whether transition ${args.transitionId} was made is unknown` : `Whether transition ${args.transitionId} was made on ${args.key} is unknown`);
         done.push(`made transition ${args.transitionId}`);
       }
       return `Updated ${args.key}: ${done.join(", ")}.`;
@@ -308,7 +341,7 @@ export const TOOLS: Tool[] = [
     check: (args) => ticketProblem({ ...args, issueType: args.issueType ?? "Task" }),
     async run(args, ctx) {
       // The same ticket the Assistant's Notion-to-Jira action sends.
-      const created = await call(ctx, "jira", "/api/jira/issues/create", { projectKey: args.projectKey, summary: args.summary, description: args.description, issueType: args.issueType ?? "Task" });
+      const created = await send(ctx, "jira", "/api/jira/issues/create", { projectKey: args.projectKey, summary: args.summary, description: args.description, issueType: args.issueType ?? "Task" }, `Whether the issue was created in ${args.projectKey} is unknown`);
       return `Created ${created.key}: ${created.url}`;
     },
   },
@@ -328,7 +361,7 @@ export const TOOLS: Tool[] = [
       const [owner, repo, ...rest] = String(args.repository).split("/");
       if (rest.length || !OWNER.test(owner) || !REPO.test(repo ?? "")) throw new Error("repository must be owner/name, from github.my_issues.");
       if (!Number.isInteger(args.number) || (args.number as number) < 1) throw new Error("number must be an issue or pull request number from github.my_issues.");
-      await call(ctx, "github", `/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${args.number}/comments`, { body: args.body });
+      await send(ctx, "github", `/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${args.number}/comments`, { body: args.body }, `Whether the comment was posted on ${args.repository}#${args.number} is unknown`);
       return `Commented on ${args.repository}#${args.number}.`;
     },
   },
@@ -345,7 +378,7 @@ export const TOOLS: Tool[] = [
     check: textWithin("text"),
     async run(args, ctx) {
       const id = pathId(args.id, SLACK_ID, "id must be a Slack message id from slack.messages, like C0123ABC:1712345678.000100.");
-      await call(ctx, "slack", `/api/slack/messages/${id}/message`, { text: args.text });
+      await send(ctx, "slack", `/api/slack/messages/${id}/message`, { text: args.text }, "Whether the Slack message was sent is unknown");
       return "Sent the Slack message.";
     },
   },
@@ -362,7 +395,7 @@ export const TOOLS: Tool[] = [
     check: textWithin("comment"),
     async run(args, ctx) {
       const id = pathId(args.id, OUTLOOK_ID, "id must be an email id from outlook.messages or outlook.thread.");
-      const result = await call(ctx, "outlook", `/api/outlook/messages/${id}/reply`, { comment: args.comment });
+      const result = await send(ctx, "outlook", `/api/outlook/messages/${id}/reply`, { comment: args.comment }, "Whether the reply was sent is unknown");
       return result.markedRead === false ? "Sent the reply, but the email could not be marked read." : "Sent the reply.";
     },
   },
@@ -379,7 +412,7 @@ export const TOOLS: Tool[] = [
     check: textWithin("text"),
     async run(args, ctx) {
       const id = pathId(args.id, TEAMS_ID, "id must be a Teams message id from teams.messages, like 19:abc@thread.v2:1712345678901.");
-      await call(ctx, "teams", `/api/teams/messages/${id}/message`, { text: args.text });
+      await send(ctx, "teams", `/api/teams/messages/${id}/message`, { text: args.text }, "Whether the Teams message was sent is unknown");
       return "Sent the Teams message.";
     },
   },
@@ -412,8 +445,9 @@ function fit(text: string): string {
 }
 
 // Runs a tool as the browser behind ctx. A failure is an answer too, in the source's own words, so
-// the model can see why and try something else. It never throws.
-export async function runTool(name: string, args: Record<string, Json>, ctx: ToolContext): Promise<{ ok: boolean; text: string }> {
+// the model can see why and try something else. It never throws. ok is null only for a write that was
+// sent without a clear answer back, so may or may not have been made; for a read that is just a failure.
+export async function runTool(name: string, args: Record<string, Json>, ctx: ToolContext): Promise<{ ok: boolean | null; text: string }> {
   const tool = TOOLS.find((candidate) => candidate.name === name);
   if (!tool) return { ok: false, text: `There is no tool called ${name}.` };
   const invalid = argsError(tool, args) ?? tool.check?.(args) ?? null;
@@ -421,6 +455,6 @@ export async function runTool(name: string, args: Record<string, Json>, ctx: Too
   try {
     return { ok: true, text: fit(await tool.run(args, ctx)) };
   } catch (cause) {
-    return { ok: false, text: fit(cause instanceof Error ? cause.message : String(cause)) };
+    return { ok: tool.write && cause instanceof SourceError && cause.unknown ? null : false, text: fit(cause instanceof Error ? cause.message : String(cause)) };
   }
 }

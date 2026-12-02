@@ -96,6 +96,16 @@ test("a continuation after a write hears whether the person approved it and what
   assert.match(uncertain, /<data tool="slack\.send">\nUnknown: check the app before trying again\.\n<\/data>\n.*if it failed or the result is unclear, say so rather than proposing it again/);
 });
 
+test("a continuation after a write with no clear answer is told it may have been done, not to propose it again, and to send the person to check", () => {
+  const outcome = "Unknown: Whether the Slack message was sent is unknown: check Slack. The Slack backend could not be reached.";
+  const brief = buildMessages(context({ decision: { tool: "slack.send", args: { id: "C1:2", text: "On it" }, approved: true, outcome, unknown: true } }), [], MANIFEST, { lastTurn: false })[1].content;
+  assert.ok(brief.includes(`<data tool="slack.send">\n${outcome}\n</data>`));
+  // The instruction is the loop's own words, outside the data.
+  const after = brief.slice(brief.indexOf(`${outcome}\n</data>`));
+  assert.match(after, /\nDo not propose it again, since it may already be done\..*tell the person it may or may not have happened and that they should check the app/);
+  assert.ok(!brief.includes("The person approved it. What happened:"));
+});
+
 test("the last step after a split, a write and a second write is shown each part's answer and both outcomes, as data, oldest first", () => {
   const history: AgentContext["history"] = [
     { task: "Work it out", turns: [turn(1, { kind: "spawn", tool: undefined, ok: undefined, observation: undefined, reply: '{"action":{"type":"spawn"}}' })] },
