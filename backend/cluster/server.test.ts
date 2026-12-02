@@ -211,22 +211,17 @@ test("the services give no source list for an unknown source, or for a handle th
   assert.equal(asked, 0);
 });
 
-test("a question about your own work shows only to the browser that asked", () => {
-  const mine = "a".repeat(64);
+test("a job of the removed private scenario, still in a saved log, is shown to nobody; a demo plan is shown to everyone", () => {
   const state = {
     nodes: [], workers: [], terms: [], events: [],
     jobs: [{ id: "J-1", plan: { scenario: "mywork", prompt: "What is blocked?", result: { headline: "QT1S-53" } } }, { id: "J-2", plan: { scenario: "ask", prompt: "Compare laptops", result: null } }],
-    tasks: [{ id: "T-1", job: "J-1", input: "Read items", params: { items: [{ title: "secret" }] }, output: { summary: "secret" }, preview: { pages: [] }, found: {}, status: "done", runs: [] }],
+    tasks: [{ id: "T-1", job: "J-1", input: "Read items", params: { items: [{ title: "secret" }] }, output: { summary: "secret" }, status: "done", runs: [] }, { id: "T-2", job: "J-2", input: "Split the job", status: "queued", runs: [] }],
   } as any;
-  const owners = new Map([["J-1", mine]]);
-  assert.equal(hidePrivateJobs(state, owners, mine), state);
-  for (const viewer of [undefined, "b".repeat(64)]) {
-    const seen = hidePrivateJobs(state, owners, viewer);
-    assert.equal(JSON.stringify(seen).includes("secret"), false);
-    assert.equal(JSON.stringify(seen).includes("QT1S-53"), false);
-    assert.equal(JSON.stringify(seen).includes("What is blocked?"), false);
-    // Anyone else's job is untouched.
-    assert.equal(seen.jobs[1].plan.prompt, "Compare laptops");
+  for (const viewer of [undefined, "a".repeat(64)]) {
+    const seen = hidePrivateJobs(state, viewer);
+    assert.deepEqual(seen.jobs.map((job: { id: string }) => job.id), ["J-2"]);
+    assert.deepEqual(seen.tasks.map((task: { id: string }) => task.id), ["T-2"]);
+    assert.equal(seen.jobs[0].plan.prompt, "Compare laptops");
   }
 });
 
@@ -638,9 +633,9 @@ test("someone else's agent job shows as running, with nothing of what it is abou
       { id: "T-2", job: "J-3", kind: "agent", child: true, status: "claimed", input: "Read Sam's mail", label: "Read Sam's mail", turnCount: 2, runs: [], after: [], lostBy: [] },
     ],
   } as any;
-  assert.equal(hidePrivateJobs(state, new Map(), MINE), state, "the owner sees all of it, not marked private");
+  assert.equal(hidePrivateJobs(state, MINE), state, "the owner sees all of it, not marked private");
   for (const viewer of [undefined, THEIRS]) {
-    const seen = hidePrivateJobs(state, new Map(), viewer);
+    const seen = hidePrivateJobs(state, viewer);
     // Marked, so a page never has to compare names with "Private".
     assert.equal(seen.jobs[0].private, true);
     // Where the person is, by their time zone, is theirs too.
@@ -652,8 +647,8 @@ test("someone else's agent job shows as running, with nothing of what it is abou
   }
   // A job that ran out of turns says what it had found so far, which is the person's own mail.
   const stopped = { ...state, jobs: [{ ...state.jobs[0], doneAt: 2, agent: { ...state.jobs[0].agent, result: null, error: "Ran out of turns. So far: Sam wrote about the layoffs" } }] };
-  assert.equal(hidePrivateJobs(stopped, new Map(), THEIRS).jobs[0].agent.error, "Private");
-  assert.equal(hidePrivateJobs(stopped, new Map(), MINE).jobs[0].agent.error, stopped.jobs[0].agent.error);
+  assert.equal(hidePrivateJobs(stopped, THEIRS).jobs[0].agent.error, "Private");
+  assert.equal(hidePrivateJobs(stopped, MINE).jobs[0].agent.error, stopped.jobs[0].agent.error);
 });
 
 test("a job's turns are read from a node for its owner alone, and the shared state says only how many there are", async () => {
