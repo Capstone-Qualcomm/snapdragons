@@ -92,14 +92,14 @@ describe("Assistant: ask", () => {
     expect(posts).toEqual([["/api/assistant/run", { scenario: "engineer", prompt: scenarios[1].prompt, pace: "slow" }]]);
   });
 
-  it("routes an open ended request through the Assistant model before starting boards", async () => {
-    const posts: string[] = [];
+  it("routes an open ended request through the Assistant model, then runs it as an agent job", async () => {
+    const posts: Array<{ path: string; body: unknown }> = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       const path = String(url);
       if (init?.method === "POST") {
-        posts.push(path);
+        posts.push({ path, body: JSON.parse(String(init.body)) });
         return path.endsWith("/api/assistant/route")
-          ? Response.json({ destination: "boards" })
+          ? Response.json({ destination: "agent" })
           : Response.json({ job: { id: "J-9" } }, { status: 201 });
       }
       if (path.endsWith("/api/assistant/scenarios")) return Response.json({ scenarios });
@@ -112,10 +112,12 @@ describe("Assistant: ask", () => {
     const prompt = await screen.findByRole("textbox", { name: "Job" });
     fireEvent.change(prompt, { target: { value: "Research the latest market changes" } });
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
-    await waitFor(() => expect(posts).toEqual(["/api/assistant/route", "/api/assistant/run"]));
+    await waitFor(() => expect(posts.map((post) => post.path)).toEqual(["/api/assistant/route", "/api/assistant/run"]));
+    // No scenario: the gateway starts an agent job, in the person's time zone.
+    expect(posts[1].body).toEqual({ prompt: "Research the latest market changes", timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
   });
 
-  it("runs a question about the user's own work on the boards, with the user's items", async () => {
+  it("runs anything the route does not send to Today as an agent job, without the person's items", async () => {
     const posts: Array<{ path: string; body: string }> = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       const path = String(url);
@@ -133,7 +135,8 @@ describe("Assistant: ask", () => {
     fireEvent.change(await screen.findByRole("textbox", { name: "Job" }), { target: { value: "What do I need to do today?" } });
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
     await waitFor(() => expect(posts.map((post) => post.path)).toEqual(["/api/assistant/route", "/api/assistant/run"]));
-    expect(JSON.parse(posts[1].body)).toMatchObject({ scenario: "mywork", prompt: "What do I need to do today?", items: [] });
+    // "answer" is a destination from before the agent; the boards now read the apps themselves.
+    expect(JSON.parse(posts[1].body)).toEqual({ prompt: "What do I need to do today?", timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
   });
 
   it("locks the composer after Run while the server answers", async () => {
