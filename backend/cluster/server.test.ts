@@ -252,6 +252,7 @@ type Seen = { method: string; path: string; sid: string | null; origin?: string;
 // Stand-in source backends. Those named in on (Slack and Jira unless a test says otherwise) say they are
 // connected and on, the rest that they are off. Every call but the connection check is recorded. holdSlack
 // keeps Slack's answers back until released. A source named in hang never answers its connection check.
+// dropPosts makes every source take a POST and close the connection without answering.
 async function startSources(hang?: string, sourcesOn = ["slack", "jira"]) {
   const seen: Seen[] = [];
   const answers: Record<string, unknown> = {
@@ -260,6 +261,7 @@ async function startSources(hang?: string, sourcesOn = ["slack", "jira"]) {
   };
   let held: Promise<void> | null = null;
   let release = () => {};
+  let dropping = false;
   const urls: Record<string, string> = {};
   for (const source of ["jira", "slack", "github", "outlook", "teams", "notion"]) {
     const on = sourcesOn.includes(source);
@@ -273,6 +275,7 @@ async function startSources(hang?: string, sourcesOn = ["slack", "jira"]) {
       }
       seen.push({ method: req.method!, path: req.url!, sid: req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1] ?? null, origin: req.headers.origin, body });
       if (source === "slack" && held) await held;
+      if (dropping && req.method === "POST") return res.destroy();
       res.end(JSON.stringify(answers[`${req.method} ${req.url}`] ?? { ok: true }));
     });
     servers.add(server);
@@ -282,7 +285,7 @@ async function startSources(hang?: string, sourcesOn = ["slack", "jira"]) {
   const holdSlack = () => {
     held = new Promise<void>((resolve) => (release = () => { held = null; resolve(); }));
   };
-  return { seen, urls, holdSlack, release: () => release(), posts: () => seen.filter((request) => request.method === "POST") };
+  return { seen, urls, holdSlack, release: () => release(), dropPosts: () => (dropping = true), posts: () => seen.filter((request) => request.method === "POST") };
 }
 
 // The real queue behind a node that answers as the only orchestrator and applies each command as it comes,
@@ -518,6 +521,102 @@ test("the tools refuse anyone but the boards, as the model does", { skip: !lan &
   assert.match((await response.json()).error, /Only the boards/);
 });
 
+test("an approved write runs once, as the job's browser, with the arguments the person was shown", async () => {
+  const { run, propose, ask, job, sources } = await startAgentCluster();
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  const [proposed] = (await job(id)).actions;
+  assert.deepEqual([proposed.id, proposed.status, proposed.args], ["A-1", "proposed", { id: "C0123ABC:1712345678.000100", text: "On my way" }]);
+  assert.notEqual((await job(id)).job.agent.waitingSince, null);
+
+  // The cluster's state is everyone's, the owner's page included, so no write and no arguments are in it.
+  for (const viewer of [MINE, THEIRS]) {
+    const shared = await (await ask("/api/cluster/state", viewer)).json();
+    assert.equal("actions" in shared, false);
+    assert.equal(JSON.stringify(shared).includes("On my way"), false);
+  }
+
+  // Another browser cannot decide it, nor learn that it exists.
+  assert.equal((await ask("/api/assistant/actions/A-1/decide", THEIRS, { approve: true })).status, 404);
+  assert.deepEqual(sources.posts(), []);
+
+  // Arguments in the request are not the ones approved, so they are not the ones sent.
+  const approved = await ask("/api/assistant/actions/A-1/decide", MINE, { approve: true, sha: proposed.sha, tool: "teams.send", args: { id: "C9999:1.2", text: "Something else" } });
+  assert.equal(approved.status, 200);
+  const { action } = await approved.json();
+  assert.deepEqual([action.status, action.outcome], ["done", "Sent the Slack message."]);
+  assert.deepEqual(sources.posts(), [{ method: "POST", path: "/api/slack/messages/C0123ABC%3A1712345678.000100/message", sid: MINE, origin: APP, body: JSON.stringify({ text: "On my way" }) }]);
+
+  const again = await ask("/api/assistant/actions/A-1/decide", MINE, { approve: true, sha: proposed.sha });
+  assert.equal(again.status, 409);
+  assert.equal(sources.posts().length, 1);
+  assert.equal((await job(id)).job.agent.waitingSince, null);
+});
+
+test("an approved write the app took without answering is uncertain at once, not failed, and is never sent again", async () => {
+  const { run, propose, ask, job, sources, apply } = await startAgentCluster();
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  const [proposed] = (await job(id)).actions;
+  sources.dropPosts();
+
+  const approved = await ask("/api/assistant/actions/A-1/decide", MINE, { approve: true, sha: proposed.sha });
+  assert.equal(approved.status, 200);
+  const { action } = await approved.json();
+  assert.deepEqual([action.status, action.outcome], ["uncertain", "Whether the Slack message was sent is unknown: check Slack. The Slack backend could not be reached."]);
+  assert.equal(sources.posts().length, 1);
+  // The job carries on now, and its next step is told the write may have happened.
+  assert.equal((await job(id)).job.agent.waitingSince, null);
+  const { agent } = apply({ type: "claim", worker: "Q-02" });
+  assert.deepEqual([agent.decision.unknown, agent.decision.outcome], [true, `Unknown: ${action.outcome}`]);
+
+  const again = await ask("/api/assistant/actions/A-1/decide", MINE, { approve: true, sha: proposed.sha });
+  assert.equal(again.status, 409);
+  assert.equal(sources.posts().length, 1);
+});
+
+test("a turned-down write is never sent", async () => {
+  const { run, propose, ask, sources } = await startAgentCluster();
+  await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  assert.equal((await ask("/api/assistant/actions/A-1/decide", MINE, { approve: "yes" })).status, 400);
+  const rejected = await ask("/api/assistant/actions/A-1/decide", MINE, { approve: false });
+  assert.equal((await rejected.json()).action.status, "rejected");
+  assert.equal((await ask("/api/assistant/actions/A-1/decide", MINE, { approve: true })).status, 409);
+  assert.deepEqual(sources.posts(), []);
+});
+
+test("only the browser that asked can stop its job, and a stopped job's write is never sent", async () => {
+  const { run, propose, ask, job, sources } = await startAgentCluster();
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  assert.equal((await ask("/api/assistant/stop", THEIRS, { job: id })).status, 404);
+  assert.equal((await job(id)).job.doneAt, null);
+  const stopped = await ask("/api/assistant/stop", MINE, { job: id });
+  assert.equal(stopped.status, 200);
+  assert.equal((await stopped.json()).job.agent.error, "Stopped before it finished.");
+  assert.equal((await ask("/api/assistant/stop", MINE, { job: id })).status, 409);
+  assert.equal((await ask("/api/assistant/actions/A-1/decide", MINE, { approve: true })).status, 409);
+  assert.deepEqual(sources.posts(), []);
+});
+
+test("a write whose job stopped between the approval and the run is not sent", async () => {
+  // The person presses Stop in another tab just as the gateway is about to begin the write.
+  const { run, propose, decide, sources } = await startAgentCluster({
+    before: (command, apply) => {
+      if (command.type === "action" && command.phase === "begin") apply({ type: "cancel", job: "J-1" });
+    },
+  });
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  const answer = await decide(id, true);
+  assert.equal(answer.status, 409);
+  const body = await answer.json();
+  assert.equal(body.action.status, "rejected");
+  assert.match(body.error, /not carried out: it is rejected/);
+  assert.deepEqual(sources.posts(), []);
+});
+
 test("auto refresh waits for a running agent job, but not for one waiting on a person's approval", async () => {
   const { run, propose, ask } = await startAgentCluster({ auto: true });
   await run(MINE);
@@ -638,6 +737,86 @@ test("run with a demo card starts its plan for anyone; run without one starts an
   assert.equal(apply({ type: "claim", worker: "Q-02" }).agent.prompt, "Reply to Priya");
 });
 
+test("a write left approved but never begun runs on the person's next yes, once, and a no still stops it", async () => {
+  const sent: unknown[] = [];
+  const { run, propose, apply, ask, decide, sources } = await startAgentCluster({
+    before: (command) => {
+      if (command.type === "decide") sent.push(command.approve);
+    },
+  });
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  // The gateway sent the yes, and stopped before it began the write.
+  apply({ type: "decide", owner: ownerOf(MINE), action: "A-1", approve: true });
+  const approved = await decide(id, true);
+  assert.equal(approved.status, 200);
+  assert.deepEqual(sent, [], "it went straight to beginning the write");
+  assert.equal((await approved.json()).action.status, "done");
+  assert.equal(sources.posts().length, 1);
+  assert.equal((await decide(id, true)).status, 409);
+  assert.equal(sources.posts().length, 1);
+
+  // A no to one left approved stops it for good.
+  await ask("/api/assistant/stop", MINE, { job: id });
+  const second = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "Never mind" });
+  apply({ type: "decide", owner: ownerOf(MINE), action: "A-2", approve: true });
+  const rejected = await decide(second, false);
+  assert.deepEqual(sent, [false]);
+  assert.equal(rejected.status, 200);
+  assert.equal((await rejected.json()).action.status, "rejected");
+  assert.equal((await decide(second, true)).status, 409);
+  assert.equal(sources.posts().length, 1);
+});
+
+test("a yes whose answer from the queue was lost runs the write once, however often it is pressed", async () => {
+  let lose = true;
+  const { run, propose, decide, job, sources } = await startAgentCluster({
+    before: (command) => {
+      if (command.type === "decide" && lose) {
+        lose = false;
+        return "lost";
+      }
+    },
+  });
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  await decide(id, true);
+  await decide(id, true);
+  assert.equal(sources.posts().length, 1);
+  assert.equal((await job(id)).actions[0].status, "done");
+});
+
+test("a yes must name the proposal the page showed, and only a write is ever run", async () => {
+  const { run, propose, ask, decide, job, sources } = await startAgentCluster();
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  for (const body of [{ approve: true }, { approve: true, sha: "0".repeat(64) }, { approve: false, sha: "0".repeat(64) }]) {
+    const answer = await ask("/api/assistant/actions/A-1/decide", MINE, body);
+    assert.equal(answer.status, 409);
+    assert.match((await answer.json()).error, /changed/);
+  }
+  assert.equal((await job(id)).actions[0].status, "proposed");
+  // A board that proposes a read gets a record, but a yes to it runs nothing.
+  await ask("/api/assistant/stop", MINE, { job: id });
+  const read = await run(MINE);
+  propose("slack.messages", {});
+  const answer = await decide(read, true);
+  assert.equal(answer.status, 409);
+  assert.match((await answer.json()).error, /not a change/);
+  assert.deepEqual(sources.seen, []);
+});
+
+test("a body that is not a JSON object gets a 400", async () => {
+  const { base } = await startAgentCluster();
+  for (const path of ["/api/assistant/run", "/api/assistant/stop", "/api/assistant/actions/A-1/decide"]) {
+    for (const body of ["null", "[1]", "3"]) {
+      const answer = await fetch(base + path, { method: "POST", headers: { origin: APP, cookie: `sid=${MINE}` }, body });
+      assert.equal(answer.status, 400, `${path} ${body}`);
+    }
+  }
+});
+
 test("a source that does not say whether it is connected is left out, without holding the job up", async () => {
   const { ask, apply } = await startAgentCluster({ hang: "jira" });
   const started = Date.now();
@@ -645,4 +824,13 @@ test("a source that does not say whether it is connected is left out, without ho
   assert.ok(Date.now() - started < 10_000, `took ${Date.now() - started} ms`);
   const { agent } = apply({ type: "claim", worker: "Q-02" });
   assert.deepEqual(agent.tools, TOOLS.filter((tool) => tool.source === "slack").map((tool) => tool.name));
+});
+
+test("a cluster whose nodes keep no actions yet still answers the agent routes", async () => {
+  const { run, ask, job, control } = await startAgentCluster();
+  control.old = true;
+  const id = await run(MINE);
+  assert.deepEqual((await job(id)).actions, []);
+  assert.equal((await ask("/api/assistant/actions/A-1/decide", MINE, { approve: false })).status, 404);
+  assert.equal((await ask("/api/cluster/state", MINE)).status, 200);
 });

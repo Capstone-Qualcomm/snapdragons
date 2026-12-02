@@ -69,8 +69,10 @@ const ASSISTANT_REQUESTS_PER_MINUTE = 100;
 // How fast an Assistant plan runs: each step's time is multiplied by this.
 const PACES: Record<string, number> = { slow: 1.6, normal: 1, fast: 0.5 };
 
-// How long an agent job's capability lets its boards use tools.
+// How long an agent job's capability lets its boards use tools, and how long after a write is
+// proposed the person can still approve it.
 const CAP_MS = 30 * 60_000;
+const GATE_MS = 24 * 60 * 60_000;
 // Per browser: unfinished agent jobs, and tool calls to one source at once.
 const MAX_AGENT_JOBS = 2;
 const MAX_TOOL_CALLS = 2;
@@ -254,6 +256,7 @@ export function createClusterServer(options: ServerOptions = {}) {
   // ponytail: held in memory; a gateway restart loses them, and a running job's tool calls are then refused.
   type Cap = { sid: string; owner: string; job?: string; tools: string[]; expiresAt: number };
   const caps = new Map<string, Cap>();
+  const capOf = (job: string) => [...caps.values()].find((cap) => cap.job === job);
   const liveCap = (id: unknown) => {
     const cap = typeof id === "string" ? caps.get(id) : undefined;
     return cap && Date.now() < cap.expiresAt ? cap : undefined;
@@ -329,6 +332,44 @@ export function createClusterServer(options: ServerOptions = {}) {
     } finally {
       count(starting, owner, -1);
     }
+  }
+
+  // A person's decision on a write their job proposed. An approved write is carried out here, at most
+  // once: the queue moves it to executing before the source is called, and only the request that made
+  // that move goes on. What is sent is the record's tool and arguments from the log, never the request's.
+  // A yes names the proposal by its sha, as the page showed it, so a page left open on an older
+  // proposal cannot approve arguments it never showed; a no may name it too.
+  async function decideAction(owner: string, id: string, { approve, sha }: Record<string, unknown>): Promise<[number, unknown]> {
+    if (typeof approve !== "boolean") return [400, { error: "Say whether to approve: true or false." }];
+    const { actions, jobs } = await clusterState();
+    const action = actions.find((entry) => entry.id === id);
+    if (!action || !jobs.some((job) => job.id === action.job && job.agent?.owner === owner)) return [404, { error: "No such action." }];
+    // An approved one is still open: the gateway may have stopped, or lost the queue's answer, before it began the write.
+    if (action.status !== "proposed" && action.status !== "approved") return [409, { error: "That action was already decided.", action }];
+    if (approve ? sha !== action.sha : sha !== undefined && sha !== action.sha) return [409, { error: "That proposal has changed. Look at it again." }];
+    if (approve && !TOOLS.some((tool) => tool.name === action.tool && tool.write)) return [409, { error: `${action.tool} is not a change the agent can make.` }];
+    const cap = capOf(action.job);
+    // It runs as the browser the job's capability holds, and only as a tool the job was given. The
+    // capability stays good for this for a day after the proposal, so a person can decide next morning.
+    const runAs = approve && cap && cap.tools.includes(action.tool) && Date.now() < Math.max(cap.expiresAt, action.proposedAt + GATE_MS) ? cap.sid : null;
+    if (approve && !runAs) return [410, { error: "This approval has expired. Ask for it again." }];
+    // A yes to one already approved needs no second decide: the begin below still lets only one request run it.
+    const decided = approve && action.status === "approved" ? action : ((await clusterRequest({ type: "decide", owner, action: id, approve })) as ActionRecord | null);
+    if (!decided) return [409, { error: "That action was already decided." }];
+    // The job's next step starts now, so its boards get the usual time with the tools.
+    if (cap) cap.expiresAt = Math.max(cap.expiresAt, Date.now() + CAP_MS);
+    if (!runAs) return [200, { action: decided }];
+    const attempt = randomUUID();
+    const begun = (await clusterRequest({ type: "action", action: id, phase: "begin", attempt })) as ActionRecord | null;
+    // Not this request's to run: the job stopped in between, which closes its writes, or another request began it.
+    if (!begun) {
+      const current = (await clusterState()).actions.find((entry) => entry.id === id);
+      return [409, { error: `That action was not carried out: it is ${current?.status ?? "gone"}.`, action: current }];
+    }
+    const result = await runTool(begun.tool, begun.args, { fetchSource: fetchAs(runAs, sourceUrl, appOrigin) });
+    // ok is null when the app was sent it and no clear answer came back: the queue marks it uncertain, not failed.
+    const ended = await clusterRequest({ type: "action", action: id, phase: "end", attempt, ok: result.ok, outcome: result.text });
+    return [200, { action: ended ?? begun }];
   }
 
   // One of this owner's agent jobs in full: its steps with their turns, and the writes it proposed. Anyone
@@ -912,6 +953,13 @@ export function createClusterServer(options: ServerOptions = {}) {
         const who = guard(req, "Connect a source before asking the agent.");
         if ("refused" in who) return send(res, ...who.refused);
         const [status, answer] = await readJob(who.owner, read[1]);
+        return send(res, status, answer);
+      }
+      const decide = url.pathname.match(/^\/api\/assistant\/actions\/(A-\d+)\/decide$/);
+      if (post && decide) {
+        const who = guard(req, "Connect a source before asking the agent.");
+        if ("refused" in who) return send(res, ...who.refused);
+        const [status, answer] = await decideAction(who.owner, decide[1], await readBody(req, 10_000));
         return send(res, status, answer);
       }
       if (post && url.pathname === "/api/assistant/stop") {
