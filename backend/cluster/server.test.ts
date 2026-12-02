@@ -378,6 +378,20 @@ async function startAgentCluster(options: { auto?: boolean; before?: Before; han
   return { apply, control, requests, sources, base, services, ask, run, tool, propose, job, decide, caps, startOver, works };
 }
 
+test("the agent routes answer only the app's own page, in a browser that has connected a source", async () => {
+  const { ask, base } = await startAgentCluster();
+  assert.equal((await ask("/api/assistant/run", MINE, { prompt: "Hi" }, null)).status, 403);
+  assert.equal((await ask("/api/assistant/run", MINE, { prompt: "Hi" }, "http://elsewhere.test")).status, 403);
+  assert.equal((await fetch(`${base}/api/assistant/jobs/J-1`, { headers: { origin: "http://elsewhere.test", cookie: `sid=${MINE}` } })).status, 403);
+  assert.equal((await ask("/api/assistant/run", undefined, { prompt: "Hi" })).status, 401);
+  assert.equal((await ask("/api/assistant/run", STRANGER, { prompt: "Hi" })).status, 401);
+  assert.equal((await ask("/api/assistant/run", MINE, {})).status, 400);
+  assert.equal((await ask("/api/assistant/run", MINE, { prompt: "   " })).status, 400);
+  assert.equal((await ask("/api/assistant/run", MINE, { prompt: "x".repeat(2001) })).status, 400);
+  // The page's own GET carries no origin.
+  assert.deepEqual(await (await ask("/api/assistant/jobs/J-1", MINE)).json(), { error: "No such job." });
+});
+
 test("a browser with no source connected, or none turned on, is told so with a code the page acts on", async () => {
   const { ask } = await startAgentCluster({ on: [] });
   const stranger = await ask("/api/assistant/run", STRANGER, { prompt: "Hi" });
@@ -413,6 +427,33 @@ test("the page's time zone rides on the job to its boards, and one this node doe
   }
   assert.deepEqual(sent.map((command) => command.timeZone), ["America/Chicago", "America/Chicago", undefined, undefined, undefined, undefined, undefined]);
   assert.ok(sent.slice(2).every((command) => !("timeZone" in command)));
+});
+
+test("a browser runs up to two agent jobs at once, with the tools of the sources it has on, and sees only its own", async () => {
+  const { ask, run, apply, job } = await startAgentCluster();
+  const first = await run(MINE, "Find what Priya needs from me");
+  await run(MINE);
+  const third = await ask("/api/assistant/run", MINE, { prompt: "One more" });
+  assert.equal(third.status, 429);
+  const theirs = await run(THEIRS, "Summarise my week");
+
+  // Each browser sees its own jobs in the shared state, and the other's as private.
+  const shown = async (sid: string) => (await (await ask("/api/cluster/state", sid)).json()).jobs.map((entry: { id: string; private?: boolean }) => [entry.id, entry.private ?? false]);
+  assert.deepEqual(await shown(MINE), [[first, false], ["J-2", false], [theirs, true]]);
+  assert.deepEqual(await shown(THEIRS), [[first, true], ["J-2", true], [theirs, false]]);
+  // Someone else's job is not found, rather than forbidden, so its id says nothing.
+  assert.equal((await ask(`/api/assistant/jobs/${first}`, THEIRS)).status, 404);
+  const own = await job(first);
+  assert.equal(own.job.agent.prompt, "Find what Priya needs from me");
+  assert.deepEqual(own.steps.map((step: { kind: string; turns: unknown[] }) => [step.kind, step.turns]), [["agent", []]]);
+  assert.deepEqual(own.actions, []);
+
+  // Slack and Jira are on for this browser, the others are not, so the job has their tools alone.
+  const { agent } = apply({ type: "claim", worker: "Q-02" });
+  assert.deepEqual(agent.tools, TOOLS.filter((tool) => tool.source === "slack" || tool.source === "jira").map((tool) => tool.name));
+  const seen = await (await ask("/api/cluster/state", THEIRS)).json();
+  assert.equal(JSON.stringify(seen).includes("Priya"), false);
+  assert.equal(seen.jobs.find((entry: { id: string }) => entry.id === first).name, "Private");
 });
 
 test("the services run a capability's read tools as its browser, and refuse anything else", async () => {
@@ -475,6 +516,111 @@ test("the tools refuse anyone but the boards, as the model does", { skip: !lan &
   const response = await fetch(`http://${lan}:${(servicesServer.address() as AddressInfo).port}/tools?cap=x`);
   assert.equal(response.status, 403);
   assert.match((await response.json()).error, /Only the boards/);
+});
+
+test("auto refresh waits for a running agent job, but not for one waiting on a person's approval", async () => {
+  const { run, propose, ask } = await startAgentCluster({ auto: true });
+  await run(MINE);
+  const refreshes = async () => (await (await ask("/api/cluster/state")).json()).jobs.filter((entry: { name: string }) => entry.name === REFRESH.name).length;
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  assert.equal(await refreshes(), 0);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  for (let tries = 0; tries < 50 && (await refreshes()) === 0; tries++) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(await refreshes(), 1);
+});
+
+test("someone else's agent job shows as running, with nothing of what it is about", () => {
+  const owner = ownerOf(MINE);
+  const state = {
+    nodes: [], workers: [], terms: [], events: [], actions: [],
+    jobs: [{ id: "J-3", name: "Email Sam about the layoffs", queuedAt: 1, doneAt: null, nodes: null, agent: { owner, prompt: "Email Sam about the layoffs", tools: ["outlook.reply"], turns: 2, steps: 3, waitedMs: 0, waitingSince: null, result: "Sent Sam the dates", timeZone: "Europe/Oslo" } }],
+    tasks: [
+      { id: "T-1", job: "J-3", kind: "agent", status: "done", input: "Work out: Email Sam about the layoffs", label: "Work it out", turnCount: 1, runs: [], after: [], lostBy: [] },
+      { id: "T-2", job: "J-3", kind: "agent", child: true, status: "claimed", input: "Read Sam's mail", label: "Read Sam's mail", turnCount: 2, runs: [], after: [], lostBy: [] },
+    ],
+  } as any;
+  assert.equal(hidePrivateJobs(state, new Map(), MINE), state, "the owner sees all of it, not marked private");
+  for (const viewer of [undefined, THEIRS]) {
+    const seen = hidePrivateJobs(state, new Map(), viewer);
+    // Marked, so a page never has to compare names with "Private".
+    assert.equal(seen.jobs[0].private, true);
+    // Where the person is, by their time zone, is theirs too.
+    assert.equal(/Sam|layoff|Layoff|Oslo/.test(JSON.stringify(seen)), false, JSON.stringify(seen));
+    const { timeZone: _zone, ...agent } = state.jobs[0].agent;
+    assert.deepEqual(seen.jobs[0].agent, { ...agent, owner: "Private", prompt: "Private", tools: [], result: null });
+    assert.equal(JSON.stringify(seen).includes(owner), false, "nothing ties the person's jobs together");
+    assert.deepEqual(seen.tasks.map((task: any) => [task.kind, task.label, task.turnCount, task.child]), [["agent", "Work it out", 1, undefined], ["agent", "Private", 2, true]]);
+  }
+  // A job that ran out of turns says what it had found so far, which is the person's own mail.
+  const stopped = { ...state, jobs: [{ ...state.jobs[0], doneAt: 2, agent: { ...state.jobs[0].agent, result: null, error: "Ran out of turns. So far: Sam wrote about the layoffs" } }] };
+  assert.equal(hidePrivateJobs(stopped, new Map(), THEIRS).jobs[0].agent.error, "Private");
+  assert.equal(hidePrivateJobs(stopped, new Map(), MINE).jobs[0].agent.error, stopped.jobs[0].agent.error);
+});
+
+test("a job's turns are read from a node for its owner alone, and the shared state says only how many there are", async () => {
+  const { run, apply, ask, job, requests } = await startAgentCluster();
+  const id = await run(MINE);
+  const { task } = apply({ type: "claim", worker: "Q-02" });
+  apply({ type: "turn", worker: "Q-02", task: task.id, run: 1, n: 1, rec: { n: 1, run: 1, worker: "Q-02", kind: "tool", tool: "slack.messages", ok: true, reply: '{"thought":"Read Slack"}', observation: "Priya wants the review notes", sha: "s1", ms: 5 } });
+
+  const own = await job(id);
+  assert.deepEqual(Object.keys(own).sort(), ["actions", "job", "steps"]);
+  assert.deepEqual(own.steps[0].turns.map((turn: { reply: string; observation: string }) => [turn.reply, turn.observation]), [['{"thought":"Read Slack"}', "Priya wants the review notes"]]);
+  assert.equal("cap" in own.steps[0], false);
+  for (const viewer of [MINE, THEIRS, undefined]) {
+    const shared = await (await ask("/api/cluster/state", viewer)).json();
+    assert.equal(/review notes|Read Slack/.test(JSON.stringify(shared)), false);
+    assert.equal(shared.tasks.find((entry: { id: string }) => entry.id === task.id).turnCount, 1);
+  }
+
+  // Someone else's request is turned away on the shared state, before any node is asked for the run.
+  const runReads = () => requests.filter((path) => path.startsWith("/agent/")).length;
+  const before = runReads();
+  const theirs = await ask(`/api/assistant/jobs/${id}`, THEIRS);
+  assert.equal(theirs.status, 404);
+  assert.equal(JSON.stringify(await theirs.json()).includes("Priya"), false);
+  assert.equal(runReads(), before);
+});
+
+test("a job's run is unavailable while no node answers", async () => {
+  const { run, ask, job, control } = await startAgentCluster();
+  const id = await run(MINE);
+  assert.equal((await job(id)).job.id, id);
+  // The gateway still remembers the job from its last read, so it knows whose it is, but nobody has the run.
+  control.down = true;
+  assert.equal((await ask(`/api/assistant/jobs/${id}`, MINE)).status, 503);
+});
+
+test("a cluster started over between the gateway's two reads does not show someone else's job of the same id", async () => {
+  const { run, ask, apply, control, startOver } = await startAgentCluster();
+  const id = await run(MINE);
+  control.beforeAgent = () => {
+    control.beforeAgent = () => {};
+    startOver(1);
+    apply({ type: "agent", requestId: "r-theirs", owner: ownerOf(THEIRS), cap: "c-theirs", prompt: "Their secret plans", tools: [] });
+  };
+  const answer = await ask(`/api/assistant/jobs/${id}`, MINE);
+  assert.equal(answer.status, 404);
+  assert.equal(JSON.stringify(await answer.json()).includes("secret"), false);
+});
+
+test("the one stop route stops a demo plan for anyone, and an agent job only for the browser that asked", async () => {
+  const { run, base, apply, job } = await startAgentCluster();
+  const id = await run(MINE, "Email my lawyer about the settlement");
+  // Nobody, someone else, and the owner's cookie from another site.
+  for (const headers of [{}, { origin: APP, cookie: `sid=${THEIRS}` }, { origin: "http://elsewhere.test", cookie: `sid=${MINE}` }, { cookie: `sid=${MINE}` }] as Array<Record<string, string>>) {
+    const answer = await fetch(`${base}/api/assistant/stop`, { method: "POST", headers, body: JSON.stringify({ job: id }) });
+    assert.equal(answer.status, 404);
+    assert.equal(JSON.stringify(await answer.json()).includes("lawyer"), false);
+  }
+  assert.equal((await job(id)).job.doneAt, null);
+  const stopped = await fetch(`${base}/api/assistant/stop`, { method: "POST", headers: { origin: APP, cookie: `sid=${MINE}` }, body: JSON.stringify({ job: id }) });
+  assert.equal(stopped.status, 200);
+  assert.notEqual((await job(id)).job.doneAt, null);
+  // A scenario plan stops there, as before, for whoever asks.
+  const plan = apply({ type: "plan", scenario: "ask", prompt: "Compare laptops", pace: 1 });
+  assert.equal((await fetch(`${base}/api/assistant/stop`, { method: "POST", body: JSON.stringify({ job: plan.id }) })).status, 200);
+  assert.equal((await fetch(`${base}/api/assistant/stop`, { method: "POST", body: JSON.stringify({ job: "J-99" }) })).status, 409);
 });
 
 test("run with a demo card starts its plan for anyone; run without one starts an agent job for the browser", async () => {

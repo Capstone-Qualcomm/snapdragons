@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hasConnectedSession } from "../sessions.mts";
 import { MAX_TIME_ZONE } from "./agent.ts";
-import type { AgentJob } from "./agent.ts";
+import type { ActionRecord, AgentJob } from "./agent.ts";
 import { call, fetchAs, listIn, MAX_TEXT, runTool, SourceError, specsFor, STORY_POINTS, ticketProblem, TITLES, TOOLS } from "./agentTools.ts";
 import { complete, jsonFrom } from "./llm.ts";
 import type { Message } from "./llm.ts";
@@ -106,8 +106,8 @@ type NodeStatus = {
   lastIndex: number;
 };
 
-type QueueState = { tasks: Array<{ job: string | null }>; jobs: Array<{ id: string; name: string; queuedAt: number; doneAt: number | null; plan?: unknown; agent?: AgentJob }>; workers: unknown[]; terms: unknown[]; events: unknown[] };
-const EMPTY_QUEUE: QueueState = { tasks: [], jobs: [], workers: [], terms: [], events: [] };
+type QueueState = { tasks: Array<{ job: string | null }>; jobs: Array<{ id: string; name: string; queuedAt: number; doneAt: number | null; plan?: unknown; agent?: AgentJob }>; actions: ActionRecord[]; workers: unknown[]; terms: unknown[]; events: unknown[] };
+const EMPTY_QUEUE: QueueState = { tasks: [], jobs: [], actions: [], workers: [], terms: [], events: [] };
 
 // The browser's sign-in, from the sid cookie every source backend sets.
 const sidOf = (req: IncomingMessage) => req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
@@ -147,15 +147,22 @@ function timeZoneOf(value: unknown): string | undefined {
   }
 }
 
-// A private job (a question about someone's own work) carries their items, questions and answer. Everyone but the
-// browser that asked sees it as a job that is running, with nothing of what it is about.
+// Someone else's agent job as the shared state shows it. Where the person is, by their time zone, is theirs too,
+// and why a job stopped can quote what a tool last read from their apps.
+const privateAgent = ({ timeZone: _zone, ...agent }: AgentJob) => ({ ...agent, owner: "Private", prompt: "Private", tools: [], result: null, ...(agent.error !== undefined && { error: "Private" }) });
+
+// A private job (a question about someone's own work, or any agent job) carries their items, questions and answer.
+// Everyone but the browser that asked sees it as a job that is running, with nothing of what it is about.
 export function hidePrivateJobs<S extends QueueState>(state: S, owners: Map<string, string>, sid: string | undefined): S {
-  const hidden = new Set(state.jobs.filter((job: any) => job.plan && scenarioById(job.plan.scenario)?.private && (!sid || owners.get(job.id) !== sid)).map((job: any) => job.id));
+  const viewer = sid && ownerOf(sid);
+  const hidden = new Set(state.jobs.filter((job: any) => (job.plan && scenarioById(job.plan.scenario)?.private && (!sid || owners.get(job.id) !== sid)) || (job.agent && job.agent.owner !== viewer)).map((job: any) => job.id));
   if (!hidden.size) return state;
   return {
     ...state,
-    jobs: state.jobs.map((job: any) => (hidden.has(job.id) ? { ...job, plan: { ...job.plan, prompt: "Private", result: null } } : job)),
-    tasks: state.tasks.map((task: any) => (hidden.has(task.job) ? { id: task.id, status: task.status, worker: task.worker, lostBy: task.lostBy, job: task.job, after: task.after, progress: task.progress, runs: task.runs, input: "Private", skill: task.skill, label: task.label, icon: task.icon, stage: task.stage, assignee: task.assignee, role: task.role, durationMs: task.durationMs } : task)),
+    // An agent job's tools say which apps the person connected, and its owner tag would tie their jobs together.
+    jobs: state.jobs.map((job: any) => (!hidden.has(job.id) ? job : job.agent ? { ...job, name: "Private", private: true, agent: privateAgent(job.agent) } : { ...job, plan: { ...job.plan, prompt: "Private", result: null } })),
+    // A child step's label is the model's own words. An agent step's turns are never in the shared state, only how many.
+    tasks: state.tasks.map((task: any) => (hidden.has(task.job) ? { id: task.id, kind: task.kind, status: task.status, worker: task.worker, lostBy: task.lostBy, job: task.job, after: task.after, progress: task.progress, runs: task.runs, input: "Private", skill: task.skill, label: task.child ? "Private" : task.label, icon: task.icon, stage: task.stage, assignee: task.assignee, role: task.role, durationMs: task.durationMs, turnCount: task.turnCount, child: task.child, budget: task.budget } : task)),
   };
 }
 
@@ -324,6 +331,20 @@ export function createClusterServer(options: ServerOptions = {}) {
     }
   }
 
+  // One of this owner's agent jobs in full: its steps with their turns, and the writes it proposed. Anyone
+  // else's is not found, rather than forbidden, so its id says nothing.
+  async function readJob(owner: string, id: string): Promise<[number, unknown]> {
+    const { jobs } = await clusterState();
+    if (!jobs.some((job) => job.id === id && job.agent?.owner === owner)) return [404, { error: "No such job." }];
+    // The run itself is not in the shared state, so it is read from a node now, only for its owner.
+    const source = queueSource(await statuses());
+    if (!source) throw new Error("No node is running.");
+    const detail = await nodeJson<{ job: { agent: AgentJob } }>(source.id, `/agent/${id}`, undefined, queueMs);
+    // A cluster started over in between numbers its jobs from J-1 again, and someone else's may have this id now.
+    if (detail.job.agent.owner !== owner) return [404, { error: "No such job." }];
+    return [200, detail];
+  }
+
   // A list the boards loaded in a refresh, for the browser that asked for it and nobody else.
   function collectedList(job: string, name: string, sid: string | undefined): [number, unknown] {
     const asked = [...askers.values()].find((entry) => entry.job === job && entry.sid === sid);
@@ -490,7 +511,8 @@ export function createClusterServer(options: ServerOptions = {}) {
     const nodes = await statuses();
     const orchestrator = orchestratorOf(nodes);
     const source = queueSource(nodes);
-    if (source) lastQueue = await nodeJson<QueueState>(source.id, "/state", undefined, queueMs).catch(() => lastQueue);
+    // Nodes still running code from before agent jobs keep no actions.
+    if (source) lastQueue = await nodeJson<QueueState>(source.id, "/state", undefined, queueMs).then((queue) => ({ ...queue, actions: queue.actions ?? [] }), () => lastQueue);
     if (source) lastMembers = orchestrator?.members ?? source.members;
     const queue = lastQueue;
     const members = lastMembers;
@@ -506,8 +528,9 @@ export function createClusterServer(options: ServerOptions = {}) {
     submitting = true;
     try {
       const { jobs, orchestrator } = await clusterState();
-      // Any unfinished job holds it back, an Assistant plan included, so the boards stay on the plan.
-      const running = jobs.some((job) => job.doneAt === null);
+      // Any unfinished job holds it back, an Assistant plan included, so the boards stay on the plan. Not an
+      // agent job waiting for a person's approval: nothing runs for it meanwhile, and it may wait all day.
+      const running = jobs.some((job) => job.doneAt === null && !(job.agent && job.agent.waitingSince !== null));
       const lastDone = Math.max(0, ...jobs.map((job) => job.doneAt ?? 0));
       // No browser asked for an automatic refresh, so its boards have nobody to fetch as.
       if (orchestrator && !running && Date.now() - lastDone >= AUTO_PAUSE_MS) await clusterRequest(refreshCommand(null));
@@ -628,8 +651,9 @@ export function createClusterServer(options: ServerOptions = {}) {
 
       if (req.method === "GET" && url.pathname === "/api/cluster/state") {
         const state = await clusterState();
-        const sid = req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
-        return send(res, 200, hidePrivateJobs(state, owners, sid));
+        // Proposed writes and their arguments are only for the job's owner, from /api/assistant/jobs/:id.
+        const { actions: _actions, ...shared } = hidePrivateJobs(state, owners, sidOf(req));
+        return send(res, 200, shared);
       }
       if (req.method === "GET" && url.pathname === "/api/cluster/join") {
         const id = url.searchParams.get("id") ?? "";
@@ -883,9 +907,24 @@ export function createClusterServer(options: ServerOptions = {}) {
         }
         return send(res, 201, { job });
       }
+      const read = req.method === "GET" && url.pathname.match(/^\/api\/assistant\/jobs\/(J-\d+)$/);
+      if (read) {
+        const who = guard(req, "Connect a source before asking the agent.");
+        if ("refused" in who) return send(res, ...who.refused);
+        const [status, answer] = await readJob(who.owner, read[1]);
+        return send(res, status, answer);
+      }
       if (post && url.pathname === "/api/assistant/stop") {
-        const job = await clusterRequest({ type: "cancel", job: String((await readBody(req)).job ?? "") });
-        return job ? send(res, 200, { job }) : send(res, 409, { error: "That job is not running." });
+        const id = String((await readBody(req)).job ?? "");
+        const found = (await clusterState()).jobs.find((entry) => entry.id === id);
+        // An agent job is its owner's alone to stop. To anyone else it is not there, so its id says nothing.
+        if (found?.agent) {
+          const sid = fromApp(req) ? sidOf(req) : undefined;
+          if (!sid || found.agent.owner !== ownerOf(sid)) return send(res, 404, { error: "No such job." });
+        }
+        const job = found ? await clusterRequest({ type: "cancel", job: id }) : null;
+        if (!job) return send(res, 409, { error: "That job is not running." });
+        return send(res, 200, { job });
       }
       if (post && url.pathname === "/api/cluster/auto") {
         auto = Boolean((await readBody(req)).on);
