@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -8,10 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hasConnectedSession } from "../sessions.mts";
-import { call, fetchAs, listIn, MAX_TEXT, SourceError, STORY_POINTS, ticketProblem } from "./agentTools.ts";
+import { call, fetchAs, listIn, MAX_TEXT, runTool, SourceError, specsFor, STORY_POINTS, ticketProblem, TITLES, TOOLS } from "./agentTools.ts";
 import { complete, jsonFrom } from "./llm.ts";
 import type { Message } from "./llm.ts";
 import { fileStorage } from "./node.ts";
+import type { Json } from "./plan.ts";
 import { demoSample, serveDemo } from "./services.ts";
 import type { Persisted } from "./raft.ts";
 import { describeScenarios, scenarioById } from "./scenarios/index.ts";
@@ -49,6 +50,8 @@ const SOURCES: Record<string, { list: string; portVariable: string; defaultPort:
   github: { list: "issues", portVariable: "GITHUB_PORT", defaultPort: 3004 },
   outlook: { list: "messages", portVariable: "OUTLOOK_PORT", defaultPort: 3005 },
   teams: { list: "messages", portVariable: "TEAMS_PORT", defaultPort: 3006 },
+  // Not in the refresh: only agent jobs read Notion, so the gateway needs to know where it is.
+  notion: { list: "pages", portVariable: "NOTION_PORT", defaultPort: 3007 },
 };
 
 // How long the gateway remembers which browser asked for a refresh, and how many it remembers at once.
@@ -63,6 +66,11 @@ const ASSISTANT_REQUESTS_PER_MINUTE = 100;
 
 // How fast an Assistant plan runs: each step's time is multiplied by this.
 const PACES: Record<string, number> = { slow: 1.6, normal: 1, fast: 0.5 };
+
+// How long an agent job's capability lets its boards use tools.
+const CAP_MS = 30 * 60_000;
+// Per browser: tool calls to one source at once.
+const MAX_TOOL_CALLS = 2;
 
 type ServerOptions = {
   port?: number;
@@ -119,6 +127,9 @@ function perMinute(limit: number) {
   };
 }
 
+// The tag an agent job carries for the browser that asked, so its jobs can be told apart without its sid in the log.
+export const ownerOf = (sid: string) => "o_" + createHash("sha256").update(sid).digest("hex").slice(0, 24);
+
 // A private job (a question about someone's own work) carries their items, questions and answer. Everyone but the
 // browser that asked sees it as a job that is running, with nothing of what it is about.
 export function hidePrivateJobs<S extends QueueState>(state: S, owners: Map<string, string>, sid: string | undefined): S {
@@ -167,16 +178,18 @@ export function createClusterServer(options: ServerOptions = {}) {
   // Who is asking, for a route that may spend the model or act as the person: the app's own page, in a
   // browser that has connected a source. Otherwise the refusal, whose code tells the page to offer the way
   // to Connections, whatever noSource says.
-  function guard(req: IncomingMessage, noSource: string): { sid: string } | { refused: [number, Record<string, unknown>] } {
+  function guard(req: IncomingMessage, noSource: string): { sid: string; owner: string } | { refused: [number, Record<string, unknown>] } {
     if (!fromApp(req)) return { refused: [403, { error: "This request must come from the application." }] };
     const sid = sidOf(req);
     if (!sid || !hasConnectedSession(sid)) return { refused: [401, { error: noSource, code: "no_source" }] };
-    return { sid };
+    return { sid, owner: ownerOf(sid) };
   }
 
   // Which browser asked for each refresh, by a random handle. The handle goes in the job, so the boards
   // can fetch as that browser; the browser's sign-in (its sid) never leaves this process. Each list a board
   // loads waits here, under the refresh's job, until that browser collects it.
+  // An agent job's capability (caps, below) is the same kind of handle, but the two are kept apart: the
+  // refresh's board protocol (/sources/:source?asker=) is only fully tested on boards, in Docker.
   // ponytail: lists are held in memory for ASKER_MS; a gateway restart loses them and Today loads each source itself.
   const askers = new Map<string, { sid: string; job?: string; lists: Record<string, unknown[]> }>();
   function rememberAsker(sid: string): string {
@@ -209,6 +222,44 @@ export function createClusterServer(options: ServerOptions = {}) {
     } catch (cause) {
       if (!(cause instanceof SourceError)) throw cause;
       return [cause.status, { error: cause.message }];
+    }
+  }
+
+  // What each agent job's boards may do, by a random id its steps carry: use these tools as this browser,
+  // until expiresAt. Like the askers, the sid never leaves this process, and the queue never sees it.
+  // ponytail: held in memory; a gateway restart loses them, and a running job's tool calls are then refused.
+  type Cap = { sid: string; owner: string; job?: string; tools: string[]; expiresAt: number };
+  const caps = new Map<string, Cap>();
+  const liveCap = (id: unknown) => {
+    const cap = typeof id === "string" ? caps.get(id) : undefined;
+    return cap && Date.now() < cap.expiresAt ? cap : undefined;
+  };
+  // Tool calls in flight, by owner and source.
+  const toolCalls = new Map<string, number>();
+  // Counts kept only while above zero, so the maps hold just what is in flight.
+  function count(counts: Map<string, number>, key: string, by: 1 | -1): void {
+    const next = (counts.get(key) ?? 0) + by;
+    if (next > 0) counts.set(key, next);
+    else counts.delete(key);
+  }
+
+  // A board's tool call for an agent job. The capability says which tools and as whom. A write is never
+  // run here, however it is asked for: only a person's approval runs one (see decideAction).
+  async function toolCall(name: string, body: Record<string, unknown>): Promise<[number, unknown]> {
+    const tool = TOOLS.find((candidate) => candidate.name === name);
+    if (!tool) return [404, { error: `There is no tool called ${name}.` }];
+    const cap = liveCap(body.cap);
+    if (!cap) return [410, { error: "That capability is unknown or has expired." }];
+    if (!cap.tools.includes(name)) return [403, { error: `This job may not use ${name}.` }];
+    if (tool.write) return [403, { error: `${name} changes something, so propose it instead.` }];
+    // A model in a loop must not flood one person's source, which would rate-limit their own page too.
+    const key = `${cap.owner} ${tool.source}`;
+    if ((toolCalls.get(key) ?? 0) >= MAX_TOOL_CALLS) return [429, { error: `${TITLES[tool.source]} is already busy with this job's other calls. Try again shortly.` }];
+    count(toolCalls, key, 1);
+    try {
+      return [200, await runTool(name, body.args as Record<string, Json>, { fetchSource: fetchAs(cap.sid, sourceUrl, appOrigin) })];
+    } finally {
+      count(toolCalls, key, -1);
     }
   }
 
@@ -823,6 +874,15 @@ export function createClusterServer(options: ServerOptions = {}) {
       const source = url.pathname.match(/^\/sources\/([a-z]+)$/);
       if (req.method === "GET" && source) {
         const [status, body] = await sourceList(source[1], url.searchParams.get("asker"));
+        return send(res, status, body);
+      }
+      if (req.method === "GET" && url.pathname === "/tools") {
+        const cap = liveCap(url.searchParams.get("cap"));
+        return cap ? send(res, 200, { tools: specsFor(cap.tools) }) : send(res, 410, { error: "That capability is unknown or has expired." });
+      }
+      const tool = url.pathname.match(/^\/tools\/([a-z_.]+)$/);
+      if (req.method === "POST" && tool) {
+        const [status, body] = await toolCall(tool[1], await readBody(req, 100_000));
         return send(res, status, body);
       }
       if (req.method !== "POST" || url.pathname !== "/llm") return send(res, 404, { error: "Not found." });

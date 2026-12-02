@@ -227,3 +227,14 @@ test("a question about your own work shows only to the browser that asked", () =
     assert.equal(seen.jobs[1].plan.prompt, "Compare laptops");
   }
 });
+
+const listen = (server: Server, host = "127.0.0.1") => new Promise<void>((resolve) => server.listen(0, host, resolve));
+test("the tools refuse anyone but the boards, as the model does", { skip: !lan && "no network address to try" }, async () => {
+  const { server, servicesServer } = createClusterServer({ port: 0 });
+  servers.add(server);
+  servers.add(servicesServer);
+  await listen(servicesServer, "0.0.0.0");
+  const response = await fetch(`http://${lan}:${(servicesServer.address() as AddressInfo).port}/tools?cap=x`);
+  assert.equal(response.status, 403);
+  assert.match((await response.json()).error, /Only the boards/);
+});
