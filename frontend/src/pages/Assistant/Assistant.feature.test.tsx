@@ -115,6 +115,30 @@ describe("Assistant: ask", () => {
     await waitFor(() => expect(posts).toEqual(["/api/assistant/route", "/api/assistant/run"]));
   });
 
+  it("keeps the boards in view beside the chat when a request is an action in the user's apps", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = String(url);
+      if (init?.method === "POST") {
+        return path.endsWith("/api/assistant/route")
+          ? Response.json({ destination: "today" })
+          : Response.json({ ready: false, question: "Which ticket?" });
+      }
+      if (path.endsWith("/api/assistant/scenarios")) return Response.json({ scenarios });
+      const source = path.match(/\/api\/(jira|slack|github)\/connection$/)?.[1];
+      if (source) return Response.json({ [source]: { configured: false, connected: false, enabled: false } });
+      return Response.json(cluster({ jobs: [], tasks: [] }));
+    }));
+    window.history.replaceState({}, "", "/assistant");
+    render(<App />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Job" }), { target: { value: "Move my ticket to done" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    const boards = await screen.findByLabelText("Boards");
+    expect(within(boards).getByText("3 of 4")).toBeTruthy();
+    expect(within(boards).getByText("Board 1")).toBeTruthy();
+    expect(screen.getByText("“Move my ticket to done”")).toBeTruthy();
+    expect(await screen.findByRole("textbox", { name: "Reply to the Assistant" })).toBeTruthy();
+  });
+
   it("runs a question about the user's own work on the boards, with the user's items", async () => {
     const posts: Array<{ path: string; body: string }> = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {

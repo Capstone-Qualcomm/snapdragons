@@ -72,8 +72,27 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
   }
 
   if (todayActionRequest !== null) {
+    // The chat stays, and the boards stay in view beside it: who is up, who leads, and any job still running.
+    const watched = running ? cluster?.tasks.filter((task) => task.job === running.id) ?? [] : [];
+    const watchedEvents = running && cluster ? eventsOf(running, watched, cluster) : [];
     return (
       <div className="assistant is-running is-preparing">
+        {banner && <ErrorBanner message={banner} />}
+        <header className="run-header">
+          <div className="run-summary" title={todayActionRequest}>
+            <IconTile name="chat" size={16} />
+            <div>
+              <strong>Your request</strong>
+              <span>“{todayActionRequest}”</span>
+            </div>
+          </div>
+        </header>
+        {cluster && <BoardsStrip cluster={cluster} waiting={waiting} />}
+        {running && cluster && (
+          <div className="assistant-activity">
+            <Watching job={running} tasks={watched} cluster={cluster} events={watchedEvents} now={now} offset={serverNow() - Date.now()} act={(path) => void act(path)} />
+          </div>
+        )}
         <TodayAction initialRequest={todayActionRequest} sources={sources} compact onCancel={() => setTodayActionRequest(null)} onComplete={() => { setTodayActionRequest(null); setPrompt(""); }} />
       </div>
     );
@@ -277,6 +296,27 @@ function Ask({ scenarios, selected, prompt, pace, error, onRetry, canRun, waitin
         ))}
       </div>}
     </div>
+  );
+}
+
+// Who is in the cluster right now: each board with a dot for up or down and a crown on the orchestrator.
+function BoardsStrip({ cluster, waiting }: { cluster: ClusterState; waiting: string | null }) {
+  const up = cluster.nodes.filter((node) => node.up).length;
+  return (
+    <section className="boards-strip" aria-label="Boards">
+      <p className="boards-strip-title"><strong>{up} of {cluster.nodes.length}</strong> boards online</p>
+      <ul>
+        {cluster.nodes.map((node) => (
+          <li key={node.id} className={node.up ? "is-up" : "is-down"} title={node.up ? "Online" : "Offline"}>
+            <span className="boards-dot" aria-hidden="true" />
+            {boardName(node.id)}
+            {node.id === cluster.orchestrator && <Icon name="crown" size={11} />}
+            <span className="sr-only">{node.up ? "online" : "offline"}{node.id === cluster.orchestrator ? ", orchestrator" : ""}</span>
+          </li>
+        ))}
+      </ul>
+      {waiting && <p className="run-waiting">{waiting}</p>}
+    </section>
   );
 }
 
