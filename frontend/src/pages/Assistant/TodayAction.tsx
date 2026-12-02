@@ -6,6 +6,7 @@ import type { JiraChanges, JiraTransition } from "../Today/jira";
 import type { Source } from "../Today/sources";
 import { actionAdapters } from "./actionAdapters";
 import type { JiraTicketDraft } from "./actionAdapters";
+import { ReviewCard } from "./ReviewCard";
 
 type TodaySource = "jira" | "github" | "outlook" | "slack";
 type ActionSource = TodaySource | "notion";
@@ -217,12 +218,10 @@ export function TodayAction({ initialRequest = "", sources, onComplete, onCancel
           {busy && <p className="today-action-chat-message is-assistant" role="status">Working…</p>}
       </div>}
       {proposal?.ready && !checkingTarget && !busy && (
-        <div className="today-action-review">
-          <p>{actionName}: <strong>{proposal.title}</strong></p>
-          {!(["delete", "markDone", "undoDone"].includes(proposal.action)) && <dl><dt>Content</dt><dd>{proposalContent(proposal)}</dd></dl>}
+        <ReviewCard heading={<>{actionName}: <strong>{proposal.title}</strong></>} fields={["delete", "markDone", "undoDone"].includes(proposal.action) ? [] : [["Content", proposalContent(proposal)]]}>
           {targetUnavailable && <p className="today-action-message is-error">That status is not available for this item.</p>}
           <button className="button primary" type="button" disabled={busy || Boolean(targetUnavailable)} onClick={() => void confirm()}>{busy ? "Saving…" : "Confirm action"}</button>
-        </div>
+        </ReviewCard>
       )}
       {compact && <div className="today-action-chat-compose">
         <label className="sr-only" htmlFor="today-action-followup">Reply to the Assistant</label>
