@@ -307,9 +307,9 @@ export function createQueue() {
     if (data.jobs.length > KEEP_JOBS && oldestDone !== -1) data.jobs.splice(oldestDone, 1);
   }
 
-  function addAgent(command: AgentCommand, at: number): Job {
+  function addAgent(command: AgentCommand, at: number): Job | null {
     const job = agents.submit(command, at);
-    trimJobs();
+    if (job) trimJobs();
     return job;
   }
 
@@ -441,6 +441,8 @@ export function createQueue() {
             : command.type === "plan"
               ? addPlan(command.scenario as string, command.prompt as string, (command.pace as number) || 1, at, command.context as Json | undefined)
               : addAgent(command as unknown as AgentCommand, at);
+        // An agent request with fields of the wrong kind makes nothing.
+        if (!job) return null;
         if (typeof command.requestId === "string") data.requests.push({ id: command.requestId, job: job.id });
         if (data.requests.length > KEEP_REQUESTS) data.requests.shift();
         return job;

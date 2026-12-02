@@ -5,6 +5,7 @@ import { DEFAULT_LIMITS, MAX_ANSWER } from "./agent.ts";
 import type { ActionRecord, AgentCommand, TurnRec, Yield } from "./agent.ts";
 import { createQueue } from "./queue.ts";
 import type { ClaimResult, Job, Queue } from "./queue.ts";
+import type { Command } from "./raft.ts";
 
 // Agent jobs go through the real queue the way Raft feeds it: one command at a time, with a
 // clock the test sets. Only what a board's loop would send is made up here.
@@ -573,6 +574,73 @@ test("a deadline that is not a whole number of minutes is told in seconds", () =
     q.sweep();
     assert.equal(q.jobById("J-1")!.agent!.error, `It ran past its ${said} limit.`);
   }
+});
+
+// Commands a buggy or hostile board could send. None may throw, and none may change anything.
+const malformed: Array<[string, Record<string, unknown>]> = [
+  ["a part without tools", { yield: { kind: "spawn", children: [{ label: "a", goal: "g", tools: [] }, { label: "b", goal: "g" }] } }],
+  ["a split into nothing", { yield: { kind: "spawn", children: [] } }],
+  ["a proposal without arguments", { yield: { kind: "propose", tool: "jira.update_issue", why: "w" } }],
+  ["a proposal with a list for arguments", { yield: { kind: "propose", tool: "jira.update_issue", args: [], why: "w" } }],
+  ["an unknown yield", { yield: { kind: "bogus" } }],
+  ["an answer that is not text", { yield: { kind: "final", answer: { text: "hi" } } }],
+  ["a failed flag that is not a flag", { yield: { kind: "final", answer: "hi", failed: "yes" } }],
+  ["a yield of null", { yield: null }],
+  ["no record", { rec: "turn" }],
+  ["a reply that is not text", { rec: { reply: 5 } }],
+  ["no sha", { rec: { sha: undefined } }],
+  ["an observation that is not text", { rec: { observation: 42 } }],
+  ["an unknown kind", { rec: { kind: "k".repeat(1_000_000) } }],
+  ["a tool name too long", { rec: { tool: "x".repeat(65) } }],
+  ["ok that is not a flag", { rec: { ok: "yes" } }],
+  ["a time that is not a number", { rec: { ms: NaN } }],
+];
+
+test("a malformed turn is refused before it changes anything, and so is the same turn sent again", () => {
+  for (const [name, fields] of malformed) {
+    const q = testQueue();
+    q.submit();
+    q.claim("Q-02");
+    const base = { type: "turn", at: 0, worker: "Q-02", task: "T-1", n: 1, run: 1, rec: rec(1, 1, "Q-02") };
+    const command = { ...base, ...fields, ...(isRecord(fields.rec) && { rec: { ...base.rec, ...fields.rec } }) } as Command;
+    const before = q.queue.save();
+    assert.equal(q.queue.apply(command), false, name);
+    assert.deepEqual(q.queue.save(), before, name);
+    assert.equal(q.queue.apply(command), false, `${name}, sent again`);
+    // The step is still the board's, and a good turn lands.
+    assert.equal(q.turn("Q-02", "T-1", 1), true, name);
+  }
+
+  // Fields a turn does not have are not kept, however large.
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.queue.apply({ type: "turn", at: 0, worker: "Q-02", task: "T-1", n: 1, run: 1, rec: { ...rec(1, 1, "Q-02"), junk: "j".repeat(1_000_000) } });
+  assert.deepEqual(Object.keys(q.task("T-1")!.turns![0]).sort(), ["kind", "ms", "n", "observation", "ok", "reply", "run", "sha", "tool", "worker"]);
+});
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+test("malformed agent, decide and action commands make nothing and throw nothing", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: propose });
+  const before = q.queue.save();
+  const commands: Command[] = [
+    { type: "agent", requestId: "r-9", owner: "o_owner", cap: "cap-1", prompt: 5, tools: TOOLS },
+    { type: "agent", requestId: "r-9", owner: "o_owner", cap: "cap-1", prompt: "p", tools: "all" },
+    { type: "agent", requestId: "r-9", owner: null, cap: "cap-1", prompt: "p", tools: TOOLS },
+    { type: "decide", owner: "o_owner", action: "A-1", approve: "yes" },
+    { type: "action", action: "A-1", phase: "begin", attempt: { id: 1 } },
+    { type: "action", action: "A-1", phase: "start", attempt: "a1" },
+    { type: "action", action: "A-1", phase: "end", attempt: "a1", outcome: 42 },
+    { type: "action", action: "A-1", phase: "end", attempt: "a1", ok: "yes" },
+  ];
+  for (const command of commands) assert.equal(q.queue.apply({ at: 0, ...command }), null, JSON.stringify(command));
+  assert.deepEqual(q.queue.save(), before);
+  // A good request with the same id is not taken for one of the bad ones.
+  assert.equal((q.queue.apply({ type: "agent", at: 0, requestId: "r-9", owner: "o_owner", cap: "cap-1", prompt: "p", tools: TOOLS }) as Job).id, "J-2");
 });
 
 test("a heartbeat that is not a finite number is refused, so no NaN reaches the queue", () => {

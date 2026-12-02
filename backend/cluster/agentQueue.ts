@@ -20,6 +20,8 @@ const MAX_OUTCOME = 2000;
 // are held to the sizes the board's own checks allow.
 const MAX_LABEL = 40;
 const MAX_GOAL = 1000;
+const MAX_TOOL_NAME = 64;
+const KINDS: Array<TurnRec["kind"]> = ["tool", "repair", "final", "spawn", "propose"];
 
 // What the agent side needs from the queue. data is read on every call, since loading a saved
 // queue replaces it.
@@ -33,8 +35,41 @@ export type AgentSeam = {
 
 const cut = (text: string, max: number) => text.slice(0, max);
 
+// A command is checked field by field before it can change anything. A board's bug or a hand-made
+// command must not throw halfway through apply, which Raft counts as applied either way.
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isString = (value: unknown): value is string => typeof value === "string";
+const isNames = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString);
+const isFlag = (value: unknown) => value === undefined || typeof value === "boolean";
+
+function wellFormedYield(yielded: unknown): boolean {
+  if (!isObject(yielded)) return false;
+  switch (yielded.kind) {
+    case "final":
+      return isString(yielded.answer) && isFlag(yielded.failed);
+    case "spawn":
+      return Array.isArray(yielded.children) && yielded.children.length > 0 && yielded.children.every((child) => isObject(child) && isString(child.label) && isString(child.goal) && isNames(child.tools));
+    case "propose":
+      return isString(yielded.tool) && isObject(yielded.args) && isString(yielded.why);
+    default:
+      return false;
+  }
+}
+
+function wellFormedTurn({ rec, yield: yielded }: TurnCommand): boolean {
+  if (!isObject(rec)) return false;
+  const { reply, sha, observation, kind, tool, ok, ms } = rec as Record<string, unknown>;
+  return (
+    isString(reply) &&
+    isString(sha) &&
+    (observation === undefined || isString(observation)) &&
+    KINDS.includes(kind as TurnRec["kind"]) &&
+    (tool === undefined || (isString(tool) && tool.length <= MAX_TOOL_NAME)) &&
+    isFlag(ok) &&
+    Number.isFinite(ms) &&
+    (yielded === undefined || wellFormedYield(yielded))
+  );
+}
 
 // A limit the request asks for is kept only if it is a whole number from 1 up to the default, so
 // a bad one cannot switch a limit off or raise it.
@@ -54,9 +89,14 @@ function canonical(value: Json): string {
   return JSON.stringify(value);
 }
 
+// Proposed arguments as every copy reads them. The orchestrator applies the command as it was sent
+// and the others read it from JSON, where an undefined field goes and NaN becomes null, so what is
+// kept and hashed is the JSON form.
+const asSent = (args: Record<string, Json>) => JSON.parse(JSON.stringify(args)) as Record<string, Json>;
+
 // How long proposed arguments are, as they are kept and hashed. The board's checks measure with this
 // too, so a proposal they let through is never too long here.
-export const argsLength = (args: Record<string, Json>) => canonical(args).length;
+export const argsLength = (args: Record<string, Json>) => canonical(asSent(args)).length;
 
 function actionSha(tool: string, args: Record<string, Json>): string {
   return createHash("sha256").update(`${tool}\n${canonical(args)}`).digest("hex");
@@ -120,8 +160,9 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     return job.agent!.limits.turns - steps.reduce((sum, step) => sum + (step === ending ? taken : step.status === "done" ? step.turns!.length : step.budget!), 0);
   }
 
-  function submit(command: AgentCommand, at: number): Job {
+  function submit(command: AgentCommand, at: number): Job | null {
     const { owner, prompt, tools, cap } = command;
+    if (!isString(owner) || !isString(prompt) || !isNames(tools) || !isString(cap)) return null;
     const limits = limitsFrom(command.limits);
     // The gateway checked the time zone against its own ICU data. Here it is only kept, never looked up,
     // since another node's ICU data could differ and applying a command must come out the same on every node.
@@ -180,6 +221,7 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
   // turn sent again (the board did not hear back the first time) is accepted without being kept twice.
   // False tells the board the step is no longer its own, or that the job has just ended.
   function turn(command: TurnCommand, at: number): boolean {
+    if (!wellFormedTurn(command)) return false;
     const task = taskById(command.task);
     const job = task && jobById(task.job);
     if (!task || task.kind !== "agent" || !job?.agent) return false;
@@ -207,8 +249,20 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
       return false;
     }
 
+    // Only the fields a turn has are kept, and their sizes are cut here too, since a board's word for them is not enough.
     const { rec } = command;
-    const kept: TurnRec = { ...rec, n: command.n, run: command.run, worker: command.worker, reply: cut(rec.reply, MAX_REPLY), ...(rec.observation !== undefined && { observation: cut(rec.observation, MAX_OBSERVATION) }) };
+    const kept: TurnRec = {
+      n: command.n,
+      run: command.run,
+      worker: command.worker,
+      kind: rec.kind,
+      ...(rec.tool !== undefined && { tool: rec.tool }),
+      ...(rec.ok !== undefined && { ok: rec.ok }),
+      reply: cut(rec.reply, MAX_REPLY),
+      ...(rec.observation !== undefined && { observation: cut(rec.observation, MAX_OBSERVATION) }),
+      sha: rec.sha,
+      ms: rec.ms,
+    };
     turns.push(kept);
     job.agent.turns += 1;
     task.runs.at(-1)!.heardAt = at;
@@ -258,7 +312,8 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
   }
 
   // The job waits at a gate nobody can claim until the person decides and the write is done.
-  function propose(job: Job, task: Task, { tool, args, why }: Extract<Yield, { kind: "propose" }>, at: number): void {
+  function propose(job: Job, task: Task, { tool, args: sent, why }: Extract<Yield, { kind: "propose" }>, at: number): void {
+    const args = asSent(sent);
     const budget = Math.min(job.agent!.limits.stepTurns, spare(job, task, task.turns!.length));
     const gate = addTask(job, `Waiting for approval: ${tool}`, { kind: "gate", label: "Approval" });
     addStep(job, "Carry on after the decision", { label: "Continue", tools: task.tools, cap: task.cap, after: [gate.id], budget });
@@ -271,6 +326,7 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
   // Only the person who asked can decide. A yes sent again (the gateway did not hear back) gets the
   // same record, and a no after a yes still stops a write nobody has begun to run.
   function decide(command: DecideCommand, at: number): ActionRecord | null {
+    if (typeof command.approve !== "boolean") return null;
     const record = actionById(command.action);
     const job = record && jobById(record.job);
     if (!record || job?.agent?.owner !== command.owner) return null;
@@ -290,6 +346,7 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
   // begin is the gateway's claim on running the write: only one attempt gets the record back, and
   // only that attempt may say how it went. The same attempt asking again gets the same answer.
   function action(command: ActionCommand, at: number): ActionRecord | null {
+    if ((command.phase !== "begin" && command.phase !== "end") || !isString(command.attempt) || !isFlag(command.ok) || !(command.outcome === undefined || isString(command.outcome))) return null;
     const record = actionById(command.action);
     if (!record) return null;
     if (command.phase === "begin") {
