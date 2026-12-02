@@ -133,6 +133,7 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
   // log; a new orchestrator starts everyone's clock again when it takes over.
   const lastSeen = new Map<string, number>();
   let orchestratorTerm = -1;
+  let sweeping = false;
 
   function checkLeases(): void {
     if (off) return;
@@ -147,6 +148,13 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
       if (!worker.alive || Date.now() - lastSeen.get(worker.id)! <= leaseMs) continue;
       lastSeen.set(worker.id, Infinity);
       raft.submit({ type: "expire", worker: worker.id, at: Date.now() }).catch(() => lastSeen.delete(worker.id));
+    }
+    // Applying the log never reads a clock, so an agent job past its deadline, or a write left waiting
+    // too long, ends only when the orchestrator sends a sweep. One at a time; one that fails is sent
+    // again on a later tick.
+    if (!sweeping && queue.agentDue(Date.now())) {
+      sweeping = true;
+      raft.submit({ type: "sweep", at: Date.now() }).catch(() => {}).finally(() => (sweeping = false));
     }
   }
 

@@ -173,6 +173,57 @@ test("a step lost mid-way resumes on another board after its last committed turn
   assert.equal(q.turn("Q-03", "T-1", 3, { run: 2 }), true);
 });
 
+test("a proposed write waits at a gate no board can claim, and the person's yes runs it once", () => {
+  const q = testQueue();
+  q.elect("Q-01");
+  q.submit({ limits: { deadlineMs: 100_000 } });
+  q.claim("Q-02");
+  q.tick(10_000);
+  assert.equal(q.turn("Q-02", "T-1", 1, { yield: propose }), true);
+
+  const record = q.action("A-1");
+  assert.equal(record.status, "proposed");
+  assert.equal(record.gate, "T-2");
+  // The same arguments hash the same however their keys were ordered.
+  assert.equal(record.sha, sha('jira.update_issue\n{"key":"X-1","status":"Done"}'));
+  assert.equal(q.task("T-2")!.kind, "gate");
+  assert.deepEqual(q.task("T-3")!.after, ["T-2"]);
+  assert.equal(q.jobById("J-1")!.agent!.waitingSince, 10_000);
+  // The gate is the only task that could be claimed, and still nobody gets it.
+  assert.equal(q.claim("Q-02").task, null);
+  assert.equal(q.claim("Q-01").task, null);
+  assert.equal(q.queue.claimChangesState("Q-02"), false);
+
+  // The person takes a long time to decide, longer than the job's whole deadline.
+  q.tick(300_000);
+  assert.equal(q.queue.agentDue(310_000), false);
+  assert.equal(q.decide("A-1", true, "o_someone_else"), null);
+  assert.equal(q.decide("A-1", true)!.status, "approved");
+  // The gateway sent its yes again: the same record, nothing else changes.
+  assert.equal(q.decide("A-1", true)!.status, "approved");
+
+  assert.equal(q.begin("A-1", "a1")!.status, "executing");
+  // Once it is running, it is too late to say no.
+  assert.equal(q.decide("A-1", false), null);
+  assert.equal(q.begin("A-1", "a2"), null);
+  assert.equal(q.begin("A-1", "a1")!.attempt, "a1");
+  assert.equal(q.end("A-1", "a2", true, "Moved"), null);
+  q.tick(2_000);
+  assert.equal(q.end("A-1", "a1", true, "Moved X-1 to Done")!.status, "done");
+  assert.equal(q.end("A-1", "a1", true, "Moved X-1 to Done")!.status, "done");
+  assert.equal(q.task("T-2")!.status, "done");
+  assert.equal(q.jobById("J-1")!.agent!.waitedMs, 302_000);
+  assert.equal(q.jobById("J-1")!.agent!.waitingSince, null);
+
+  const continuation = q.claim("Q-02");
+  assert.equal(continuation.task!.id, "T-3");
+  assert.deepEqual(continuation.agent!.decision, { tool: "jira.update_issue", args: { status: "Done", key: "X-1" }, approved: true, outcome: "Done: Moved X-1 to Done" });
+  assert.deepEqual(continuation.agent!.history.map((step) => step.task), ["Work it out"]);
+  // Only 10 s of the 100 s deadline were used: the wait does not count.
+  assert.equal(q.turn("Q-02", "T-3", 1, { yield: final("Moved it.") }), true);
+  assert.equal(q.jobById("J-1")!.agent!.result, "Moved it.");
+});
+
 test("a write the person turns down finishes its gate, and the continuation is told no", () => {
   const q = testQueue();
   q.submit();
@@ -246,6 +297,85 @@ test("a job that uses up its turns fails and drops its unfinished steps", () => 
   assert.equal(q.task("T-1"), undefined);
   // The board is free for other work.
   assert.equal(q.queue.claimChangesState("Q-02"), false);
+});
+
+test("a job past its deadline fails on its next turn, or on a sweep if no turn comes", () => {
+  const q = testQueue();
+  q.submit({ limits: { deadlineMs: 60_000 } });
+  q.submit({ limits: { deadlineMs: 60_000 } });
+  q.claim("Q-02");
+  q.tick(30_000);
+  assert.equal(q.queue.agentDue(30_000), false);
+  assert.equal(q.turn("Q-02", "T-1", 1), true);
+  q.tick(31_000);
+  assert.equal(q.queue.agentDue(61_000), true);
+  assert.equal(q.turn("Q-02", "T-1", 2), false);
+  assert.equal(q.jobById("J-1")!.agent!.error, "It ran past its 1 minute limit.");
+
+  // Nobody is working on J-2, so only the orchestrator's sweep ends it.
+  assert.equal(q.jobById("J-2")!.doneAt, null);
+  q.sweep();
+  assert.equal(q.jobById("J-2")!.agent!.error, "It ran past its 1 minute limit.");
+  assert.equal(q.queue.agentDue(61_000), false);
+});
+
+test("a write left executing too long is marked uncertain, and the continuation is told to check", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: propose });
+  q.decide("A-1", true);
+  q.begin("A-1", "a1");
+  q.tick(120_000);
+  assert.equal(q.queue.agentDue(120_000), false);
+  q.tick(1);
+  assert.equal(q.queue.agentDue(120_001), true);
+  q.sweep();
+
+  assert.equal(q.action("A-1").status, "uncertain");
+  assert.equal(q.end("A-1", "a1", true, "Moved"), null);
+  assert.equal(q.queue.agentDue(120_001), false);
+  const continuation = q.claim("Q-02");
+  assert.equal(continuation.agent!.decision!.outcome, "Unknown: check the app before trying again.");
+  assert.equal(continuation.agent!.decision!.approved, true);
+});
+
+test("a write nobody decides on in a day, or approved and never run, is turned down and the job carries on", () => {
+  const DAY = 24 * 60 * 60_000;
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: propose });
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-4", 1, { yield: propose });
+  // The gateway that took this yes died before it began the write.
+  q.decide("A-2", true);
+
+  q.tick(DAY);
+  assert.equal(q.queue.agentDue(DAY), false);
+  q.sweep();
+  assert.equal(q.action("A-1").status, "proposed");
+  q.tick(1);
+  assert.equal(q.queue.agentDue(DAY + 1), true);
+  q.sweep();
+  assert.equal(q.queue.agentDue(DAY + 1), false);
+
+  for (const [id, gate] of [["A-1", "T-2"], ["A-2", "T-5"]]) {
+    assert.equal(q.action(id).status, "rejected");
+    assert.equal(q.action(id).outcome, "No decision in a day.");
+    assert.equal(q.task(gate)!.status, "done");
+  }
+  // Too late to say yes, or to start the approved write.
+  assert.equal(q.decide("A-1", true), null);
+  assert.equal(q.begin("A-2", "a1"), null);
+  const job = q.jobById("J-1")!;
+  assert.equal(job.agent!.waitingSince, null);
+  assert.equal(job.doneAt, null, "the day spent waiting does not count against the deadline");
+
+  const continuation = q.claim("Q-02");
+  assert.equal(continuation.task!.id, "T-3");
+  assert.deepEqual(continuation.agent!.decision, { tool: "jira.update_issue", args: { status: "Done", key: "X-1" }, approved: false, outcome: "No decision in a day." });
 });
 
 test("every step of a job is told when it was asked and from which time zone, the same on a part and after a takeover", () => {
@@ -381,6 +511,28 @@ test("steps split from one job each get their own turns, so parts running side b
   assert.equal(q.task("T-6")!.budget, 8);
 });
 
+test("the turn that answers is always taken, even past the deadline or the job's turns, and nothing else is", () => {
+  const q = testQueue();
+  q.submit({ limits: { deadlineMs: 60_000 } });
+  q.submit({ limits: { deadlineMs: 60_000 } });
+  q.claim("Q-02");
+  q.claim("Q-03");
+  q.tick(61_000);
+  assert.equal(q.turn("Q-02", "T-1", 1, { yield: final("Found it, late.") }), true);
+  assert.equal(q.jobById("J-1")!.agent!.result, "Found it, late.");
+  assert.equal(q.turn("Q-03", "T-2", 1, { yield: spawn("a", "b") }), false);
+  assert.equal(q.jobById("J-2")!.agent!.error, "It ran past its 1 minute limit.");
+
+  // A board that ignores its budget still gets to answer on the turn after it.
+  const late = testQueue();
+  late.submit({ limits: { turns: 2 } });
+  late.claim("Q-02");
+  late.turn("Q-02", "T-1", 1);
+  late.turn("Q-02", "T-1", 2);
+  assert.equal(late.turn("Q-02", "T-1", 3, { yield: final("All I have.") }), true);
+  assert.equal(late.jobById("J-1")!.agent!.result, "All I have.");
+});
+
 test("a board cannot take more than its step's turns, however many the job has left", () => {
   const q = testQueue();
   q.submit();
@@ -411,6 +563,16 @@ test("limits a request asks for are kept only as whole numbers from 1 up to the 
     for (let n = taken + 1; n <= 100; n++) if (nan.turn("Q-02", "T-1", n, { run })) taken = n;
   }
   assert.equal(taken, 12);
+});
+
+test("a deadline that is not a whole number of minutes is told in seconds", () => {
+  for (const [deadlineMs, said] of [[30_000, "30 second"], [90_000, "90 second"], [120_000, "2 minute"]] as const) {
+    const q = testQueue();
+    q.submit({ limits: { deadlineMs } });
+    q.tick(deadlineMs + 1);
+    q.sweep();
+    assert.equal(q.jobById("J-1")!.agent!.error, `It ran past its ${said} limit.`);
+  }
 });
 
 test("a heartbeat that is not a finite number is refused, so no NaN reaches the queue", () => {

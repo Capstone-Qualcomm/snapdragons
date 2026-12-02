@@ -463,6 +463,8 @@ export function createQueue() {
         return agents.decide(command as unknown as DecideCommand, at);
       case "action":
         return agents.action(command as unknown as ActionCommand, at);
+      case "sweep":
+        return agents.sweep(at);
       default:
         return null;
     }
@@ -491,6 +493,7 @@ export function createQueue() {
     apply,
     claimChangesState,
     state,
+    agentDue: agents.due,
     save: () => structuredClone(data),
     load: (saved: unknown) => {
       data = structuredClone(saved as Data);
