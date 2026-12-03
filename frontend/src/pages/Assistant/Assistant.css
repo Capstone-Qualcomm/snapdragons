@@ -757,3 +757,12 @@
   .breakdown li { grid-template-columns: 16px minmax(0, 1fr) auto; }
   .breakdown li .muted { grid-column: 2 / -1; }
 }
+
+.boards-strip { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); padding: var(--s3) var(--s4); border: 1px solid var(--rule); border-radius: var(--card-radius); background: var(--paper); }
+.boards-strip-title { margin: 0; }
+.boards-strip ul { display: flex; flex-wrap: wrap; gap: var(--s2); margin: 0; padding: 0; list-style: none; }
+.boards-strip li { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border: 1px solid var(--rule); border-radius: 999px; font-size: 0.875rem; }
+.boards-strip li.is-down { color: var(--muted, #777); }
+.boards-dot { width: 8px; height: 8px; border-radius: 50%; background: #1a7f4b; }
+.boards-strip li.is-down .boards-dot { background: #b3b3b3; }
+.is-preparing > .run-header, .is-preparing > .boards-strip { width: 100%; max-width: 820px; margin-inline: auto; box-sizing: border-box; }
