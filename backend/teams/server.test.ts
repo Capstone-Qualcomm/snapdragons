@@ -117,12 +117,18 @@ test("selects recent group mentions across pages and the latest inbound direct m
   const now = Date.now();
   const date = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
   const chats = [
-    { id: "group1", chatType: "group", topic: "Project", lastUpdatedDateTime: date(2) },
-    { id: "direct1", chatType: "oneOnOne", topic: null, lastUpdatedDateTime: date(1) },
+    { id: "old-chat", chatType: "group", topic: "Old", lastMessagePreview: { createdDateTime: new Date(now - 8 * 24 * 60 * 60_000).toISOString() } },
+    { id: "group1", chatType: "group", topic: "Project", lastMessagePreview: { createdDateTime: date(2) } },
+    { id: "direct1", chatType: "oneOnOne", topic: null, lastMessagePreview: { createdDateTime: date(1) } },
   ];
   let directPageRequests = 0;
   const graph = (url: URL) => {
-    if (url.pathname === "/v1.0/me/chats") return Response.json({ value: chats });
+    if (url.pathname === "/v1.0/me/chats") {
+      assert.equal(url.searchParams.get("$top"), "50");
+      assert.equal(url.searchParams.get("$expand"), "lastMessagePreview");
+      assert.equal(url.searchParams.get("$orderby"), "lastMessagePreview/createdDateTime desc");
+      return Response.json({ value: chats });
+    }
     if (url.pathname.endsWith("/group1/messages")) {
       if (url.searchParams.get("page") === "2") return Response.json({ value: [
         { id: "mention1", createdDateTime: date(30), from: { user: { id: "u2", displayName: "Jordan" } }, body: { content: "Hi <b>Sam</b>" }, mentions: [{ mentioned: { user: { id: "u1" } } }] },
@@ -158,6 +164,36 @@ test("selects recent group mentions across pages and the latest inbound direct m
     ["group1:mention1", "mention", "Jordan", "Hi Sam", "Project"],
   ]);
   assert.equal(directPageRequests, 1, "should not request older pages for a direct chat");
+});
+
+test("loads the 40 most recent chats by last-message preview and skips previews older than a week", async () => {
+  const now = Date.now();
+  const date = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+  const chats = [
+    ...Array.from({ length: 44 }, (_, index) => ({
+      id: `recent-${index}`,
+      chatType: index % 2 ? "group" : "oneOnOne",
+      topic: null,
+      lastMessagePreview: { createdDateTime: date(index) },
+    })),
+    { id: "old-chat", chatType: "group", topic: "Old", lastMessagePreview: { createdDateTime: new Date(now - 8 * 24 * 60 * 60_000).toISOString() } },
+  ];
+  const requested: string[] = [];
+  const { fetchImpl } = fakeMicrosoft((url) => {
+    if (url.pathname === "/v1.0/me/chats") return Response.json({ value: chats });
+    const messagePath = url.pathname.match(/\/me\/chats\/([^/]+)\/messages$/);
+    if (messagePath) {
+      requested.push(messagePath[1]);
+      return Response.json({ value: [] });
+    }
+    return undefined;
+  });
+  const base = await startServer(fetchImpl);
+  await connectTeams(base);
+
+  assert.equal((await fetch(base + "/api/teams/messages")).status, 200);
+  assert.deepEqual(requested, Array.from({ length: 40 }, (_, index) => `recent-${index}`));
+  assert.equal(requested.includes("old-chat"), false);
 });
 
 test("posts a message to the Teams chat that owns the selected message", async () => {

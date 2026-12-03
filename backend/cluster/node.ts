@@ -200,6 +200,11 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
       // The gateway reads these to draw the cluster.
       if (path === "/status") return send(res, 200, raft.status());
       if (path === "/state") return send(res, 200, queue.state());
+      if (path === "/reminders" && req.method === "GET") {
+        const sid = new URL(req.url ?? "/", "http://localhost").searchParams.get("sid") ?? "";
+        if (!/^[0-9a-f]{64}$/.test(sid)) return send(res, 400, { error: "A valid session is required." });
+        return send(res, 200, { reminders: queue.reminders(sid) });
+      }
       if (path === "/raft/vote") return send(res, 200, raft.handleVote((await readBody(req)) as never));
       if (path === "/raft/append") return send(res, 200, raft.handleAppend((await readBody(req)) as never));
       if (path === "/client") return send(res, 200, { result: await request(await readBody(req)) });

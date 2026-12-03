@@ -41,6 +41,9 @@ let jiraIssues: () => Response | Promise<Response>;
 let githubComment: (() => Promise<Response>) | undefined;
 let teamsPost: (() => Promise<Response>) | undefined;
 let posts: Array<{ path: string; body: unknown }>;
+let savedReminders: Array<{ id: string; source: string; messageId: string; title: string; from: string; url: string; dueAt: number; createdAt: number }>;
+let deferReminderReads: boolean;
+let pendingReminderReads: Array<(response: Response) => void>;
 // What the boards loaded in a refresh, by source; a source missing here falls back to the page's own list.
 let boardLists: Record<string, unknown>;
 let collects: string[];
@@ -64,6 +67,9 @@ beforeEach(() => {
   githubComment = undefined;
   teamsPost = undefined;
   posts = [];
+  savedReminders = [];
+  deferReminderReads = false;
+  pendingReminderReads = [];
   boardLists = {};
   collects = [];
   finishRefreshes = true;
@@ -88,11 +94,24 @@ beforeEach(() => {
         clusterState = idleCluster({ jobs: [{ id, name: "Morning refresh", queuedAt: now, doneAt: finishRefreshes ? now + 1 : null, nodes: finishRefreshes ? 2 : null }] });
         return Response.json({ job: { id } }, { status: 201 });
       }
+      if (path === "/api/cluster/reminders") {
+        const reminder = { ...body, id: `${body.source}:${body.messageId}`, createdAt: Date.now() } as typeof savedReminders[number];
+        savedReminders = [...savedReminders.filter((entry) => entry.id !== reminder.id), reminder];
+        return Response.json({ reminder });
+      }
+      if (path === "/api/cluster/reminders/clear") {
+        savedReminders = savedReminders.filter((entry) => entry.id !== body.id);
+        return Response.json({ cleared: true });
+      }
       if (path.endsWith("/comments") && githubComment) return githubComment();
       if (path === "/api/teams/messages/19%3Achat%40thread.v2%3Am1/message" && teamsPost) return teamsPost();
       return Response.json({ ok: true });
     }
     if (path === "/api/cluster/state") return Response.json(clusterState);
+    if (path === "/api/cluster/reminders") {
+      if (deferReminderReads) return new Promise((resolve) => pendingReminderReads.push(resolve));
+      return Response.json({ reminders: savedReminders });
+    }
     const source = path.match(/^\/api\/(\w+)\/connection$/)?.[1] as SourceName | undefined;
     if (source && sourceNames.includes(source)) return Response.json({ [source]: connections[source] });
     if (path === "/api/jira/issues") return jiraIssues();
@@ -217,6 +236,27 @@ describe("Today list", () => {
     expect(await screen.findByText("Message sent to Teams.")).toBeTruthy();
     expect(replyButton.hasAttribute("disabled")).toBe(false);
     expect(teamsRow.getByRole("button", { name: "Done" }).hasAttribute("disabled")).toBe(false);
+  });
+});
+
+describe("Today reminders", () => {
+  it("ignores a reminder-list read that finishes after a successful save", async () => {
+    deferReminderReads = true;
+    await openToday();
+    await waitFor(() => expect(pendingReminderReads.length).toBeGreaterThanOrEqual(2));
+
+    const messageRow = row("Can you look at the demo?");
+    fireEvent.click(within(messageRow).getByRole("button", { name: "Remind me" }));
+    fireEvent.click(within(messageRow).getByRole("button", { name: "In 1 hour" }));
+
+    const reminders = await screen.findByRole("region", { name: /Reminders/ });
+    expect(within(reminders).getByText("Can you look at the demo?")).toBeTruthy();
+    deferReminderReads = false;
+    await act(async () => {
+      for (const resolve of pendingReminderReads.splice(0)) resolve(Response.json({ reminders: [] }));
+    });
+
+    expect(within(reminders).getByText("Can you look at the demo?")).toBeTruthy();
   });
 });
 

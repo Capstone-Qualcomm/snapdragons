@@ -10,7 +10,7 @@ export type TeamsMessage = {
   url: string;
 };
 
-type GraphChat = { id?: unknown; chatType?: unknown; topic?: unknown; lastUpdatedDateTime?: unknown };
+type GraphChat = { id?: unknown; chatType?: unknown; topic?: unknown; lastMessagePreview?: { createdDateTime?: unknown } };
 type GraphChatMessage = {
   id?: unknown;
   createdDateTime?: unknown;
@@ -41,14 +41,16 @@ export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, 
     const accessToken = await getAccessToken();
     const chatsUrl = new URL(`${graphOrigin}/v1.0/me/chats`);
     chatsUrl.searchParams.set("$top", "50");
-    chatsUrl.searchParams.set("$select", "id,chatType,topic,lastUpdatedDateTime");
+    chatsUrl.searchParams.set("$select", "id,chatType,topic");
+    chatsUrl.searchParams.set("$expand", "lastMessagePreview");
+    chatsUrl.searchParams.set("$orderby", "lastMessagePreview/createdDateTime desc");
     const chatsResponse = await graph(chatsUrl, accessToken);
     if (!Array.isArray(chatsResponse.value)) throw new Error("Microsoft Graph returned an unexpected Teams chat list.");
     const since = Date.now() - lookbackMs;
     const chats = (chatsResponse.value as GraphChat[])
       .filter((chat) => typeof chat.id === "string" && (chat.chatType === "oneOnOne" || chat.chatType === "group"))
-      .filter((chat) => typeof chat.lastUpdatedDateTime !== "string" || Date.parse(chat.lastUpdatedDateTime) >= since)
-      .sort((a, b) => Date.parse(String(b.lastUpdatedDateTime ?? "")) - Date.parse(String(a.lastUpdatedDateTime ?? "")))
+      .filter((chat) => typeof chat.lastMessagePreview?.createdDateTime !== "string" || Date.parse(chat.lastMessagePreview.createdDateTime) >= since)
+      .sort((a, b) => Date.parse(String(b.lastMessagePreview?.createdDateTime ?? "")) - Date.parse(String(a.lastMessagePreview?.createdDateTime ?? "")))
       .slice(0, maxChats);
 
     const messages: TeamsMessage[] = [];
