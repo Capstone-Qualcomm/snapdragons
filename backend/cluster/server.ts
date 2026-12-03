@@ -507,7 +507,7 @@ export function createClusterServer(options: ServerOptions = {}) {
         if (link) {
           try { const parsed = new URL(link); if (parsed.protocol === "https:") safeUrl = parsed.toString(); } catch {}
         }
-        if (!(source === "slack" || source === "outlook" || source === "teams") || !messageId || messageId.length > 1000 || !title || title.length > 600 || from.length > 200 || (link && !safeUrl) || typeof dueAt !== "number" || !Number.isFinite(dueAt) || dueAt < Date.now() + 10_000 || dueAt > Date.now() + 365 * 24 * 60 * 60_000) {
+        if (!(source === "slack" || source === "outlook" || source === "teams") || !messageId || messageId.length > 1000 || !title || title.length > 600 || from.length > 200 || (link && !safeUrl) || typeof dueAt !== "number" || !Number.isFinite(dueAt) || dueAt < Date.now() + 1_000 || dueAt > Date.now() + 365 * 24 * 60 * 60_000) {
           return send(res, 400, { error: "Choose a supported message and a reminder time in the next year." });
         }
         const id = `${source}:${messageId}`;

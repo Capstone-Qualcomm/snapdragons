@@ -18,6 +18,7 @@ type Reminder = { id: string; title: string; from: string; url: string; dueAt: n
 function ReminderAlert() {
   const [due, setDue] = useState<Reminder | null>(null);
   const notified = useRef(new Map<string, number>());
+  const dueTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     async function check() {
@@ -33,15 +34,23 @@ function ReminderAlert() {
           notified.current.set(next.id, next.dueAt);
           return next;
         });
+        if (dueTimer.current) clearTimeout(dueTimer.current);
+        const upcoming = result.reminders
+          .filter((reminder) => reminder.dueAt > Date.now() && notified.current.get(reminder.id) !== reminder.dueAt)
+          .sort((a, b) => a.dueAt - b.dueAt)[0];
+        if (upcoming) dueTimer.current = setTimeout(() => void check(), upcoming.dueAt - Date.now());
       } catch {
         // A later poll retries when the boards are temporarily unavailable.
       }
     }
     void check();
     const timer = setInterval(() => void check(), 30_000);
+    window.addEventListener("reminders-updated", check);
     document.addEventListener("visibilitychange", check);
     return () => {
       clearInterval(timer);
+      if (dueTimer.current) clearTimeout(dueTimer.current);
+      window.removeEventListener("reminders-updated", check);
       document.removeEventListener("visibilitychange", check);
     };
   }, []);

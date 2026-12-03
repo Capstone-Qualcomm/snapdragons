@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "../../components/Icon";
 import { RelativeTime, SkeletonRows, SourceLogo } from "../../components/ui";
 import { api } from "../../lib/api";
@@ -66,14 +66,24 @@ export type Reminder = { id: string; source: "slack" | "outlook" | "teams"; mess
 
 function ReminderMenu({ label, onSelect }: { label: string; onSelect: (dueAt: number) => void }) {
   const [open, setOpen] = useState(false);
+  const menu = useRef<HTMLSpanElement>(null);
   const now = Date.now();
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
   tomorrow.setHours(9, 0, 0, 0);
+  useEffect(() => {
+    if (!open) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menu.current?.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, [open]);
   return (
-    <span className="remind-menu">
+    <span className="remind-menu" ref={menu}>
       <button className="button small" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{label}</button>
       {open && <span className="remind-options" role="group" aria-label="Choose reminder time">
+        <button type="button" onClick={() => { onSelect(Date.now() + 5_000); setOpen(false); }}>In 5 seconds <span className="remind-demo-label">(demo)</span></button>
         <button type="button" onClick={() => { onSelect(now + 60 * 60_000); setOpen(false); }}>In 1 hour</button>
         <button type="button" onClick={() => { onSelect(now + 3 * 60 * 60_000); setOpen(false); }}>In 3 hours</button>
         <button type="button" onClick={() => { onSelect(tomorrow.getTime()); setOpen(false); }}>Tomorrow at 9 AM</button>

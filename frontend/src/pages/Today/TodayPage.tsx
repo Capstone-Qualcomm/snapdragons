@@ -59,6 +59,7 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
         dueAt,
       });
       setReminders((current) => [...current.filter((reminder) => reminder.id !== result.reminder.id), result.reminder]);
+      window.dispatchEvent(new Event("reminders-updated"));
     } catch (cause) { setReminderError((cause as Error).message); }
   }, []);
 
@@ -67,6 +68,7 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
     try {
       await api("/api/cluster/reminders/clear", { id });
       setReminders((current) => current.filter((reminder) => reminder.id !== id));
+      window.dispatchEvent(new Event("reminders-updated"));
     } catch (cause) { setReminderError((cause as Error).message); }
   }, []);
 
@@ -80,6 +82,7 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
     try {
       const result = await api<{ reminder: Reminder }>("/api/cluster/reminders", { ...reminder, dueAt });
       setReminders((current) => current.map((entry) => entry.id === reminder.id ? result.reminder : entry));
+      window.dispatchEvent(new Event("reminders-updated"));
     } catch (cause) { setReminderError((cause as Error).message); }
   }, []);
 
