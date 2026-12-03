@@ -71,6 +71,8 @@ The model runs on GCP. The gateway signs in with the service account in `GCP_AI_
 | GET | `/api/cluster/state` | The queue, recent jobs and events, and each node's Raft status |
 | POST | `/api/cluster/refresh` | Queue one morning refresh: a fetch for each of Jira, Slack, GitHub, Outlook and Teams, then a ranking step that waits for them |
 | POST | `/api/cluster/refresh/:job/:source` | The list the boards loaded from one source in that refresh, for the browser that asked for it |
+| GET/POST | `/api/cluster/reminders` | Read or save reminders for the current browser session; each session is limited to 100 reminders and the replicated queue to 10,000 total. Saves and clears prune reminders older than 180 days or more than 30 days past due |
+| POST | `/api/cluster/reminders/clear` | `{ "id": "teams:<message-id>" }` clears a reminder |
 | POST | `/api/today/rank` | Rank up to 2,000 Today items for a connected browser session; the gateway compares leading items across batches of at most 100, interleaves the remainder by within-batch rank, and limits each session to six requests per minute |
 | POST | `/api/cluster/auto` | `{ "on": true }` starts the next refresh shortly after each one finishes |
 | POST | `/api/cluster/nodes` | Add the next unused node, up to six. With every node down, start the saved members again |

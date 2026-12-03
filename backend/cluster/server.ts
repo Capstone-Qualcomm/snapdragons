@@ -513,7 +513,8 @@ export function createClusterServer(options: ServerOptions = {}) {
         const id = `${source}:${messageId}`;
         const existing = (await remindersFor(sid)).find((reminder) => reminder.id === id);
         const reminder: Reminder = { id, source, messageId, title, from, url: safeUrl, dueAt, createdAt: existing?.createdAt ?? Date.now() };
-        await clusterRequest({ type: "reminder-save", sid, reminder });
+        const saved = await clusterRequest({ type: "reminder-save", sid, reminder });
+        if (saved === false) return send(res, 409, { error: "Reminder limit reached. Clear older reminders before adding another." });
         return send(res, 200, { reminder });
       }
       if (post && url.pathname === "/api/cluster/reminders/clear") {

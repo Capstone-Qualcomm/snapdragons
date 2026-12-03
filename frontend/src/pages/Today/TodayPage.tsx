@@ -39,11 +39,13 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
   const [handledOutlookIds, setHandledOutlookIds] = useState<Set<string>>(() => new Set());
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [reminderError, setReminderError] = useState("");
+  const reminderRevision = useRef(0);
   const lastRefreshAt = useRef(Date.now());
 
   const loadReminders = useCallback(async () => {
+    const revision = ++reminderRevision.current;
     const result = await api<{ reminders: Reminder[] }>("/api/cluster/reminders");
-    setReminders(result.reminders);
+    if (revision === reminderRevision.current) setReminders(result.reminders);
   }, []);
 
   const saveReminder = useCallback(async (item: Item, dueAt: number) => {
@@ -58,6 +60,7 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
         url: item.data.url,
         dueAt,
       });
+      reminderRevision.current++;
       setReminders((current) => [...current.filter((reminder) => reminder.id !== result.reminder.id), result.reminder]);
       window.dispatchEvent(new Event("reminders-updated"));
     } catch (cause) { setReminderError((cause as Error).message); }
@@ -67,6 +70,7 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
     setReminderError("");
     try {
       await api("/api/cluster/reminders/clear", { id });
+      reminderRevision.current++;
       setReminders((current) => current.filter((reminder) => reminder.id !== id));
       window.dispatchEvent(new Event("reminders-updated"));
     } catch (cause) { setReminderError((cause as Error).message); }
@@ -81,6 +85,7 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
     setReminderError("");
     try {
       const result = await api<{ reminder: Reminder }>("/api/cluster/reminders", { ...reminder, dueAt });
+      reminderRevision.current++;
       setReminders((current) => current.map((entry) => entry.id === reminder.id ? result.reminder : entry));
       window.dispatchEvent(new Event("reminders-updated"));
     } catch (cause) { setReminderError((cause as Error).message); }
