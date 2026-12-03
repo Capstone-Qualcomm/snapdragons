@@ -25,6 +25,22 @@
 .outlook-action-error { color: var(--fail); }
 .outlook-action-status { color: var(--live); }
 
+.remind-menu { position: relative; }
+.remind-options { position: absolute; z-index: 5; top: calc(100% + 4px); right: 0; display: grid; min-width: 150px; padding: 4px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--paper); box-shadow: var(--shadow); }
+.remind-options button { padding: 7px 9px; border: 0; border-radius: 5px; background: transparent; color: var(--ink); text-align: left; cursor: pointer; white-space: nowrap; }
+.remind-options button:hover { background: var(--canvas); }
+.reminders { margin-top: var(--s4); padding: var(--s4); border: 1px solid var(--rule); border-radius: var(--card-radius); background: var(--paper); }
+.reminders h3 { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s3); font-size: 14px; }
+.reminders ul { display: grid; gap: var(--s2); margin: 0; padding: 0; list-style: none; }
+.reminders li { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.reminder-due { min-width: 148px; color: var(--ink-soft); font-size: 12px; }
+.reminder-copy { display: grid; flex: 1; min-width: 0; gap: 2px; }
+.reminder-copy strong, .reminder-copy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reminder-copy span { color: var(--ink-soft); font-size: 12px; }
+.reminder-alert { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s4); border: 1px solid var(--ember); border-radius: var(--radius); background: var(--ember-wash); }
+.reminder-alert a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reminder-alert button { margin-left: auto; border: 0; background: transparent; color: inherit; font-size: 20px; cursor: pointer; }
+
 .source-cell {
   display: inline-flex;
   align-items: center;

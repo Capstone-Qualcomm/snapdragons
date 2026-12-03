@@ -14,6 +14,7 @@ import { fileStorage } from "./node.ts";
 import { demoSample, serveDemo } from "./services.ts";
 import type { Persisted } from "./raft.ts";
 import { describeScenarios, scenarioById } from "./scenarios/index.ts";
+import type { Reminder } from "./queue.ts";
 
 // The gateway between the app and the cluster. It holds no queue of its
 // own: it starts and stops the node processes, asks each node for its Raft
@@ -329,6 +330,17 @@ export function createClusterServer(options: ServerOptions = {}) {
     return (reading ??= readState().finally(() => (reading = null)));
   }
 
+  async function remindersFor(sid: string): Promise<Reminder[]> {
+    const nodes = await statuses();
+    const newest = Math.max(-1, ...nodes.map((node) => node.commitIndex));
+    const source = boards
+      ? nodes.filter((node) => node.commitIndex === newest).sort((a, b) => (answeredIn.get(a.id) ?? Infinity) - (answeredIn.get(b.id) ?? Infinity))[0]
+      : nodes.find((node) => node.role === "orchestrator") ?? [...nodes].sort((a, b) => b.commitIndex - a.commitIndex)[0];
+    if (!source) throw new Error("The boards are not reachable right now.");
+    const result = await nodeJson<{ reminders: Reminder[] }>(source.id, `/reminders?sid=${sid}`, undefined, boards ? 10_000 : statusMs);
+    return result.reminders;
+  }
+
   async function readState() {
     const nodes = await statuses();
     const orchestrator = orchestratorOf(nodes);
@@ -473,6 +485,47 @@ export function createClusterServer(options: ServerOptions = {}) {
         const state = await clusterState();
         const sid = req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
         return send(res, 200, hidePrivateJobs(state, owners, sid));
+      }
+      if (req.method === "GET" && url.pathname === "/api/cluster/reminders") {
+        const sid = req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
+        if (!sid || !hasConnectedSession(sid)) return send(res, 401, { error: "Connect a source before saving reminders." });
+        return send(res, 200, { reminders: await remindersFor(sid) });
+      }
+      if (post && url.pathname === "/api/cluster/reminders") {
+        if (req.headers.origin !== new URL(appUrl).origin) return send(res, 403, { error: "This request must come from the application." });
+        const sid = req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
+        if (!sid || !hasConnectedSession(sid)) return send(res, 401, { error: "Connect a source before saving reminders." });
+        let body: Record<string, unknown>;
+        try { body = await readBody(req, 10_000); } catch { return send(res, 400, { error: "Invalid reminder." }); }
+        const source = body.source;
+        const messageId = typeof body.messageId === "string" ? body.messageId.trim() : "";
+        const title = typeof body.title === "string" ? body.title.trim() : "";
+        const from = typeof body.from === "string" ? body.from.trim() : "";
+        const link = typeof body.url === "string" ? body.url : "";
+        const dueAt = body.dueAt;
+        let safeUrl = "";
+        if (link) {
+          try { const parsed = new URL(link); if (parsed.protocol === "https:") safeUrl = parsed.toString(); } catch {}
+        }
+        if (!(source === "slack" || source === "outlook" || source === "teams") || !messageId || messageId.length > 1000 || !title || title.length > 600 || from.length > 200 || (link && !safeUrl) || typeof dueAt !== "number" || !Number.isFinite(dueAt) || dueAt < Date.now() + 10_000 || dueAt > Date.now() + 365 * 24 * 60 * 60_000) {
+          return send(res, 400, { error: "Choose a supported message and a reminder time in the next year." });
+        }
+        const id = `${source}:${messageId}`;
+        const existing = (await remindersFor(sid)).find((reminder) => reminder.id === id);
+        const reminder: Reminder = { id, source, messageId, title, from, url: safeUrl, dueAt, createdAt: existing?.createdAt ?? Date.now() };
+        await clusterRequest({ type: "reminder-save", sid, reminder });
+        return send(res, 200, { reminder });
+      }
+      if (post && url.pathname === "/api/cluster/reminders/clear") {
+        if (req.headers.origin !== new URL(appUrl).origin) return send(res, 403, { error: "This request must come from the application." });
+        const sid = req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
+        if (!sid || !hasConnectedSession(sid)) return send(res, 401, { error: "Connect a source before changing reminders." });
+        let body: Record<string, unknown>;
+        try { body = await readBody(req, 2_000); } catch { return send(res, 400, { error: "Invalid reminder." }); }
+        const id = typeof body.id === "string" ? body.id : "";
+        if (!id || id.length > 1200) return send(res, 400, { error: "Choose a reminder to clear." });
+        await clusterRequest({ type: "reminder-clear", sid, reminderId: id });
+        return send(res, 200, { cleared: true });
       }
       if (req.method === "GET" && url.pathname === "/api/cluster/join") {
         const id = url.searchParams.get("id") ?? "";
