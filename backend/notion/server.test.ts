@@ -39,7 +39,7 @@ test("returns shared page content only from the page content route", async () =>
   const fetchImpl: typeof fetch = async (input) => {
     const url = new URL(String(input));
     if (url.pathname === "/v1/oauth/token") return Response.json({ access_token: "token", refresh_token: "refresh", workspace_id: "w1", workspace_name: "Research" });
-    if (url.pathname === "/v1/search") return Response.json({ results: [{ object: "page", id: "p1", url: "https://notion.so/p1", last_edited_time: "2026-01-01", properties: { title: { type: "title", title: [{ plain_text: "Notes" }] } }] });
+    if (url.pathname === "/v1/search") return Response.json({ results: [{ object: "page", id: "p1", url: "https://notion.so/p1", last_edited_time: "2026-01-01", properties: { title: { type: "title", title: [{ plain_text: "Notes" }] } } }] });
     if (url.pathname === "/v1/blocks/p1/children") return Response.json({ results: [{ type: "paragraph", paragraph: { rich_text: [{ plain_text: "Private page text" }] } }] });
     throw new Error(`Unexpected Notion request: ${url}`);
   };
