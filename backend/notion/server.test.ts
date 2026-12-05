@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { once } from "node:events";
-import { afterEach, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import { createNotionServer } from "./server.ts";
 
-process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "snapdragons-notion-"));
+const dataDir = mkdtempSync(join(tmpdir(), "snapdragons-notion-"));
+process.env.DATA_DIR = dataDir;
 let cookie = "";
 async function fetch(input: string | URL | Request, init: RequestInit = {}) {
   const response = await globalThis.fetch(input, { ...init, headers: { ...init.headers, cookie } });
@@ -25,6 +26,7 @@ afterEach(async () => {
   await Promise.all([...servers].map((server) => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))));
   servers.clear(); cookie = "";
 });
+after(() => rmSync(dataDir, { recursive: true, force: true }));
 
 test("redirects Notion OAuth start to authorization with a state", async () => {
   const base = await startServer();
