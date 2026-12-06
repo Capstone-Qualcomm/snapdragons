@@ -181,6 +181,8 @@ function helpers(children: NonNullable<AgentContext["children"]>): string[] {
 function decided({ tool, args, approved, outcome, unknown }: NonNullable<AgentContext["decision"]>, manifest: ToolSpec[]): string[] {
   const proposal = [`You proposed ${toolName(tool, manifest)} with these arguments:`, data({ from: "proposal" }, JSON.stringify(args))];
   if (!approved) return ["## What happened to your proposal", ...proposal, "The person said no, so nothing was changed. Do not propose it again: finish without it, or another way if their request still needs one."];
+  // The app may have made the change: proposing it again could make it twice.
+  if (unknown) return ["## What happened to your proposal", ...proposal, "The person approved it, but no clear answer came back, so it may or may not have been done. What came back:", data({ tool: toolName(tool, manifest) }, outcome), "Do not propose it again, since it may already be done. Carry on with the request, and in your answer tell the person it may or may not have happened and that they should check the app before asking for it again."];
   return ["## What happened to your proposal", ...proposal, "The person approved it. What happened:", data({ tool: toolName(tool, manifest) }, outcome), "Carry on with the request. In your answer, tell the person what was done; if it failed or the result is unclear, say so rather than proposing it again."];
 }
 

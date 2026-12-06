@@ -227,6 +227,46 @@ test("jira.update_issue changes the fields, then the status, and says which part
   assert.deepEqual(await failWrite("jira.update_issue", { key: "APP-12", transitionId: "31" }, "refuse", 1), { ok: false, text: "Nothing changed on APP-12: The app said no.", seen: [{ transitionId: "31" }] });
 });
 
+test("jira.update_issue with no clear answer stops there, and says exactly which part may have been made", async () => {
+  const args = { key: "APP-12", transitionId: "31", storyPointEstimate: 5 };
+  // The fields were set; the move was sent and nothing clear came back.
+  assert.deepEqual(await failWrite("jira.update_issue", args, "closed", 2), { ok: null, text: "Updated APP-12: set story points to 5. Whether transition 31 was made is unknown: check Jira. The Jira backend could not be reached.", seen: [{ storyPointEstimate: 5 }, { transitionId: "31" }] });
+  // The fields may or may not have changed, so the move is not sent after them.
+  assert.deepEqual(await failWrite("jira.update_issue", args, "5xx", 1), { ok: null, text: "Whether APP-12 was changed is unknown: check Jira. The app is busy.", seen: [{ storyPointEstimate: 5 }] });
+  assert.deepEqual(await failWrite("jira.update_issue", { key: "APP-12", transitionId: "31" }, "garbled", 1), { ok: null, text: "Whether transition 31 was made on APP-12 is unknown: check Jira. Jira answered with something other than JSON.", seen: [{ transitionId: "31" }] });
+});
+
+test("every write the source refuses is failed, and every write sent without a clear answer is unknown, sent once", async () => {
+  for (const write of WRITES) {
+    const refused = await failWrite(write.tool, write.args, "refuse");
+    assert.deepEqual([refused.ok, refused.seen.length], [false, 1], `${write.tool} refused`);
+    assert.match(refused.text, /The app said no\.$/, `${write.tool} refused`);
+    for (const failure of UNCLEAR) {
+      const unclear = await failWrite(write.tool, write.args, failure);
+      assert.deepEqual([unclear.ok, unclear.seen.length], [null, 1], `${write.tool} ${failure}`);
+      assert.match(unclear.text, /^Whether .+ is unknown: check (Jira|GitHub|Slack|Outlook|Teams)\. /, `${write.tool} ${failure}`);
+    }
+  }
+});
+
+test("a write that never left, or never reached a source, is failed: nothing was sent", async () => {
+  const source = await fakeSource(200, { ok: true });
+  for (const [name, args] of [["slack.send", { id: "not-an-id", text: "hi" }], ["outlook.reply", { id: "AAMk?x=1", comment: "hi" }], ["teams.send", { id: "19:abc@thread.v2", text: "hi" }], ["github.comment", { repository: "acme", number: 7, body: "x" }], ["jira.update_issue", { key: "app-12", description: "x" }], ["jira.create_issue", { projectKey: "1APP", summary: "s", description: "d" }]] as const) {
+    assert.equal((await runTool(name, args, source.ctx)).ok, false, name);
+  }
+  assert.deepEqual(source.seen, []);
+  // The connection was refused, so the request never went out: a port that was just closed.
+  const closed = createServer();
+  await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(closed.address() as AddressInfo).port}`;
+  await new Promise((resolve) => closed.close(resolve));
+  assert.deepEqual(await runTool("slack.send", { id: "C0123ABC:1712345678.000100", text: "hi" }, { fetchSource: fetchAs(SID, () => url, APP) }), { ok: false, text: "The Slack backend could not be reached." });
+});
+
+test("a read with no clear answer is just a failed read", async () => {
+  for (const [status, body] of [[503, { error: "Busy." }], [200, "<html>"]] as const) assert.equal((await run("slack.messages", {}, status, body)).ok, false);
+});
+
 test("a source slower than the time it is given is not waited on", async () => {
   const silent = createServer(() => {});
   servers.push(silent);
