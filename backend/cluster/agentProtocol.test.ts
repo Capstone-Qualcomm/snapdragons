@@ -134,6 +134,32 @@ test("older observations are cut to 600 characters and the last three turns stay
   assert.equal(brief.match(/x{10,}/)![0].length, 593, "earlier steps' results are cut as old");
 });
 
+const RELATIVE = '"Today", "this week" and "yesterday" in the request mean relative to that.';
+const whenOf = (brief: string) => brief.match(/## When\n(.*)/)![1];
+
+test("the brief says when the person asked, in their time zone, or in UTC when it has none this board knows", () => {
+  const said = (timeZone?: string) => whenOf(buildMessages(context({ timeZone }), [], MANIFEST, { lastTurn: false })[1].content);
+  assert.equal(said("America/Chicago"), `The person asked on Monday 30 November 2026 at 14:05, their time (America/Chicago). ${RELATIVE}`);
+  // Half an hour off UTC, and already the next day there.
+  assert.equal(said("Asia/Kolkata"), `The person asked on Tuesday 1 December 2026 at 01:35, their time (Asia/Kolkata). ${RELATIVE}`);
+  assert.equal(said(), `The person asked on Monday 30 November 2026 at 20:05 UTC. ${RELATIVE}`);
+  assert.equal(said("Mars/Olympus_Mons"), said(), "a zone this board's ICU data does not know is said in UTC");
+  // Midnight is 00, not 24.
+  assert.match(whenOf(buildMessages(context({ askedAt: Date.UTC(2026, 10, 30, 6, 5), timeZone: "America/Chicago" }), [], MANIFEST, { lastTurn: false })[1].content), / at 00:05, their time/);
+});
+
+test("the When section sits right before the request, for the main line, a part and a continuation alike, and is built the same every time", () => {
+  const history = [{ task: "T-1", turns: [turn(1, {})] }];
+  const children = [{ label: "Jira", goal: "List my issues.", answer: "Three issues are blocked." }];
+  const briefs = [context(), child(), context({ history, children })].map((step) => buildMessages({ ...step, timeZone: "America/Chicago" }, [], MANIFEST, { lastTurn: false })[1].content);
+  for (const brief of briefs) {
+    assert.match(brief, /\n## When\nThe person asked on Monday 30 November 2026 at 14:05, their time \(America\/Chicago\)\. .*\n\n## The person's (whole )?request/);
+    assert.ok(brief.indexOf("## When") > brief.indexOf("## Tools"));
+  }
+  const twice = () => buildMessages(context({ timeZone: "Asia/Kolkata", history, children }), [turn(1, {})], MANIFEST, { lastTurn: true });
+  assert.deepEqual(twice(), twice());
+});
+
 test("cut marks where text was cut and stays within its limit, and turnSha hashes reply and observation", () => {
   assert.equal(cut("short", 10), "short");
   assert.equal(cut("x".repeat(20), 10), "xxx… [cut]");

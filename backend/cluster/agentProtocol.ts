@@ -182,6 +182,35 @@ function decided({ tool, args, approved, outcome, unknown }: NonNullable<AgentCo
   return ["## What happened to your proposal", ...proposal, "The person approved it. What happened:", data({ tool: toolName(tool, manifest) }, outcome), "Carry on with the request. In your answer, tell the person what was done; if it failed or the result is unclear, say so rather than proposing it again."];
 }
 
+// The fields of the time the person asked, named one by one and put together from formatToParts, so
+// the words do not hang on a locale's default pattern. hourCycle h23, so midnight reads 00:05, not 24:05.
+const WHEN_FIELDS: Intl.DateTimeFormatOptions = { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+
+// The time zone named and a formatter for it, or UTC with none when there is no zone or this board's
+// ICU data does not know it.
+function clockFor(timeZone: string | undefined): { zone: string | null; format: Intl.DateTimeFormat } {
+  if (timeZone !== undefined) {
+    try {
+      return { zone: timeZone, format: new Intl.DateTimeFormat("en-US", { ...WHEN_FIELDS, timeZone }) };
+    } catch {
+      // An unknown zone: said in UTC below.
+    }
+  }
+  return { zone: null, format: new Intl.DateTimeFormat("en-US", { ...WHEN_FIELDS, timeZone: "UTC" }) };
+}
+
+// When the person asked, so "today" and "this week" can be checked against the dates tools return.
+// Only when it was asked, not the time of each turn: a job lasts minutes, and the request was meant then.
+function when({ askedAt, timeZone }: AgentContext): string[] {
+  const { zone, format } = clockFor(timeZone);
+  const part = Object.fromEntries(format.formatToParts(askedAt).map(({ type, value }) => [type, value]));
+  const time = `${part.hour}:${part.minute}`;
+  return [
+    "## When",
+    `The person asked on ${part.weekday} ${part.day} ${part.month} ${part.year} at ${zone ? `${time}, their time (${zone})` : `${time} UTC`}. "Today", "this week" and "yesterday" in the request mean relative to that.`,
+  ];
+}
+
 // The first user message: what to do, how to reply, the rules and the tools, then the request
 // itself and whatever this step was waiting on, last, where the model reads it most closely.
 function brief(context: AgentContext, tools: ToolSpec[], manifest: ToolSpec[]): string {
@@ -203,6 +232,8 @@ function brief(context: AgentContext, tools: ToolSpec[], manifest: ToolSpec[]): 
     "",
     "## Tools",
     ...toolList(reads, writes),
+    "",
+    ...when(context),
     "",
     context.goal === null ? "## The person's request" : "## The person's whole request (for context only: other workers do the rest)",
     context.prompt,
