@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, test } from "node:test";
+import { afterEach, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createClusterServer, hidePrivateJobs, REFRESH } from "./server.ts";
+import { TOOLS } from "./agentTools.ts";
+import { createQueue } from "./queue.ts";
+import { createClusterServer, hidePrivateJobs, ownerOf, REFRESH } from "./server.ts";
 import { ITEMS } from "./worker.ts";
 
 // This machine's address on a network, if it has one.
@@ -228,7 +230,243 @@ test("a question about your own work shows only to the browser that asked", () =
   }
 });
 
+// Agent jobs. The gateway runs against the real queue behind a one-node stand-in for the cluster, and
+// stand-in source backends. A test plays the board: it claims a step and ends it the way the loop would.
+
+const MINE = "ab".repeat(32);
+const THEIRS = "cd".repeat(32);
+// A browser that never connected a source.
+const STRANGER = "ef".repeat(32);
+const APP = "http://app.test";
+
+// The two browsers have connected Slack, as the source backends save it.
+const sessionsDir = mkdtempSync(join(tmpdir(), "agent-sessions-"));
+writeFileSync(join(sessionsDir, "slack-sessions.json"), JSON.stringify({ [MINE]: { connected: true }, [THEIRS]: { connected: true } }));
+process.env.DATA_DIR = sessionsDir;
+
 const listen = (server: Server, host = "127.0.0.1") => new Promise<void>((resolve) => server.listen(0, host, resolve));
+const urlOf = (server: Server) => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+type Seen = { method: string; path: string; sid: string | null; origin?: string; body: string };
+
+// Stand-in source backends. Those named in on (Slack and Jira unless a test says otherwise) say they are
+// connected and on, the rest that they are off. Every call but the connection check is recorded. holdSlack
+// keeps Slack's answers back until released. A source named in hang never answers its connection check.
+async function startSources(hang?: string, sourcesOn = ["slack", "jira"]) {
+  const seen: Seen[] = [];
+  const answers: Record<string, unknown> = {
+    "GET /api/slack/messages": { messages: [{ id: "C0123ABC:1712345678.000100", kind: "dm", from: "Priya", where: "Direct message", text: "Can you come to the review?", sentAt: "2026-11-29T09:30:00.000Z" }] },
+    "GET /api/jira/issues": { issues: [] },
+  };
+  let held: Promise<void> | null = null;
+  let release = () => {};
+  const urls: Record<string, string> = {};
+  for (const source of ["jira", "slack", "github", "outlook", "teams", "notion"]) {
+    const on = sourcesOn.includes(source);
+    const server = createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      res.setHeader("Content-Type", "application/json");
+      if (req.url === `/api/${source}/connection`) {
+        if (source === hang) return;
+        return res.end(JSON.stringify({ [source]: { configured: true, connected: on, enabled: on } }));
+      }
+      seen.push({ method: req.method!, path: req.url!, sid: req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1] ?? null, origin: req.headers.origin, body });
+      if (source === "slack" && held) await held;
+      res.end(JSON.stringify(answers[`${req.method} ${req.url}`] ?? { ok: true }));
+    });
+    servers.add(server);
+    await listen(server);
+    urls[source] = urlOf(server);
+  }
+  const holdSlack = () => {
+    held = new Promise<void>((resolve) => (release = () => { held = null; resolve(); }));
+  };
+  return { seen, urls, holdSlack, release: () => release(), posts: () => seen.filter((request) => request.method === "POST") };
+}
+
+// The real queue behind a node that answers as the only orchestrator and applies each command as it comes,
+// as the orchestrator does once it commits. before sees each command first, so a test can stage a race; when
+// it says "lost", the command is applied and its answer never arrives, as when the orchestrator dies just then.
+// reset starts the cluster over with an empty queue. While down is set the node answers nothing, and while
+// old is set it answers as a node from before agent jobs, whose state has no actions. beforeAgent runs as
+// the gateway asks for a job's run, so a test can change the queue between the gateway's two reads.
+// requests are the paths the gateway asked for, in order.
+type Before = (command: Record<string, unknown>, apply: (command: Record<string, unknown>) => any) => void | "lost";
+async function startQueueNode(port: number, before: Before = () => {}) {
+  let queue = createQueue();
+  const control = { down: false, old: false, beforeAgent: () => {} };
+  const requests: string[] = [];
+  const apply = (command: Record<string, unknown>): any => JSON.parse(JSON.stringify(queue.apply({ ...command, at: Date.now() } as never) ?? null));
+  const node = createServer(async (req, res) => {
+    if (control.down) return res.destroy();
+    requests.push(req.url!);
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/status") return res.end(JSON.stringify({ id: "Q-01", role: "orchestrator", term: 1, orchestrator: "Q-01", votedFor: "Q-01", votes: ["Q-01"], members: ["Q-01"], commitIndex: 1, lastIndex: 1 }));
+    if (req.url === "/state") {
+      const { actions, ...state } = queue.state();
+      return res.end(JSON.stringify(control.old ? state : { ...state, actions }));
+    }
+    const agentJob = req.url!.match(/^\/agent\/(J-\d+)$/);
+    if (agentJob) {
+      control.beforeAgent();
+      const detail = queue.agentJob(agentJob[1]);
+      res.statusCode = detail ? 200 : 404;
+      return res.end(JSON.stringify(detail ?? { error: "No such agent job." }));
+    }
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const command = JSON.parse(body);
+    if (before(command, apply) === "lost") {
+      apply(command);
+      return res.destroy();
+    }
+    res.end(JSON.stringify({ result: apply(command) }));
+  });
+  servers.add(node);
+  await new Promise<void>((resolve) => node.listen(port, "127.0.0.1", resolve));
+  return { apply, control, requests, reset: () => (queue = createQueue()) };
+}
+
+// Ports for each test's node, so a closing one is never in the way. Nothing answers on the five after each.
+let nextNodePort = 5101;
+
+async function startAgentCluster(options: { auto?: boolean; before?: Before; hang?: string; on?: string[] } = {}) {
+  const nodePort = (nextNodePort += 10);
+  const sources = await startSources(options.hang, options.on);
+  // Each job's capability, in the order the gateway sent them, as only the queue sees them.
+  const caps: string[] = [];
+  const { apply, control, requests, reset } = await startQueueNode(nodePort, (command, apply) => {
+    if (command.type === "agent" && !caps.includes(command.cap as string)) caps.push(command.cap as string);
+    return options.before?.(command, apply);
+  });
+  const { server, servicesServer } = createClusterServer({ port: 0, nodePort, appUrl: APP, sourceUrls: sources.urls, auto: options.auto });
+  servers.add(server);
+  servers.add(servicesServer);
+  await listen(server);
+  await listen(servicesServer);
+  const base = urlOf(server);
+  const services = urlOf(servicesServer);
+  // As the app's page in a browser: a POST carries the app's origin, a GET none.
+  const ask = (path: string, sid?: string, body?: unknown, origin: string | null = APP) => fetch(base + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { ...(body !== undefined && origin && { origin }), ...(sid && { cookie: `sid=${sid}` }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const run = async (sid: string, prompt = "Reply to Priya") => (await (await ask("/api/assistant/run", sid, { prompt })).json()).job.id as string;
+  const tool = (name: string, body: unknown) => fetch(`${services}/tools/${name}`, { method: "POST", body: JSON.stringify(body) });
+  // A board takes the next step and ends it by proposing a write, the way the loop would. Returns the step's capability.
+  const propose = (tool: string, args: Record<string, unknown>) => {
+    const { task, agent } = apply({ type: "claim", worker: "Q-02" });
+    const run = task.runs.length;
+    assert.equal(apply({ type: "turn", worker: "Q-02", task: task.id, run, n: 1, rec: { n: 1, run, worker: "Q-02", kind: "propose", tool, reply: "{}", sha: "s1", ms: 5 }, yield: { kind: "propose", tool, args, why: "Priya asked." } }), true);
+    return agent.cap as string;
+  };
+  const job = async (id: string, sid = MINE) => (await ask(`/api/assistant/jobs/${id}`, sid)).json();
+  // The person's yes or no to a job's first proposal, naming it by its sha as the page shows it.
+  const decide = async (id: string, approve: boolean, sid = MINE) => {
+    const [action] = (await job(id, sid)).actions;
+    return ask(`/api/assistant/actions/${action.id}/decide`, sid, { approve, sha: action.sha });
+  };
+  // The cluster started over, its jobs numbered on from J-<from> so none takes an id the gateway has seen.
+  const startOver = (from: number) => {
+    reset();
+    for (let n = 1; n < from; n++) apply({ type: "job", name: "Filler", steps: ["Wait"] });
+  };
+  // Whether a capability still works, as a board finds out.
+  const works = async (cap: string) => (await fetch(`${services}/tools?cap=${cap}`)).status === 200;
+  return { apply, control, requests, sources, base, services, ask, run, tool, propose, job, decide, caps, startOver, works };
+}
+
+test("a browser with no source connected, or none turned on, is told so with a code the page acts on", async () => {
+  const { ask } = await startAgentCluster({ on: [] });
+  const stranger = await ask("/api/assistant/run", STRANGER, { prompt: "Hi" });
+  assert.equal(stranger.status, 401);
+  assert.deepEqual(await stranger.json(), { error: "Connect a source before asking the agent.", code: "no_source" });
+  // Slack is connected for this browser, but no source says it is on.
+  const allOff = await ask("/api/assistant/run", MINE, { prompt: "Hi" });
+  assert.equal(allOff.status, 400);
+  assert.deepEqual(await allOff.json(), { error: "Connect a source and turn it on before asking the agent.", code: "no_source" });
+  // Other refusals carry no code.
+  assert.deepEqual(await (await ask("/api/assistant/run", MINE, { prompt: " " })).json(), { error: "Say what you want done, in up to 2000 characters." });
+});
+
+test("the page's time zone rides on the job to its boards, and one this node does not know is left out without refusing the job", async () => {
+  const sent: Array<Record<string, unknown>> = [];
+  const { ask, apply } = await startAgentCluster({ before: (command) => void (command.type === "agent" && sent.push(command)) });
+  const start = async (timeZone: unknown) => {
+    const answer = await ask("/api/assistant/run", MINE, { prompt: "What is due today?", timeZone });
+    assert.equal(answer.status, 201, JSON.stringify(timeZone));
+    return (await answer.json()).job;
+  };
+  const job = await start("America/Chicago");
+  const { agent } = apply({ type: "claim", worker: "Q-02" });
+  assert.deepEqual([agent.askedAt, agent.timeZone], [job.queuedAt, "America/Chicago"]);
+  apply({ type: "cancel", job: job.id });
+  // Named as this node's ICU data names it.
+  apply({ type: "cancel", job: (await start("america/chicago")).id });
+  // A job without one still starts, and its boards say the time in UTC.
+  for (const timeZone of ["Mars/Olympus_Mons", "x".repeat(65), 42, "", null]) {
+    const { id } = await start(timeZone);
+    assert.equal("timeZone" in apply({ type: "claim", worker: "Q-02" }).agent, false, JSON.stringify(timeZone));
+    apply({ type: "cancel", job: id });
+  }
+  assert.deepEqual(sent.map((command) => command.timeZone), ["America/Chicago", "America/Chicago", undefined, undefined, undefined, undefined, undefined]);
+  assert.ok(sent.slice(2).every((command) => !("timeZone" in command)));
+});
+
+test("the services run a capability's read tools as its browser, and refuse anything else", async () => {
+  const { run, propose, tool, services, sources } = await startAgentCluster();
+  await run(MINE);
+  // A board proposing is how the test gets the step and its capability; the proposal itself is not used here.
+  const cap = propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+
+  assert.equal((await fetch(`${services}/tools?cap=nope`)).status, 410);
+  const { tools } = await (await fetch(`${services}/tools?cap=${cap}`)).json();
+  assert.deepEqual(tools.map((spec: { name: string }) => spec.name), TOOLS.filter((spec) => spec.source === "slack" || spec.source === "jira").map((spec) => spec.name));
+  assert.ok(tools.every((spec: object) => !("run" in spec)));
+
+  assert.equal((await tool("no.such", { cap, args: {} })).status, 404);
+  assert.equal((await tool("slack.messages", { cap: "nope", args: {} })).status, 410);
+  const notGiven = await tool("outlook.messages", { cap, args: {} });
+  assert.equal(notGiven.status, 403);
+  assert.match((await notGiven.json()).error, /may not use outlook\.messages/);
+  const write = await tool("slack.send", { cap, args: { id: "C0123ABC:1712345678.000100", text: "On my way" } });
+  assert.equal(write.status, 403);
+  assert.match((await write.json()).error, /propose it instead/);
+
+  const read = await tool("slack.messages", { cap, args: {} });
+  assert.equal(read.status, 200);
+  assert.deepEqual(await read.json(), { ok: true, text: "1 Slack messages:\nC0123ABC:1712345678.000100 | direct message from Priya in Direct message | 2026-11-29 09:30 UTC | Can you come to the review?" });
+  assert.deepEqual(sources.seen.map((request) => [request.method, request.path, request.sid]), [["GET", "/api/slack/messages", MINE]]);
+
+  // Half an hour on, with the job not waiting for anyone, the capability is no good.
+  mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  try {
+    mock.timers.tick(30 * 60_000 + 1);
+    assert.equal((await tool("slack.messages", { cap, args: {} })).status, 410);
+    assert.equal((await fetch(`${services}/tools?cap=${cap}`)).status, 410);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a browser's calls to one source run two at a time", async () => {
+  const { run, propose, tool, sources } = await startAgentCluster();
+  await run(MINE);
+  const cap = propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  sources.holdSlack();
+  const first = tool("slack.messages", { cap, args: {} });
+  const second = tool("slack.messages", { cap, args: {} });
+  while (sources.seen.length < 2) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal((await tool("slack.messages", { cap, args: {} })).status, 429);
+  // Another source is not held up by Slack.
+  assert.equal((await tool("jira.my_issues", { cap, args: {} })).status, 200);
+  sources.release();
+  assert.deepEqual([(await first).status, (await second).status], [200, 200]);
+  assert.equal((await tool("slack.messages", { cap, args: {} })).status, 200);
+});
+
 test("the tools refuse anyone but the boards, as the model does", { skip: !lan && "no network address to try" }, async () => {
   const { server, servicesServer } = createClusterServer({ port: 0 });
   servers.add(server);
@@ -237,4 +475,28 @@ test("the tools refuse anyone but the boards, as the model does", { skip: !lan &
   const response = await fetch(`http://${lan}:${(servicesServer.address() as AddressInfo).port}/tools?cap=x`);
   assert.equal(response.status, 403);
   assert.match((await response.json()).error, /Only the boards/);
+});
+
+test("run with a demo card starts its plan for anyone; run without one starts an agent job for the browser", async () => {
+  const { base, ask, apply } = await startAgentCluster();
+  const plan = await fetch(`${base}/api/assistant/run`, { method: "POST", body: JSON.stringify({ scenario: "ask", prompt: "Compare laptops" }) });
+  assert.equal(plan.status, 201);
+  const agent = await ask("/api/assistant/run", MINE, { prompt: "Reply to Priya" });
+  assert.equal(agent.status, 201);
+  const state = await (await ask("/api/cluster/state", MINE)).json();
+  const [planJob, agentJob] = [(await plan.json()).job.id, (await agent.json()).job.id].map((id) => state.jobs.find((entry: { id: string }) => entry.id === id));
+  assert.deepEqual([planJob.plan.scenario, planJob.agent], ["ask", undefined]);
+  assert.deepEqual([agentJob.plan, agentJob.agent.prompt], [undefined, "Reply to Priya"]);
+  // Without a card, the request is the person's own, so it needs their browser.
+  assert.equal((await fetch(`${base}/api/assistant/run`, { method: "POST", body: JSON.stringify({ prompt: "Reply to Priya" }) })).status, 403);
+  assert.equal(apply({ type: "claim", worker: "Q-02" }).agent.prompt, "Reply to Priya");
+});
+
+test("a source that does not say whether it is connected is left out, without holding the job up", async () => {
+  const { ask, apply } = await startAgentCluster({ hang: "jira" });
+  const started = Date.now();
+  assert.equal((await ask("/api/assistant/run", MINE, { prompt: "Reply to Priya" })).status, 201);
+  assert.ok(Date.now() - started < 10_000, `took ${Date.now() - started} ms`);
+  const { agent } = apply({ type: "claim", worker: "Q-02" });
+  assert.deepEqual(agent.tools, TOOLS.filter((tool) => tool.source === "slack").map((tool) => tool.name));
 });
