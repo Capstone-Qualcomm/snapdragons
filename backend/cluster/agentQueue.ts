@@ -423,12 +423,12 @@ export function createAgentQueue({ data, log, workersFor, finishRun, nodesOf }: 
   }
 
   // Everything a board needs to write the step's prompt: the request, what the main line did
-  // before, and what the step was waiting on.
+  // before and what each of those steps waited on, and what this step was waiting on.
   function context(task: Task): AgentContext {
     const job = jobById(task.job)!;
     const agent = job.agent!;
     const steps = stepsOf(job);
-    const history = steps.filter((step) => step.kind === "agent" && !step.child && step.status === "done").map((step) => ({ task: step.label!, turns: step.turns! }));
+    const history = steps.filter((step) => step.kind === "agent" && !step.child && step.status === "done").map((step) => ({ task: step.label!, turns: step.turns!, ...waitedOn(step, steps) }));
     return {
       job: job.id,
       prompt: agent.prompt,
