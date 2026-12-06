@@ -152,11 +152,14 @@ export function createQueue() {
 
   // The orchestrator plans and merges; the other boards do the plan's steps.
   // With no other board up, the orchestrator does them itself so the plan still finishes.
+  // An agent step goes to the orchestrator only when every other board is busy or there is none,
+  // so it does not sit waiting, but it never beats a free board to one.
   // A gate waits for a person, so no board ever takes it.
   function may(worker: string, task: Task): boolean {
     if (task.kind === "gate") return false;
     if (task.role === "orchestrator") return worker === orchestrator();
     if (task.skill && worker === orchestrator()) return workersFor().length === 0;
+    if (task.kind === "agent" && worker === orchestrator()) return workersFor().every((id) => held(id).length > 0);
     return true;
   }
 

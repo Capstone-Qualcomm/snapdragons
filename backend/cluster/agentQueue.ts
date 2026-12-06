@@ -157,8 +157,9 @@ export function createAgentQueue({ data, log, workersFor, finishRun, nodesOf }: 
 
   // The board with the fewest agent steps held or waiting for it. Every agent step is handed out this
   // way: the orchestrator's own claims need no network hop, so it would otherwise win nearly every
-  // step, and the model work would crowd the node that keeps the log. null when no other board is up,
-  // and anyone may take a step whose board is down or busy, so the step still runs.
+  // step, and the model work would crowd the node that keeps the log. null when no other board is up.
+  // A free board may take a step whose board is down or busy; the orchestrator may only when every
+  // other board is busy or there is none (see may in queue.ts), so the step still runs.
   function leastLoaded(): string | null {
     const load = (id: string) => data().tasks.filter((task) => task.kind === "agent" && (task.status === "claimed" ? task.worker === id : task.status === "queued" && task.assignee === id)).length;
     let least: string | null = null;

@@ -994,7 +994,7 @@ test("a final answer of MAX_ANSWER is kept whole, and a part's failed answer is 
   assert.equal(q.jobById("J-1")!.agent!.result, "y".repeat(MAX_ANSWER));
 });
 
-test("every agent step goes to the least loaded board other than the orchestrator, and anyone takes it if that board is down", () => {
+test("every agent step goes to the least loaded board other than the orchestrator, and the orchestrator takes one only when no other board is free", () => {
   const q = testQueue();
   q.elect("Q-01");
   for (const worker of ["Q-01", "Q-02", "Q-03"]) q.claim(worker);
@@ -1005,8 +1005,12 @@ test("every agent step goes to the least loaded board other than the orchestrato
   assert.deepEqual(["T-1", "T-2", "T-3"].map((id) => q.task(id)!.assignee), ["Q-02", "Q-03", "Q-02"]);
   assert.equal(q.claim("Q-01").task, null);
 
-  // Q-02 died: the orchestrator may take its steps rather than leave them waiting.
+  // Q-02 died while Q-03 is free: the orchestrator leaves Q-02's steps to Q-03, which takes its own first.
   q.expire("Q-02");
+  assert.equal(q.claim("Q-01").task, null);
+  assert.equal(q.claim("Q-03").task!.id, "T-2");
+
+  // Now every other board up is busy, so the orchestrator helps rather than leave a step waiting.
   assert.equal(q.claim("Q-01").task!.id, "T-1");
 
   // With no other board up, the orchestrator runs the step itself.
@@ -1016,6 +1020,78 @@ test("every agent step goes to the least loaded board other than the orchestrato
   alone.submit();
   assert.equal(alone.task("T-1")!.assignee, null);
   assert.equal(alone.claim("Q-01").task!.id, "T-1");
+});
+
+test("a step released by a dead board goes to a free board, not to the orchestrator", () => {
+  const q = testQueue();
+  q.elect("Q-04");
+  for (const worker of ["Q-04", "Q-01", "Q-02"]) q.claim(worker);
+  q.submit();
+  assert.equal(q.task("T-1")!.assignee, "Q-01");
+  q.claim("Q-01");
+  q.turn("Q-01", "T-1", 1);
+
+  // Q-01 died holding it; the step is back in the queue for anyone, and Q-02 is up with nothing to do.
+  q.expire("Q-01");
+  assert.equal(q.task("T-1")!.status, "queued");
+  assert.equal(q.task("T-1")!.assignee, null);
+  assert.equal(q.claim("Q-04").task, null);
+  const taken = q.claim("Q-02");
+  assert.equal(taken.task!.id, "T-1");
+  assert.equal(taken.task!.turns!.length, 1);
+});
+
+test("the orchestrator takes an agent step when the only other boards are leaving", () => {
+  const q = testQueue();
+  q.elect("Q-01");
+  for (const worker of ["Q-01", "Q-02"]) q.claim(worker);
+  q.queue.apply({ type: "leave", at: 0, worker: "Q-02" });
+  q.submit();
+  assert.equal(q.task("T-1")!.assignee, null);
+  assert.equal(q.claim("Q-01").task!.id, "T-1");
+});
+
+test("a board that died unnoticed holds back the orchestrator only until its lease runs out", () => {
+  const q = testQueue();
+  q.elect("Q-01");
+  for (const worker of ["Q-01", "Q-02"]) q.claim(worker);
+  q.submit();
+  assert.equal(q.task("T-1")!.assignee, "Q-02");
+  // Q-02 went quiet, but the queue still has it up and free, so the orchestrator waits for it.
+  assert.equal(q.claim("Q-01").task, null);
+  // The orchestrator's lease check expires it, and the step is no longer left waiting.
+  q.expire("Q-02");
+  assert.equal(q.claim("Q-01").task!.id, "T-1");
+});
+
+test("a split finishes on the orchestrator and one or two boards, with the orchestrator only helping when they are busy", () => {
+  for (const others of [["Q-02"], ["Q-02", "Q-03"]]) {
+    const q = testQueue();
+    q.elect("Q-01");
+    for (const worker of ["Q-01", ...others]) q.claim(worker);
+    q.submit();
+    const first = q.claim("Q-02");
+    q.turn("Q-02", first.task!.id, 1, { yield: spawn("a", "b", "c") });
+
+    // Each round every board asks for work, the orchestrator first, then each finishes what it got.
+    for (let round = 0; round < 10 && q.jobById("J-1")!.doneAt === null; round++) {
+      const got: Array<[string, ClaimResult]> = [];
+      for (const worker of ["Q-01", ...others]) {
+        const claimed = q.claim(worker);
+        if (!claimed.task) continue;
+        // The orchestrator only gets a step when every other board already holds one.
+        if (worker === "Q-01") assert.ok(others.every((id) => q.queue.state().tasks.some((task) => task.status === "claimed" && task.worker === id)), `round ${round}`);
+        got.push([worker, claimed]);
+      }
+      for (const [worker, claimed] of got) {
+        assert.equal(q.turn(worker, claimed.task!.id, 1, { run: claimed.task!.runs.length, yield: final(`answer from ${worker}`) }), true);
+      }
+    }
+    const job = q.jobById("J-1")!;
+    assert.notEqual(job.doneAt, null, `${others.length} other boards`);
+    assert.equal(job.agent!.error ?? null, null);
+    assert.equal(q.queue.save().tasks.filter((task) => task.job === "J-1" && task.kind === "agent").every((task) => task.status === "done"), true);
+  }
 });
 
 // A finished job of the most turns a job can take, each as long as the queue keeps: four on the main
