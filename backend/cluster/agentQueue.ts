@@ -8,6 +8,13 @@ import type { Data, Job, Task } from "./queue.ts";
 // does to the queue's data. Like the rest of the queue it only reads the command and the data,
 // never a clock or the network, so every node that applies the same log ends up the same.
 
+// A write still executing after this long is left for a person to check: whoever was running it
+// may have died after the app took it, so trying again could do it twice.
+const ACTION_TIMEOUT = 120_000;
+// A write nobody decides on, or one approved whose gateway died before running it, would hold its
+// job at the gate for ever, since the deadline does not run while a job waits. After a day the
+// job carries on as if the person had said no, and its next step tells them so.
+const DECISION_TIMEOUT = 24 * 60 * 60_000;
 const MAX_OUTCOME = 2000;
 // A board's word for what it sends is not enough, so a split's parts and a proposal's arguments
 // are held to the sizes the board's own checks allow.
@@ -55,13 +62,28 @@ function actionSha(tool: string, args: Record<string, Json>): string {
   return createHash("sha256").update(`${tool}\n${canonical(args)}`).digest("hex");
 }
 
+// Time spent waiting for a person does not count, and nothing runs out while it waits.
+function pastDeadline(job: Job, at: number): boolean {
+  const agent = job.agent!;
+  return agent.waitingSince === null && at - job.queuedAt - agent.waitedMs > agent.limits.deadlineMs;
+}
+
+// In whole minutes, or in seconds when the limit is not a whole number of minutes.
+function lateReason(job: Job): string {
+  const ms = job.agent!.limits.deadlineMs;
+  return `It ran past its ${ms % 60_000 === 0 ? `${ms / 60_000} minute` : `${Math.ceil(ms / 1000)} second`} limit.`;
+}
+
 // Why the job cannot take one more turn, or null if it can. The step budgets keep a working board
 // well inside the job's own limit, so that check only stops a board that ignores its budget.
 function overLimit(job: Job, at: number): string | null {
   const { turns, limits } = job.agent!;
   if (turns + 1 > limits.turns) return `It used all ${limits.turns} turns.`;
-  return null;
+  return pastDeadline(job, at) ? lateReason(job) : null;
 }
+
+const executingTooLong = (record: ActionRecord, at: number) => record.status === "executing" && at - record.startedAt! > ACTION_TIMEOUT;
+const undecidedTooLong = (record: ActionRecord, at: number) => (record.status === "proposed" || record.status === "approved") && at - record.proposedAt > DECISION_TIMEOUT;
 
 // What a continuation is told about the write it waited on.
 function outcomeOf(record: ActionRecord): string {
@@ -287,6 +309,27 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     return record;
   }
 
+  function sweep(at: number): void {
+    for (const record of data().actions.filter((entry) => executingTooLong(entry, at))) {
+      record.status = "uncertain";
+      const job = jobById(record.job);
+      if (job) finishGate(job, record, at);
+      log(at, `${record.job}: ${record.tool} took too long to answer, so it may or may not have happened`);
+    }
+    for (const record of data().actions.filter((entry) => undecidedTooLong(entry, at))) {
+      Object.assign(record, { status: "rejected", outcome: "No decision in a day." });
+      const job = jobById(record.job);
+      if (job) finishGate(job, record, at);
+      log(at, `${record.job}: ${record.tool} was not run, since nobody decided on it in a day`);
+    }
+    for (const job of data().jobs) if (job.agent && job.doneAt === null && pastDeadline(job, at)) fail(job, lateReason(job), at);
+  }
+
+  // Whether a sweep would change anything, so the orchestrator's timer sends one only then.
+  function due(now: number): boolean {
+    return data().jobs.some((job) => job.agent && job.doneAt === null && pastDeadline(job, now)) || data().actions.some((record) => executingTooLong(record, now) || undecidedTooLong(record, now));
+  }
+
   // What a step waited on: its parts' answers, or the decision on a write. Read from the steps and
   // writes the job already keeps, so nothing is held twice in the log.
   function waitedOn(task: Task, steps: Task[]): { children?: PartAnswer[]; decision?: Decision } {
@@ -321,5 +364,5 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     };
   }
 
-  return { submit, turn, decide, action, context };
+  return { submit, turn, decide, action, sweep, due, context };
 }
