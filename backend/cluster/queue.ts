@@ -3,6 +3,7 @@ import { createAgentQueue } from "./agentQueue.ts";
 import type { Found, Icon, Json, Meter, Preview, StepOutput } from "./plan.ts";
 import type { Command } from "./raft.ts";
 import { scenarioById } from "./scenarios/index.ts";
+import { retiredById } from "./scenarios/retired.ts";
 
 // The queue every node keeps a copy of. It only changes through apply(), which
 // Raft calls with each committed command in log order, so every copy stays the
@@ -213,14 +214,18 @@ export function createQueue() {
     return job;
   }
 
+  // A scenario a plan can be made of: one the Assistant runs, or a retired one that only a saved log still names.
+  const planned = (id: string) => scenarioById(id) ?? retiredById(id);
+
   // An Assistant plan: the scenario's first stage is queued now, and each next
   // stage is planned from the outputs of the one before when its last step is done.
   function addPlan(id: string, prompt: string, pace: number, at: number, context?: Json): Job {
-    const scenario = scenarioById(id);
+    const scenario = planned(id);
     if (!scenario) throw new Error(`No scenario ${id}.`);
     const job: Job = { id: `J-${data.nextJob++}`, name: scenario.title, queuedAt: at, doneAt: null, nodes: null, plan: { scenario: id, prompt, pace, stage: -1, stages: scenario.stages.map(({ label, short, icon }) => ({ label, short, icon })), result: null } };
     data.jobs.push(job);
-    log(at, `${orchestrator() ?? "The orchestrator"} got ${scenario.private ? "a private job" : `a job: "${prompt}"`}`);
+    // A retired scenario's question was about the person's own items, and events are shown to everyone.
+    log(at, `${orchestrator() ?? "The orchestrator"} got ${scenarioById(id) ? `a job: "${prompt}"` : "a private job"}`);
     startStage(job, 0, at, context);
     trimJobs();
     return job;
@@ -232,10 +237,10 @@ export function createQueue() {
       .map((task) => ({ skill: task.skill!, stage: task.stage!, params: task.params ?? null, output: task.output!, worker: task.runs.at(-1)!.worker }));
   }
 
-  // context is what the person's own request brought along (their open items); only the first stage sees it, and it is not kept on the job.
+  // context is what an old request brought along (the person's open items); only the first stage sees it, and it is not kept on the job.
   function startStage(job: Job, stage: number, at: number, context?: Json): void {
     const plan = job.plan!;
-    const scenario = scenarioById(plan.scenario)!;
+    const scenario = planned(plan.scenario)!;
     if (stage >= scenario.stages.length) return finishPlan(job, at);
     let specs;
     try {

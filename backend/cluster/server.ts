@@ -163,18 +163,21 @@ function timeZoneOf(value: unknown): string | undefined {
 // Its capability's reference is of no use to anyone else either.
 const privateAgent = ({ timeZone: _zone, capRef: _ref, ...agent }: AgentJob) => ({ ...agent, owner: "Private", prompt: "Private", tools: [], result: null, ...(agent.error !== undefined && { error: "Private" }) });
 
-// A private job (a question about someone's own work, or any agent job) carries their items, questions and answer.
-// Everyone but the browser that asked sees it as a job that is running, with nothing of what it is about.
-export function hidePrivateJobs<S extends QueueState>(state: S, owners: Map<string, string>, sid: string | undefined): S {
+// An agent job carries the person's request, what their apps said and the answer. Everyone but the browser
+// that asked sees it as a job that is running, marked private, with nothing of what it is about.
+// A plan of a scenario the Assistant no longer runs is left out altogether: the retired "mywork" scenario's
+// jobs (scenarios/retired.ts), still in a saved log, hold someone's question about their own work and its answer.
+export function hidePrivateJobs<S extends QueueState>(state: S, sid: string | undefined): S {
   const viewer = sid && ownerOf(sid);
-  const hidden = new Set(state.jobs.filter((job: any) => (job.plan && scenarioById(job.plan.scenario)?.private && (!sid || owners.get(job.id) !== sid)) || (job.agent && job.agent.owner !== viewer)).map((job: any) => job.id));
-  if (!hidden.size) return state;
+  const gone = new Set(state.jobs.filter((job: any) => job.plan && !scenarioById(job.plan.scenario)).map((job) => job.id));
+  const hidden = new Set(state.jobs.filter((job) => job.agent && job.agent.owner !== viewer).map((job) => job.id));
+  if (!hidden.size && !gone.size) return state;
   return {
     ...state,
     // An agent job's tools say which apps the person connected, and its owner tag would tie their jobs together.
-    jobs: state.jobs.map((job: any) => (!hidden.has(job.id) ? job : job.agent ? { ...job, name: "Private", private: true, agent: privateAgent(job.agent) } : { ...job, plan: { ...job.plan, prompt: "Private", result: null } })),
+    jobs: state.jobs.filter((job) => !gone.has(job.id)).map((job: any) => (hidden.has(job.id) ? { ...job, name: "Private", private: true, agent: privateAgent(job.agent) } : job)),
     // A child step's label is the model's own words. An agent step's turns are never in the shared state, only how many.
-    tasks: state.tasks.map((task: any) => (hidden.has(task.job) ? { id: task.id, kind: task.kind, status: task.status, worker: task.worker, lostBy: task.lostBy, job: task.job, after: task.after, progress: task.progress, runs: task.runs, input: "Private", skill: task.skill, label: task.child ? "Private" : task.label, icon: task.icon, stage: task.stage, assignee: task.assignee, role: task.role, durationMs: task.durationMs, turnCount: task.turnCount, child: task.child, budget: task.budget } : task)),
+    tasks: state.tasks.filter((task) => !gone.has(task.job ?? "")).map((task: any) => (hidden.has(task.job) ? { id: task.id, kind: task.kind, status: task.status, worker: task.worker, lostBy: task.lostBy, job: task.job, after: task.after, progress: task.progress, runs: task.runs, input: "Private", label: task.child ? "Private" : task.label, assignee: task.assignee, turnCount: task.turnCount, child: task.child, budget: task.budget } : task)),
   };
 }
 
@@ -201,9 +204,6 @@ export function createClusterServer(options: ServerOptions = {}) {
   const assistantCalls = perMinute(ASSISTANT_REQUESTS_PER_MINUTE);
   // Each start asks every source and the cluster, and a person waits for a job's answer, so more than this is a script.
   const agentStarts = perMinute(AGENT_RUNS_PER_MINUTE);
-  // Who asked for each private job (their sid), so only they see its items and answer. Oldest forgotten first.
-  const owners = new Map<string, string>();
-  const assistantRequests = new Map<string, number[]>();
   // The last members and queue seen, so a cluster with every node down still shows who is missing and what they were doing.
   let lastMembers: string[] = [];
   let lastQueue = EMPTY_QUEUE;
@@ -758,7 +758,7 @@ export function createClusterServer(options: ServerOptions = {}) {
       if (req.method === "GET" && url.pathname === "/api/cluster/state") {
         const state = await clusterState();
         // Proposed writes and their arguments are only for the job's owner, from /api/assistant/jobs/:id.
-        const { actions: _actions, ...shared } = hidePrivateJobs(state, owners, sidOf(req));
+        const { actions: _actions, ...shared } = hidePrivateJobs(state, sidOf(req));
         return send(res, 200, shared);
       }
       if (req.method === "GET" && url.pathname === "/api/cluster/reminders") {
@@ -1020,7 +1020,7 @@ export function createClusterServer(options: ServerOptions = {}) {
         return scenario?.sample ? send(res, 200, demoSample()) : send(res, 404, { error: "That scenario has no demo data to show." });
       }
       if (post && url.pathname === "/api/assistant/run") {
-        const body = await readBody(req, 2_500_000);
+        const body = await readBody(req, 50_000);
         // With no demo card named, the request is the person's own: an agent job for their browser.
         if (body.scenario === undefined) {
           const who = guard(req, "Connect a source before asking the agent.");
@@ -1032,28 +1032,7 @@ export function createClusterServer(options: ServerOptions = {}) {
         if (!scenario) return send(res, 400, { error: "Pick one of the demo scenarios." });
         const prompt = typeof body.prompt === "string" && body.prompt.trim() ? body.prompt.trim().slice(0, 500) : scenario.prompt;
         const pace = PACES[String(body.pace)] ?? 1;
-        // A question about the person's own apps brings their open items for the boards to read: only from a browser that connected one.
-        let context: unknown[] | undefined;
-        let asker: string | undefined;
-        if (scenario.id === "mywork") {
-          const sid = req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
-          if (req.headers.origin !== new URL(appUrl).origin) return send(res, 403, { error: "This request must come from the application." });
-          if (!sid || !hasConnectedSession(sid)) return send(res, 401, { error: "Connect a source before asking about your work." });
-          const now = Date.now();
-          const recent = (assistantRequests.get(sid) ?? []).filter((at) => now - at < 60_000);
-          if (recent.length >= ASSISTANT_REQUESTS_PER_MINUTE) return send(res, 429, { error: "Assistant is limited to 100 requests per minute. Try again shortly." });
-          recent.push(now); assistantRequests.set(sid, recent);
-          asker = sid;
-          context = (Array.isArray(body.items) ? body.items.slice(0, 150) as Array<Record<string, unknown>> : [])
-            .filter((item) => typeof item.source === "string" && typeof item.id === "string" && !item.done)
-            .map((item) => ({ source: String(item.source), id: String(item.id), title: String(item.title ?? "").slice(0, 150), context: String(item.context ?? "").slice(0, 120), details: String(item.details ?? "").slice(0, 200) }));
-          if (!context.length) return send(res, 400, { error: "Nothing open in your connected apps, so there is nothing to answer from. Connect a source in Today, or check that it has items." });
-        }
-        const job = (await clusterRequest({ type: "plan", scenario: scenario.id, prompt, pace, context })) as { id: string };
-        if (asker) {
-          owners.set(job.id, asker);
-          while (owners.size > 200) owners.delete(owners.keys().next().value!);
-        }
+        const job = (await clusterRequest({ type: "plan", scenario: scenario.id, prompt, pace })) as { id: string };
         return send(res, 201, { job });
       }
       const read = req.method === "GET" && url.pathname.match(/^\/api\/assistant\/jobs\/(J-\d+)$/);
