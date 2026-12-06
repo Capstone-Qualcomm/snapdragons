@@ -222,3 +222,62 @@ test("an orchestrator powered off past the lease does not expire its workers whe
     node.kill();
   }
 });
+
+test("the orchestrator sweeps an agent job past its deadline while its board is still waiting on the model", async () => {
+  // Services whose model never answers, so no turn ever lands and only a sweep can end the job.
+  const asked: string[] = [];
+  const { createServer: createHttpServer } = await import("node:http");
+  const services = createHttpServer((req, res) => {
+    asked.push(req.url ?? "");
+    if (req.url?.startsWith("/tools")) return void res.end(JSON.stringify({ tools: [] }));
+  });
+  await new Promise<void>((resolve) => services.listen(0, "127.0.0.1", resolve));
+  const port = await unusedPort();
+  const node = runNode(port, mkdtempSync(join(tmpdir(), "node-test-")), { SERVICES_URL: `http://127.0.0.1:${(services.address() as { port: number }).port}`, GCP_AI_ENDPOINT: "" });
+  const client = async (body: unknown) => (await (await fetch(`http://127.0.0.1:${port}/client`, { method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(2000) })).json()).result;
+  const state = async () => (await fetch(`http://127.0.0.1:${port}/state`, { signal: AbortSignal.timeout(1000) })).json();
+  try {
+    let job: { id: string } | null = null;
+    for (let n = 0; n < 40 && !job; n++, await sleep(250)) job = await client({ type: "agent", requestId: "r-1", owner: "o_test", cap: "cap-1", prompt: "Anything", tools: [], limits: { deadlineMs: 600 } }).catch(() => null);
+    let ended: { doneAt: number | null; agent: { error?: string } } | undefined;
+    for (let n = 0; n < 20 && !ended?.doneAt; n++, await sleep(250)) ended = (await state()).jobs.find((entry: { id: string }) => entry.id === job!.id);
+    assert.match(ended?.agent.error ?? "", /^It ran past its/);
+    assert.ok(asked.includes("/llm"), "a board was waiting on the model when the sweep came");
+  } finally {
+    node.kill();
+    services.closeAllConnections();
+    services.close();
+  }
+});
+
+test("a node gives an agent job's whole run at /agent/<job>, which /state leaves out, and nothing for any other job", async () => {
+  // Services whose model never answers, so the board holds the step, with its tool handle, while it is read.
+  const { createServer: createHttpServer } = await import("node:http");
+  const services = createHttpServer((req, res) => {
+    if (req.url?.startsWith("/tools")) return void res.end(JSON.stringify({ tools: [] }));
+  });
+  await new Promise<void>((resolve) => services.listen(0, "127.0.0.1", resolve));
+  const port = await unusedPort();
+  const node = runNode(port, mkdtempSync(join(tmpdir(), "node-test-")), { SERVICES_URL: `http://127.0.0.1:${(services.address() as { port: number }).port}`, GCP_AI_ENDPOINT: "" });
+  const client = async (body: unknown) => (await (await fetch(`http://127.0.0.1:${port}/client`, { method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(2000) })).json()).result;
+  const get = (path: string) => fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(1000) });
+  try {
+    let job: { id: string } | null = null;
+    for (let n = 0; n < 40 && !job; n++, await sleep(250)) job = await client({ type: "agent", requestId: "r-1", owner: "o_test", cap: "cap-1", prompt: "Anything", tools: [] }).catch(() => null);
+    let step: { status: string; turns?: unknown[] } | undefined;
+    for (let n = 0; n < 20 && step?.status !== "claimed"; n++, await sleep(250)) step = (await (await get(`/agent/${job!.id}`)).json()).steps[0];
+    const run = await (await get(`/agent/${job!.id}`)).json();
+    assert.deepEqual(Object.keys(run).sort(), ["actions", "job", "steps"]);
+    assert.equal(run.job.agent.prompt, "Anything");
+    assert.deepEqual([run.steps[0].status, run.steps[0].turns, "cap" in run.steps[0]], ["claimed", [], false]);
+    const shared = (await (await get("/state")).json()).tasks[0];
+    assert.deepEqual([shared.turnCount, "turns" in shared], [0, false]);
+
+    const refresh = await client({ type: "job", requestId: "r-2", name: "Refresh", steps: ["Fetch"] });
+    for (const id of [refresh.id, "J-99"]) assert.equal((await get(`/agent/${id}`)).status, 404, id);
+  } finally {
+    node.kill();
+    services.closeAllConnections();
+    services.close();
+  }
+});
