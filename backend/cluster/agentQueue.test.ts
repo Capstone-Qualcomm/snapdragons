@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import type { ActionRecord, AgentCommand, TurnRec, Yield } from "./agent.ts";
 import { createQueue } from "./queue.ts";
-import type { ClaimResult, Job } from "./queue.ts";
+import type { ClaimResult, Job, Queue } from "./queue.ts";
 
 // Agent jobs go through the real queue the way Raft feeds it: one command at a time, with a
 // clock the test sets. Only what a board's loop would send is made up here.
@@ -49,6 +49,94 @@ function testQueue() {
   };
 }
 
+const final = (answer: string): Yield => ({ kind: "final", answer });
+
+test("a turn lands only from the board holding the step, in order, and a repeat is kept once", () => {
+  const q = testQueue();
+  q.submit();
+  q.submit();
+  q.claim("Q-02");
+
+  assert.equal(q.turn("Q-02", "T-1", 1), true);
+  assert.equal(q.turn("Q-03", "T-1", 2), false);
+  assert.equal(q.turn("Q-02", "T-1", 3), false);
+  assert.equal(q.turn("Q-02", "T-1", 2, { run: 2 }), false);
+  // T-2 is not claimed by anyone.
+  assert.equal(q.turn("Q-02", "T-2", 1), false);
+
+  // The board did not hear back and sent turn 1 again: accepted, not kept twice.
+  assert.equal(q.turn("Q-02", "T-1", 1), true);
+  assert.equal(q.task("T-1")!.turns!.length, 1);
+  assert.equal(q.jobById("J-1")!.agent!.turns, 1);
+  // A different turn 1 is not a repeat.
+  assert.equal(q.turn("Q-02", "T-1", 1, { rec: { reply: "something else" } }), false);
+  assert.equal(q.turn("Q-02", "T-1", 2), true);
+});
+
+test("a board that lost its step and claimed it again cannot land a turn from its first claim", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1);
+
+  // Q-02 restarted under the same name and was given the same step back.
+  const again = q.claim("Q-02");
+  assert.equal(again.task!.id, "T-1");
+  assert.equal(again.task!.runs.length, 2);
+  assert.equal(q.turn("Q-02", "T-1", 2, { run: 1 }), false);
+  assert.equal(q.turn("Q-02", "T-1", 2, { run: 2 }), true);
+});
+
+test("a turn's reply and observation are cut to size whatever the board sent", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { rec: { reply: "r".repeat(5000), observation: "o".repeat(9000) } });
+
+  const [kept] = q.task("T-1")!.turns!;
+  assert.equal(kept.reply.length, 2000);
+  assert.equal(kept.observation!.length, 4000);
+});
+
+test("a final answer on the main line finishes the job, and complete cannot finish an agent step", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  assert.equal(q.complete("Q-02", "T-1"), null);
+  assert.equal(q.task("T-1")!.status, "claimed");
+
+  q.turn("Q-02", "T-1", 1);
+  q.tick(1500);
+  assert.equal(q.turn("Q-02", "T-1", 2, { yield: final("Three threads, all about the date.") }), true);
+
+  const job = q.jobById("J-1")!;
+  assert.equal(job.doneAt, 1500);
+  assert.equal(job.nodes, 1);
+  assert.equal(job.agent!.result, "Three threads, all about the date.");
+  assert.equal(q.task("T-1")!.status, "done");
+  assert.equal(q.task("T-1")!.answer, "Three threads, all about the date.");
+  assert.deepEqual(q.task("T-1")!.runs.map((run) => run.outcome), ["done"]);
+  assert.equal(q.queue.state().workers.find((worker) => worker.id === "Q-02")!.done, 1);
+  assert.match(q.queue.state().events[0].text, /^J-1 answered in 1\.5 s on 1 nodes$/);
+  // The board's loop retrying the last commit is told it landed.
+  assert.equal(q.turn("Q-02", "T-1", 2, { yield: final("Three threads, all about the date.") }), true);
+});
+
+test("a step lost mid-way resumes on another board after its last committed turn", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1);
+  q.turn("Q-02", "T-1", 2);
+  q.expire("Q-02");
+
+  const resumed = q.claim("Q-03");
+  assert.deepEqual(resumed.task!.turns!.map((turn) => [turn.n, turn.worker]), [[1, "Q-02"], [2, "Q-02"]]);
+  assert.equal(resumed.agent!.turnsLeft, 10);
+  assert.equal(q.turn("Q-02", "T-1", 3, { run: 1 }), false);
+  assert.equal(q.turn("Q-03", "T-1", 3, { run: 2 }), true);
+});
+
 test("a time zone that is not a short name is dropped, and the job runs without one", () => {
   for (const timeZone of [42, null, { name: "UTC" }, ["UTC"], "", "x".repeat(65)]) {
     const q = testQueue();
@@ -69,4 +157,42 @@ test("a job saved before jobs kept a time zone still runs, told when it was aske
   const { agent } = queue.apply({ type: "claim", at: 8_000, worker: "Q-02" }) as ClaimResult;
   assert.equal(agent!.askedAt, 7_000);
   assert.equal("timeZone" in agent!, false);
+});
+
+// Claims and finishes everything it can, the way boards would: agent steps answer at once.
+function drain(queue: Queue): void {
+  for (let busy = true; busy; ) {
+    busy = false;
+    for (const worker of ["Q-02", "Q-01"]) {
+      const { task } = queue.apply({ type: "claim", at: 0, worker }) as ClaimResult;
+      if (!task) continue;
+      busy = true;
+      if (task.kind === "agent") queue.apply({ type: "turn", at: 0, worker, task: task.id, n: 1, run: task.runs.length, rec: rec(1, task.runs.length, worker, { kind: "final" }), yield: final("Done") });
+      else queue.apply({ type: "complete", at: 0, worker, task: task.id });
+    }
+  }
+}
+
+test("a refresh and a plan run exactly as before alongside an agent job", () => {
+  const start = (queue: Queue) => {
+    queue.apply({ type: "noop", at: 0, term: 1, orchestrator: "Q-01" });
+    queue.apply({ type: "plan", at: 0, scenario: "business", prompt: "Go" });
+    queue.apply({ type: "job", at: 0, name: "Morning refresh", steps: ["Fetch Jira", "Fetch Slack"], then: "Rank" });
+  };
+  const alone = createQueue();
+  start(alone);
+  drain(alone);
+  const mixed = createQueue();
+  start(mixed);
+  mixed.apply({ type: "agent", at: 0, requestId: "r-1", owner: "o_owner", cap: "cap-1", prompt: "Check", tools: TOOLS });
+  drain(mixed);
+
+  const others = (queue: Queue) => {
+    const { jobs, tasks } = queue.state();
+    // The agent step takes a task number and a turn at the boards, so ids and who ran what may differ.
+    return { jobs: jobs.filter((job) => !job.agent), tasks: tasks.filter((task) => !task.kind).map(({ id: _id, after: _after, runs: _runs, ...task }) => task) };
+  };
+  assert.ok(alone.state().jobs.every((job) => job.doneAt !== null));
+  assert.deepEqual(others(mixed), others(alone));
+  assert.equal(mixed.state().jobs.find((job) => job.agent)!.agent!.result, "Done");
 });

@@ -1,5 +1,5 @@
-import { DEFAULT_LIMITS, MAX_TIME_ZONE } from "./agent.ts";
-import type { AgentCommand, AgentContext, Limits } from "./agent.ts";
+import { DEFAULT_LIMITS, MAX_ANSWER, MAX_OBSERVATION, MAX_REPLY, MAX_TIME_ZONE } from "./agent.ts";
+import type { AgentCommand, AgentContext, Limits, TurnCommand, TurnRec, Yield } from "./agent.ts";
 import type { Data, Job, Task } from "./queue.ts";
 
 // The queue's side of agent jobs: what applying an agent, turn, decide, action or sweep command
@@ -33,6 +33,7 @@ function limitsFrom(asked: unknown): Limits {
 }
 
 export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
+  const taskById = (id: string) => data().tasks.find((task) => task.id === id);
   const jobById = (id: string | null) => data().jobs.find((job) => job.id === id);
   const stepsOf = (job: Job) => data().tasks.filter((task) => task.job === job.id);
 
@@ -66,6 +67,47 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     return job;
   }
 
+  // A turn is taken only from the board holding the step, in its current claim, in order. The same
+  // turn sent again (the board did not hear back the first time) is accepted without being kept twice.
+  // False tells the board the step is no longer its own, or that the job has just ended.
+  function turn(command: TurnCommand, at: number): boolean {
+    const task = taskById(command.task);
+    const job = task && jobById(task.job);
+    if (!task || task.kind !== "agent" || !job?.agent) return false;
+    const turns = task.turns!;
+    const fenced = task.status === "claimed" && task.worker === command.worker && command.run === task.runs.length && command.n === turns.length + 1;
+    if (!fenced) {
+      const earlier = turns[command.n - 1];
+      return !!earlier && earlier.run === command.run && earlier.sha === command.rec.sha;
+    }
+
+    const { rec } = command;
+    const kept: TurnRec = { ...rec, n: command.n, run: command.run, worker: command.worker, reply: cut(rec.reply, MAX_REPLY), ...(rec.observation !== undefined && { observation: cut(rec.observation, MAX_OBSERVATION) }) };
+    turns.push(kept);
+    job.agent.turns += 1;
+    task.runs.at(-1)!.heardAt = at;
+    log(at, `${command.worker} took turn ${command.n} of ${task.id}${kept.tool ? `: ${kept.tool}` : ""}`);
+    if (command.yield) settle(job, task, command.yield, at);
+    return true;
+  }
+
+  // A step's last turn ends it, and what it yielded decides what runs next.
+  function settle(job: Job, task: Task, yielded: Yield, at: number): void {
+    finishRun(task, at);
+    if (yielded.kind !== "final") return;
+    task.answer = cut(yielded.answer, MAX_ANSWER);
+    job.doneAt = at;
+    if (yielded.failed) {
+      job.agent!.error = task.answer;
+      // The step's words can quote the model or an app, and events are shown to everyone.
+      log(at, `${job.id} stopped: its last step could not finish`);
+      return;
+    }
+    job.agent!.result = task.answer;
+    job.nodes = nodesOf(stepsOf(job));
+    log(at, `${job.id} answered in ${((at - job.queuedAt) / 1000).toFixed(1)} s on ${job.nodes} nodes`);
+  }
+
   // Everything a board needs to write the step's prompt: the request, what the main line did
   // before, and what the step was waiting on.
   function context(task: Task): AgentContext {
@@ -89,5 +131,5 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     };
   }
 
-  return { submit, context };
+  return { submit, turn, context };
 }

@@ -1,4 +1,4 @@
-import type { AgentCommand, AgentContext, AgentJob, TurnRec } from "./agent.ts";
+import type { AgentCommand, AgentContext, AgentJob, TurnCommand, TurnRec } from "./agent.ts";
 import { createAgentQueue } from "./agentQueue.ts";
 import type { Found, Icon, Json, Meter, Preview, StepOutput } from "./plan.ts";
 import type { Command } from "./raft.ts";
@@ -368,9 +368,10 @@ export function createQueue() {
 
   // Only the worker holding the claim can finish the task. A worker that lost
   // its lease and comes back late gets null here, so it cannot overwrite the new owner.
+  // An agent step ends with its last turn instead.
   function complete(worker: string, id: string, at: number, output?: StepOutput): Task | null {
     const task = data.tasks.find((candidate) => candidate.id === id);
-    if (!task || task.status !== "claimed" || task.worker !== worker) return null;
+    if (!task || task.kind || task.status !== "claimed" || task.worker !== worker) return null;
     finishRun(task, at);
     // The output holds everything the checkpoint did.
     delete task.partial;
@@ -468,6 +469,8 @@ export function createQueue() {
         return expire(worker, at);
       case "leave":
         return leave(worker, at);
+      case "turn":
+        return agents.turn(command as unknown as TurnCommand, at);
       case "reminder-save": {
         const sid = command.sid as string;
         const reminder = command.reminder as Reminder;
