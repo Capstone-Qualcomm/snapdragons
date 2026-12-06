@@ -541,7 +541,8 @@ describe("Assistant: agent jobs", () => {
     const board2 = within(stage).getByRole("group", { name: "Board 2" });
     expect(within(board2).getByText("Work it out")).toBeTruthy();
     expect(within(board2).getByText("Taking turns · 1/12")).toBeTruthy();
-    expect(screen.getByText(`“${PROMPT}”`)).toBeTruthy();
+    // The prompt is the title, shown once, never cut off mid-word.
+    expect(document.querySelector(".run-summary")?.textContent).toBe(PROMPT);
   });
 
   it("draws an agent job from the cluster state alone, when its detail cannot be read", async () => {

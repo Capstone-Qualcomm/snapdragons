@@ -362,10 +362,15 @@ function RunHeader({ job, scenario, onStop, onAgain }: { job: Job; scenario?: Sc
     <header className="run-header">
       <div className="run-summary" title={job.plan!.prompt}>
         {scenario && <IconTile name={scenario.icon} size={16} />}
-        <div>
-          <strong>{scenario?.title ?? job.name}</strong>
-          <span>“{job.plan!.prompt}”</span>
-        </div>
+        {/* An agent job's name is its prompt cut short, so the whole prompt is its title, once. */}
+        {job.agent ? (
+          <strong className="run-prompt">{job.plan!.prompt}</strong>
+        ) : (
+          <div>
+            <strong>{scenario?.title ?? job.name}</strong>
+            <span>“{job.plan!.prompt}”</span>
+          </div>
+        )}
       </div>
       {scenario && <DataBadge scenario={scenario} />}
       {done ? (

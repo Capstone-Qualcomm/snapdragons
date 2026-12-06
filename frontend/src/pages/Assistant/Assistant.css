@@ -175,6 +175,7 @@
 
 .run-summary > div { display: grid; min-width: 0; }
 .run-summary strong { font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
+.run-summary .run-prompt { display: -webkit-box; min-width: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.35; }
 
 .run-summary span {
   overflow: hidden;
