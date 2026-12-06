@@ -36,13 +36,22 @@ export function serveDemo(path: string, query: URLSearchParams, send: (res: Serv
 // Everything at once, for a person looking through the demo data on the page.
 export const demoSample = () => ({ emails: demo().emails, busy: demo().busy, week: demo().week });
 
-// A board's (or a node's) request to those systems, at SERVICES_URL. A source's list can take
-// longer than the demo systems: Slack reads every DM to find the unanswered ones.
-export async function query<T>(path: string, timeoutMs = 15_000): Promise<T> {
+// A board's (or a node's) call to the gateway's services, at SERVICES_URL. The status comes back with
+// the body, for a caller to whom each refusal means something different. Only a services that cannot
+// be reached, or does not answer in time, throws. A GET sends no body.
+export async function ask<T>(method: "GET" | "POST", path: string, body: unknown, signal?: AbortSignal, timeoutMs = 60_000): Promise<{ status: number; body: T }> {
   const base = process.env.SERVICES_URL;
-  if (!base) throw new Error("SERVICES_URL is not set, so this node cannot reach mail or calendar.");
-  const response = await fetch(base.replace(/\/$/, "") + path, { signal: AbortSignal.timeout(timeoutMs) });
-  const body = await response.json();
-  if (!response.ok) throw new Error((body as { error?: string }).error ?? `${path} returned ${response.status}`);
-  return body as T;
+  if (!base) throw new Error("SERVICES_URL is not set, so this node cannot reach the gateway's services.");
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const response = await fetch(base.replace(/\/$/, "") + path, { method, ...(method === "POST" && { body: JSON.stringify(body) }), signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  // A gateway that is restarting can answer with something that is not JSON.
+  return { status: response.status, body: (await response.json().catch(() => ({}))) as T };
+}
+
+// The same for a caller to whom any refusal is a failure: the mail and calendar, or a source's list.
+// A source's list can take longer than the demo systems: Slack reads every DM to find the unanswered ones.
+export async function query<T>(path: string, timeoutMs = 15_000): Promise<T> {
+  const { status, body } = await ask<T & { error?: string }>("GET", path, undefined, undefined, timeoutMs);
+  if (status < 200 || status > 299) throw new Error(body.error ?? `${path} returned ${status}`);
+  return body;
 }
