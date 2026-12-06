@@ -103,6 +103,15 @@
 .review-card dl { display: grid; gap: var(--s1); margin: 0; }
 .review-card dt { color: var(--ink-soft); font-size: 13px; }
 .review-card dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-why { white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-outcome { font-weight: 500; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-outcome.is-ok { color: var(--live); }
+.review-outcome.is-warn { color: var(--waiting); }
+.review-outcome.is-bad { color: var(--fail); }
+.review-outcome.is-busy { color: var(--ember-ink); }
+.review-buttons { display: flex; gap: var(--s2); }
+/* An agent job's proposal stands alone above the boards, so it is a card of its own. */
+.assistant-activity > .review-card { margin-bottom: var(--s4); padding: var(--s4) var(--s5); border: 1px solid color-mix(in srgb, var(--waiting) 35%, var(--rule)); border-radius: var(--card-radius); background: var(--paper); box-shadow: var(--shadow); }
 .today-action-message { color: var(--live); }
 .today-action-message.is-error { color: var(--fail); }
 
@@ -568,6 +577,53 @@
 .breakdown ul { display: grid; gap: 4px; margin: var(--s2) 0 0; padding: 0 0 0 32px; list-style: none; }
 .breakdown li { display: grid; grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; gap: var(--s3); font-size: 13px; }
 .breakdown-result { color: var(--live); font-weight: 500; }
+
+/* An agent job's turns: one compact row each, opening to the exact reply and what came back. */
+.step-turns { display: grid; gap: var(--s4); margin-top: var(--s3); }
+.step-turns h4 { font-size: 13px; font-weight: 600; }
+.step-turns p { margin: 2px 0 var(--s1); font-size: 13px; }
+.turns { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+
+.turn-row {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 22px 16px minmax(0, 1fr) auto auto 14px;
+  align-items: center;
+  gap: var(--s2);
+  padding: 6px var(--s2);
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+  font-size: 13px;
+  text-align: left;
+}
+
+.turn-row:hover { background: var(--hover); }
+.turn-n { color: var(--ink-faint); font-size: 12px; text-align: right; }
+.turn-what { display: grid; min-width: 0; }
+.turn-did { font-weight: 500; }
+.turn-thought { overflow: hidden; color: var(--ink-soft); text-overflow: ellipsis; white-space: nowrap; }
+.turn-ms { color: var(--ink-faint); font-size: 12px; }
+.turn.is-repair .turn-did { color: var(--ink-faint); font-weight: 400; }
+.turn-chevron { color: var(--ink-faint); transition: transform var(--snappy); }
+.turn-chevron.is-open { transform: rotate(90deg); }
+.turn-detail { display: grid; gap: var(--s1); padding: var(--s1) var(--s2) var(--s3) 38px; }
+.turn-detail h4 { color: var(--ink-soft); font-size: 12px; font-weight: 500; }
+
+.turn-text {
+  max-height: 260px;
+  margin: 0 0 var(--s2);
+  padding: var(--s2) var(--s3);
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--wash);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 /* Live sketches of each board's work. */
 .preview {
