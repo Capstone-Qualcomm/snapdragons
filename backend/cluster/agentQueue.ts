@@ -8,6 +8,8 @@ import type { Data, Job, Task } from "./queue.ts";
 // does to the queue's data. Like the rest of the queue it only reads the command and the data,
 // never a clock or the network, so every node that applies the same log ends up the same.
 
+// The last few finished agent jobs keep their steps, so their owners can still read how they ran.
+const KEEP_AGENT = 10;
 // A write still executing after this long is left for a person to check: whoever was running it
 // may have died after the app took it, so trying again could do it twice.
 const ACTION_TIMEOUT = 120_000;
@@ -183,11 +185,21 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     return job;
   }
 
+  // Writes it was waiting to make are closed too, so nothing is run for a job that has stopped.
   function fail(job: Job, reason: string, at: number): void {
     job.agent!.error = reason;
     job.doneAt = at;
     data().tasks = data().tasks.filter((task) => task.job !== job.id || task.status === "done");
+    for (const record of data().actions) {
+      if (record.job === job.id && (record.status === "proposed" || record.status === "approved")) Object.assign(record, { status: "rejected", outcome: "The job stopped before it ran." });
+    }
     log(at, `${job.id} stopped: ${reason}`);
+  }
+
+  function cancel(job: Job, at: number): Job | null {
+    if (job.doneAt !== null) return null;
+    fail(job, "Stopped before it finished.", at);
+    return job;
   }
 
   function finishGate(job: Job, record: ActionRecord, at: number): void {
@@ -421,5 +433,11 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     };
   }
 
-  return { submit, turn, decide, action, sweep, due, context };
+  // Agent jobs whose steps are never trimmed: the unfinished ones, and the last few finished.
+  function kept(): string[] {
+    const agentJobs = data().jobs.filter((job) => job.agent);
+    return [...agentJobs.filter((job) => job.doneAt === null), ...agentJobs.filter((job) => job.doneAt !== null).slice(-KEEP_AGENT)].map((job) => job.id);
+  }
+
+  return { submit, turn, decide, action, sweep, cancel, due, context, kept };
 }
