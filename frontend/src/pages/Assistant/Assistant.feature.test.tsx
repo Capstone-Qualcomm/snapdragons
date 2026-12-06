@@ -685,10 +685,11 @@ describe("Assistant: agent jobs", () => {
     state = waitingState();
     detail = waitingDetail();
     open();
-    const card = await screen.findByRole("region", { name: "Comment on a GitHub issue" });
+    const card = await screen.findByRole("region", { name: "Comment on a GitHub issue or pull request" });
     expect(within(card).getByText("Why: Maya asked for an update on the bug.")).toBeTruthy();
     const values = [...within(card).getByLabelText("What will be sent").querySelectorAll("dd")].map((dd) => dd.textContent);
     expect(values).toEqual(["team/app", "15", COMMENT]);
+    expect([...within(card).getByLabelText("What will be sent").querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["Repository", "Issue or pull request number", "Comment"]);
     expect(document.querySelector("script")).toBeNull();
     expect(narration()).toBe("Waiting for your approval");
     expect(screen.getByRole("list", { name: "Plan" }).querySelector("[aria-current=step]")?.textContent).toBe("Approve");
@@ -710,6 +711,16 @@ describe("Assistant: agent jobs", () => {
     expect(await within(card).findByText("Done: Commented on team/app#15.")).toBeTruthy();
     expect(within(card).queryByRole("button", { name: "Approve" })).toBeNull();
     expect(decisions()).toHaveLength(1);
+  });
+
+  it("says in words what a Slack message's id is for", async () => {
+    state = waitingState();
+    detail = waitingDetail(proposal({ tool: "slack.send", args: { id: "D0ANA:1796717400.000100", text: "Thursday." } }));
+    open();
+    const card = await screen.findByRole("region", { name: "Send a Slack message" });
+    const fields = within(card).getByLabelText("What will be sent");
+    expect([...fields.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["Slack conversation (by the id of a message in it)", "Message"]);
+    expect([...fields.querySelectorAll("dd")].map((dd) => dd.textContent)).toEqual(["D0ANA:1796717400.000100", "Thursday."]);
   });
 
   it("rejects a proposal", async () => {
@@ -762,7 +773,7 @@ describe("Assistant: agent jobs", () => {
     // The job was started from another tab, and now waits for this person.
     state = waitingState();
     detail = waitingDetail();
-    const card = await screen.findByRole("region", { name: "Comment on a GitHub issue" });
+    const card = await screen.findByRole("region", { name: "Comment on a GitHub issue or pull request" });
     expect(within(card).getByRole("button", { name: "Approve" })).toBeTruthy();
     expect(within(screen.getByLabelText("Boards")).getByText("4 of 4")).toBeTruthy();
     expect(narration()).toBe("Waiting for your approval");
@@ -785,7 +796,7 @@ describe("Assistant: agent jobs", () => {
       detail = waitingDetail();
       await act(() => vi.advanceTimersByTimeAsync(2000));
       expect(detailGets()).toBe(2);
-      expect(within(screen.getByRole("region", { name: "Comment on a GitHub issue" })).getByRole("button", { name: "Approve" })).toBeTruthy();
+      expect(within(screen.getByRole("region", { name: "Comment on a GitHub issue or pull request" })).getByRole("button", { name: "Approve" })).toBeTruthy();
 
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(detailGets()).toBe(2);
@@ -812,10 +823,10 @@ describe("Assistant: agent jobs", () => {
     state = waitingState();
     detail = waitingDetail();
     open();
-    await screen.findByRole("region", { name: "Comment on a GitHub issue" });
+    await screen.findByRole("region", { name: "Comment on a GitHub issue or pull request" });
     cleanup();
     open();
-    expect(await screen.findByRole("region", { name: "Comment on a GitHub issue" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "Comment on a GitHub issue or pull request" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
   });
 
@@ -858,7 +869,8 @@ describe("Assistant: agent jobs", () => {
     fireEvent.click(screen.getByRole("tab", { name: "What each part found" }));
     expect(screen.getByText("APP-12 waits on Sam.")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Changes" }));
-    expect(screen.getByText("Comment on a GitHub issue: Done: Commented on team/app#15.")).toBeTruthy();
+    // The change says what the comment said, as text.
+    expect(within(screen.getByRole("tabpanel")).getByRole("listitem").textContent).toBe(`Comment on a GitHub issue or pull request: Done: Commented on team/app#15. Comment: “${COMMENT}”`);
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
 
     // Which board did what is open from the start.

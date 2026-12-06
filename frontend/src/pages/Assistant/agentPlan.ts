@@ -1,5 +1,5 @@
 import type { Agent, Job, Plan, Result, Section, Task } from "../Cluster/cluster";
-import { actionWords, toolWords } from "./agent";
+import { changeWords } from "./agent";
 import type { AgentDetail } from "./agent";
 
 // An agent job drawn with the Assistant's own pieces: RunHeader, the Stepper, the Stage, the
@@ -37,7 +37,7 @@ function resultOf(agent: Agent, tasks: Task[], detail: AgentDetail | null): Resu
   const actions = detail?.actions ?? [];
   const sections: Section[] = [{ title: "Answer", kind: "text", body: agent.result }];
   if (parts.length) sections.push({ title: "What each part found", kind: "cards", cards: parts.map((part) => ({ title: part.label ?? part.input, subtitle: part.goal ?? "", lines: [part.answer!] })) });
-  if (actions.length) sections.push({ title: "Changes", kind: "list", items: actions.map((action) => `${toolWords(action.tool)}: ${actionWords(action).text}`) });
+  if (actions.length) sections.push({ title: "Changes", kind: "list", items: actions.map(changeWords) });
   return {
     headline: headlineOf(agent.result),
     stats: [

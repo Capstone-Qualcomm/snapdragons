@@ -139,7 +139,7 @@ const TOOL_WORDS: Record<string, string> = {
   "jira.update_issue": "Change a Jira issue",
   "jira.create_issue": "Create a Jira issue",
   "github.my_issues": "Read your GitHub issues and pull requests",
-  "github.comment": "Comment on a GitHub issue",
+  "github.comment": "Comment on a GitHub issue or pull request",
   "slack.messages": "Read your Slack messages",
   "slack.thread": "Read a Slack conversation",
   "slack.send": "Send a Slack message",
@@ -154,6 +154,28 @@ const TOOL_WORDS: Record<string, string> = {
 
 // A tool the page does not know yet still reads as its own name.
 export const toolWords = (tool: string) => TOOL_WORDS[tool] ?? tool;
+
+// What each argument of a write is, as the approval card labels it. A Slack or Teams write goes to the
+// conversation of the message it names. An argument the page does not know shows its own name.
+const ARG_WORDS: Record<string, Record<string, string>> = {
+  "jira.update_issue": { key: "Jira issue", transitionId: "Status change (transition id)", description: "New description, replacing the old one", storyPointEstimate: "Story points" },
+  "jira.create_issue": { projectKey: "Jira project", summary: "Title", description: "Description", issueType: "Issue type" },
+  "github.comment": { repository: "Repository", number: "Issue or pull request number", body: "Comment" },
+  "slack.send": { id: "Slack conversation (by the id of a message in it)", text: "Message" },
+  "outlook.reply": { id: "Email it replies to (email id)", comment: "Reply" },
+  "teams.send": { id: "Teams chat (by the id of a message in it)", text: "Message" },
+};
+
+export const argWords = (tool: string, arg: string) => ARG_WORDS[tool]?.[arg] ?? arg;
+
+// The argument holding what a write says, so a change in the report can show it.
+const SAID: Record<string, string> = { "jira.create_issue": "summary", "github.comment": "body", "slack.send": "text", "outlook.reply": "comment", "teams.send": "text" };
+
+// A change as the report lists it: what it was, where it stands, and what it said.
+export function changeWords(action: Action): string {
+  const said = action.args[SAID[action.tool]];
+  return `${toolWords(action.tool)}: ${actionWords(action).text}${typeof said === "string" ? ` ${argWords(action.tool, SAID[action.tool])}: “${said}”` : ""}`;
+}
 
 // The model replies {"thought": "...", "action": {...}}. Its thought is the line a person reads;
 // a reply that is not that shape has no thought, and the row falls back to what the turn did.
