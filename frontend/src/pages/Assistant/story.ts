@@ -30,7 +30,9 @@ export function eventsOf(job: Job, tasks: Task[], cluster: ClusterState): StoryE
     const own = steps.every((task) => task.role === "orchestrator");
     // An agent job's main line is one step at a time, so that stage is queued rather than split.
     const queued = job.agent && steps.length === 1;
-    events.push({ key: `plan-${stage}`, at, kind: "plan", board: null, text: own ? `Orchestrator took on ${plan.stages[stage].short.toLowerCase()} itself` : queued ? `Orchestrator queued ${plan.stages[stage].short.toLowerCase()}` : `Orchestrator split ${plan.stages[stage].short.toLowerCase()} into ${steps.length} tasks` });
+    // A gate is the person's to decide, not a board's.
+    const gate = steps[0].kind === "gate";
+    events.push({ key: `plan-${stage}`, at, kind: "plan", board: null, text: own ? `Orchestrator took on ${plan.stages[stage].short.toLowerCase()} itself` : gate ? "Orchestrator asked for your approval" : queued ? `Orchestrator queued ${plan.stages[stage].short.toLowerCase()}` : `Orchestrator split ${plan.stages[stage].short.toLowerCase()} into ${steps.length} tasks` });
   }
   for (const task of tasks) {
     task.runs.forEach((run, index) => {

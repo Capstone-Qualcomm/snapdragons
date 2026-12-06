@@ -285,14 +285,11 @@
 
 .node-head strong { font-size: 14px; font-weight: 600; white-space: nowrap; }
 .node-head .badge { margin-left: auto; }
-.node-head .kebab { margin-right: -6px; transition: opacity var(--snappy); }
-/* Hidden until hovered only where there is a pointer to hover with; a touch screen always shows it. */
-@media (hover: hover) {
-  .node-head .kebab { opacity: 0; }
-  .node:hover .kebab,
-  .node .kebab[open],
-  .node:focus-within .kebab { opacity: 1; }
-}
+.node-head .kebab { margin-right: -6px; }
+/* Always there, so it can be found in a demo, in a quiet colour until it is hovered or open. */
+.node-head .kebab-button { color: var(--ink-soft); }
+.node-head .kebab-button:hover,
+.node-head .kebab[open] .kebab-button { color: var(--ink); }
 .node-role { color: var(--ink-soft); font-size: 13px; margin-left: auto; }
 
 .node-caption {
@@ -814,6 +811,7 @@
 .dispatch-to { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 .dispatch-back { overflow: hidden; color: var(--live); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .dispatch-wait { color: var(--ink-faint); }
+.dispatch-you { overflow: hidden; color: var(--waiting); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .dispatch-bar { position: relative; height: 3px; overflow: hidden; border-radius: 2px; background: var(--wash); }
 .dispatch-bar i { position: absolute; inset: 0 auto 0 0; background: var(--live); transition: width 0.5s linear; }
 .dispatch li.is-queued { opacity: 0.6; }

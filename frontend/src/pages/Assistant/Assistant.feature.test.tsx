@@ -551,6 +551,7 @@ describe("Assistant: agent jobs", () => {
     open();
     await screen.findByRole("region", { name: "Cluster" });
     await waitFor(() => expect(narration()).toBe("Board 2 on work it out"));
+    expect(screen.getByRole("button", { name: "Simulate a failure" })).toBeTruthy();
     expect(detailGets()).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: /Show turns/ })).toBeNull();
   });
@@ -695,6 +696,12 @@ describe("Assistant: agent jobs", () => {
     expect(narration()).toBe("Waiting for your approval");
     expect(screen.getByRole("list", { name: "Plan" }).querySelector("[aria-current=step]")?.textContent).toBe("Approve");
     expect(screen.getByRole("button", { name: "Waiting for you" })).toBeTruthy();
+    // The orchestrator's sketch and the log say the person has it, and no board failure is offered.
+    const gateRow = within(within(screen.getByLabelText("Orchestrator")).getByRole("list", { name: "Pieces" })).getByText("Approval").parentElement!;
+    expect(gateRow.querySelector(".dispatch-to")?.textContent).toBe("");
+    expect(within(gateRow).getByText("waiting for you")).toBeTruthy();
+    expect(within(screen.getByRole("list", { name: "Log" })).getByText("Orchestrator asked for your approval")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Simulate a failure" })).toBeNull();
 
     let answer!: (response: Response) => void;
     post = () => new Promise((resolve) => { answer = resolve; });

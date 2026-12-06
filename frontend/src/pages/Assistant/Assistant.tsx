@@ -422,8 +422,8 @@ function Watching({ job, tasks, cluster, events, now, offset, act, detail, onDec
       <section className="panel stage-card" aria-label="Cluster">
         <header className="stage-head">
           <p className="narration" aria-live="polite">{narrate(job, tasks, cluster, events, now)}</p>
-          {/* Real boards fail for real: someone pulls a plug. */}
-          {job.doneAt === null && !cluster.boards && (
+          {/* Real boards fail for real: someone pulls a plug. Nothing runs while a person decides, so there is nothing to move then. */}
+          {job.doneAt === null && !cluster.boards && job.agent?.waitingSince == null && (
             <button className="button small" type="button" onClick={failure} title="Kill a random working board and watch its work move">
               <Icon name="bolt" size={14} />
               Simulate a failure
