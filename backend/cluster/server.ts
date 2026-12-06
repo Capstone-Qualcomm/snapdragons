@@ -71,13 +71,18 @@ const ASSISTANT_REQUESTS_PER_MINUTE = 100;
 const PACES: Record<string, number> = { slow: 1.6, normal: 1, fast: 0.5 };
 
 // How long an agent job's capability lets its boards use tools, and how long after a write is
-// proposed the person can still approve it.
+// proposed the person can still approve it. The gateway remembers MAX_CAPS at once, and at most
+// MAX_OWNER_CAPS for one browser, so nobody can push out anyone else's.
 const CAP_MS = 30 * 60_000;
 const GATE_MS = 24 * 60 * 60_000;
+const MAX_CAPS = 200;
+const MAX_OWNER_CAPS = 4;
 // Per browser: unfinished agent jobs, and tool calls to one source at once.
 const MAX_AGENT_JOBS = 2;
 const MAX_TOOL_CALLS = 2;
 const MAX_PROMPT = 2000;
+// Per browser, agent jobs started in a minute.
+const AGENT_RUNS_PER_MINUTE = 10;
 // How long a source has to say whether it is connected before a job starts without its tools.
 const CONNECTION_CHECK_MS = 5000;
 
@@ -111,6 +116,9 @@ type NodeStatus = {
 
 type QueueState = { tasks: Array<{ job: string | null }>; jobs: Array<{ id: string; name: string; queuedAt: number; doneAt: number | null; plan?: unknown; agent?: AgentJob }>; actions: ActionRecord[]; workers: unknown[]; terms: unknown[]; events: unknown[] };
 const EMPTY_QUEUE: QueueState = { tasks: [], jobs: [], actions: [], workers: [], terms: [], events: [] };
+
+// What clusterRequest throws when it found no node to send the request to, so it is known not to be in the log.
+class NoNode extends Error {}
 
 // The browser's sign-in, from the sid cookie every source backend sets.
 const sidOf = (req: IncomingMessage) => req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
@@ -190,6 +198,8 @@ export function createClusterServer(options: ServerOptions = {}) {
   let activeRankings = 0;
   const rankings = perMinute(RANK_REQUESTS_PER_MINUTE);
   const assistantCalls = perMinute(ASSISTANT_REQUESTS_PER_MINUTE);
+  // Each start asks every source and the cluster, and a person waits for a job's answer, so more than this is a script.
+  const agentStarts = perMinute(AGENT_RUNS_PER_MINUTE);
   // Who asked for each private job (their sid), so only they see its items and answer. Oldest forgotten first.
   const owners = new Map<string, string>();
   const assistantRequests = new Map<string, number[]>();
@@ -257,11 +267,35 @@ export function createClusterServer(options: ServerOptions = {}) {
   // ponytail: held in memory; a gateway restart loses them, and a running job's tool calls are then refused.
   type Cap = { sid: string; owner: string; job?: string; tools: string[]; expiresAt: number };
   const caps = new Map<string, Cap>();
-  const capOf = (job: string) => [...caps.values()].find((cap) => cap.job === job);
+  // By owner as well as job id: a cluster started over numbers its jobs from J-1 again, and someone
+  // else's J-1 must never run as this browser.
+  const capOf = (job: string, owner: string) => [...caps.values()].find((cap) => cap.job === job && cap.owner === owner);
   const liveCap = (id: unknown) => {
     const cap = typeof id === "string" ? caps.get(id) : undefined;
     return cap && Date.now() < cap.expiresAt ? cap : undefined;
   };
+  // Forgets the capabilities bound to a job id, but the one to keep.
+  function forgetCaps(job: string, keep?: string): void {
+    for (const [id, cap] of caps) if (cap.job === job && id !== keep) caps.delete(id);
+  }
+  // A finished job's boards have nothing left to do, so its capability goes once any read of the cluster
+  // shows it finished. Not when a read is missing the job: a read begun before the job was submitted does
+  // not show it yet, so a job that is gone (the cluster was started over) is left to expire.
+  function sweepCaps(jobs: QueueState["jobs"]): void {
+    for (const [id, cap] of caps) if (jobs.some((job) => job.id === cap.job && job.agent?.owner === cap.owner && job.doneAt !== null)) caps.delete(id);
+  }
+  // Room for one more of this owner's capabilities, or false when the rest are other people's and still good.
+  // Expired ones go first, but not one whose job waits at a gate, since the person has a day to decide; then
+  // this owner's own oldest. A browser runs at most MAX_AGENT_JOBS jobs, so its oldest beyond that are for
+  // jobs that are gone or never made it into the queue.
+  function makeRoom(owner: string, jobs: QueueState["jobs"]): boolean {
+    const now = Date.now();
+    const waiting = (cap: Cap) => jobs.some((job) => job.id === cap.job && job.agent?.owner === cap.owner && job.agent.waitingSince !== null && now < job.agent.waitingSince + GATE_MS);
+    for (const [id, cap] of caps) if (now >= cap.expiresAt && !waiting(cap)) caps.delete(id);
+    const own = [...caps].filter(([, cap]) => cap.owner === owner).map(([id]) => id);
+    while (own.length && (own.length >= MAX_OWNER_CAPS || caps.size >= MAX_CAPS)) caps.delete(own.shift()!);
+    return caps.size < MAX_CAPS;
+  }
   // Agent jobs being submitted by each owner right now, so two clicks at once cannot both get past the limit.
   const starting = new Map<string, number>();
   // Tool calls in flight, by owner and source.
@@ -317,6 +351,8 @@ export function createClusterServer(options: ServerOptions = {}) {
     const { jobs } = await clusterState();
     const unfinished = jobs.filter((job) => job.agent?.owner === owner && job.doneAt === null).length + (starting.get(owner) ?? 0);
     if (unfinished >= MAX_AGENT_JOBS) return [429, { error: `You already have ${MAX_AGENT_JOBS} requests running. Wait for one to finish, or stop one.` }];
+    if (!agentStarts.allows(owner)) return [429, { error: `The agent takes up to ${AGENT_RUNS_PER_MINUTE} requests a minute. Try again shortly.` }];
+    agentStarts.add(owner);
     // Counted from here, in the same tick as the check, until the job is in the queue.
     count(starting, owner, 1);
     const id = randomUUID();
@@ -324,12 +360,19 @@ export function createClusterServer(options: ServerOptions = {}) {
       const tools = await toolsFor(sid);
       // The code tells the page to offer the way to Connections, whatever the sentence says.
       if (!tools.length) return [400, { error: "Connect a source and turn it on before asking the agent.", code: "no_source" }];
+      if (!makeRoom(owner, jobs)) return [429, { error: "The agent is busy with other people's requests. Try again later." }];
       const cap: Cap = { sid, owner, tools, expiresAt: Date.now() + CAP_MS };
       caps.set(id, cap);
       const timeZone = timeZoneOf(body.timeZone);
       const job = (await clusterRequest({ type: "agent", owner, cap: id, prompt, tools, ...(timeZone && { timeZone }) })) as { id: string };
+      forgetCaps(job.id, id);
       cap.job = job.id;
       return [201, { job }];
+    } catch (cause) {
+      // Every try carries the same requestId, so the job is in the queue at most once, but a request that
+      // timed out may be in it: its boards would need the capability, which expires on its own anyway.
+      if (cause instanceof NoNode) caps.delete(id);
+      throw cause;
     } finally {
       count(starting, owner, -1);
     }
@@ -349,7 +392,7 @@ export function createClusterServer(options: ServerOptions = {}) {
     if (action.status !== "proposed" && action.status !== "approved") return [409, { error: "That action was already decided.", action }];
     if (approve ? sha !== action.sha : sha !== undefined && sha !== action.sha) return [409, { error: "That proposal has changed. Look at it again." }];
     if (approve && !TOOLS.some((tool) => tool.name === action.tool && tool.write)) return [409, { error: `${action.tool} is not a change the agent can make.` }];
-    const cap = capOf(action.job);
+    const cap = capOf(action.job, owner);
     // It runs as the browser the job's capability holds, and only as a tool the job was given. The
     // capability stays good for this for a day after the proposal, so a person can decide next morning.
     const runAs = approve && cap && cap.tools.includes(action.tool) && Date.now() < Math.max(cap.expiresAt, action.proposedAt + GATE_MS) ? cap.sid : null;
@@ -380,7 +423,7 @@ export function createClusterServer(options: ServerOptions = {}) {
     if (!jobs.some((job) => job.id === id && job.agent?.owner === owner)) return [404, { error: "No such job." }];
     // The run itself is not in the shared state, so it is read from a node now, only for its owner.
     const source = queueSource(await statuses());
-    if (!source) throw new Error("No node is running.");
+    if (!source) throw new NoNode("No node is running.");
     const detail = await nodeJson<{ job: { agent: AgentJob } }>(source.id, `/agent/${id}`, undefined, queueMs);
     // A cluster started over in between numbers its jobs from J-1 again, and someone else's may have this id now.
     if (detail.job.agent.owner !== owner) return [404, { error: "No such job." }];
@@ -518,7 +561,7 @@ export function createClusterServer(options: ServerOptions = {}) {
   async function clusterRequest(given: Record<string, unknown>, timeoutMs = 6000): Promise<unknown> {
     const body = { ...given, requestId: randomUUID() };
     const deadline = Date.now() + timeoutMs;
-    let lastError = new Error("No node is running.");
+    let lastError: Error = new NoNode("No node is running.");
     while (Date.now() < deadline) {
       const nodes = await statuses();
       const orchestrator = orchestratorOf(nodes);
@@ -563,6 +606,7 @@ export function createClusterServer(options: ServerOptions = {}) {
     // Nodes still running code from before agent jobs keep no actions.
     if (source) lastQueue = await nodeJson<QueueState>(source.id, "/state", undefined, queueMs).then((queue) => ({ ...queue, actions: queue.actions ?? [] }), () => lastQueue);
     if (source) lastMembers = orchestrator?.members ?? source.members;
+    sweepCaps(lastQueue.jobs);
     const queue = lastQueue;
     const members = lastMembers;
     const raft = ids().filter((id) => members.includes(id) || nodes.some((node) => node.id === id) || children.has(id)).map((id) => {
@@ -1022,6 +1066,8 @@ export function createClusterServer(options: ServerOptions = {}) {
         }
         const job = found ? await clusterRequest({ type: "cancel", job: id }) : null;
         if (!job) return send(res, 409, { error: "That job is not running." });
+        // Its boards have nothing left to do as the person.
+        if (found?.agent) forgetCaps(id);
         return send(res, 200, { job });
       }
       if (post && url.pathname === "/api/cluster/auto") {

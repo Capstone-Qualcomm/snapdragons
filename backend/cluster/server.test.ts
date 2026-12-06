@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -737,6 +737,92 @@ test("run with a demo card starts its plan for anyone; run without one starts an
   assert.equal(apply({ type: "claim", worker: "Q-02" }).agent.prompt, "Reply to Priya");
 });
 
+test("a cluster started over numbers its jobs from J-1 again, and one browser's write never runs as another", async () => {
+  const { run, propose, decide, sources, caps, startOver, works } = await startAgentCluster();
+  assert.equal(await run(MINE, "My old job"), "J-1");
+  startOver(1);
+  assert.equal(await run(THEIRS, "Their job"), "J-1");
+  // The old J-1's capability went when the new J-1 took its id.
+  assert.deepEqual([await works(caps[0]), await works(caps[1])], [false, true]);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  assert.equal((await decide("J-1", true, THEIRS)).status, 200);
+  assert.deepEqual(sources.posts().map((request) => request.sid), [THEIRS]);
+});
+
+test("a stopped or finished job's capability stops working", async () => {
+  const { run, apply, ask, caps, works } = await startAgentCluster();
+  const stopped = await run(MINE);
+  assert.equal((await ask("/api/assistant/stop", MINE, { job: stopped })).status, 200);
+  assert.equal(await works(caps[0]), false);
+
+  await run(MINE);
+  const { task } = apply({ type: "claim", worker: "Q-02" });
+  const run1 = task.runs.length;
+  assert.equal(apply({ type: "turn", worker: "Q-02", task: task.id, run: run1, n: 1, rec: { n: 1, run: run1, worker: "Q-02", kind: "final", reply: "{}", sha: "s1", ms: 5 }, yield: { kind: "final", answer: "Nothing needs you." } }), true);
+  assert.equal(await works(caps[1]), true, "until the gateway next reads the cluster");
+  await ask("/api/cluster/state", MINE);
+  assert.equal(await works(caps[1]), false);
+});
+
+test("a browser holds at most four capabilities, and the oldest of its own make room for a new one", async () => {
+  const { run, caps, startOver, works } = await startAgentCluster();
+  // Jobs lost when the cluster started over leave their capabilities behind until they expire.
+  let next = 1;
+  for (const round of [1, 2]) {
+    await run(MINE);
+    await run(MINE);
+    next += 2;
+    startOver(next);
+    assert.equal(caps.length, round * 2);
+  }
+  await run(THEIRS);
+  await run(MINE);
+  assert.deepEqual(await Promise.all(caps.map(works)), [false, true, true, true, true, true]);
+});
+
+test("a full gateway turns a new job away rather than push out someone else's, and makes room from expired ones", async () => {
+  // A hundred browsers with two jobs each fill the gateway; one of them waits on its person's approval.
+  const crowd = Array.from({ length: 99 }, (_, n) => (n + 1).toString(16).padStart(64, "0"));
+  const latecomer = "f".repeat(64);
+  const sessions = JSON.parse(readFileSync(join(sessionsDir, "slack-sessions.json"), "utf8"));
+  for (const sid of [...crowd, latecomer]) sessions[sid] = { connected: true };
+  writeFileSync(join(sessionsDir, "slack-sessions.json"), JSON.stringify(sessions));
+  const { run, propose, ask, decide, sources } = await startAgentCluster();
+  const waiting = await run(THEIRS);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  await run(THEIRS);
+  for (const sid of crowd) {
+    await run(sid);
+    await run(sid);
+  }
+  const turnedAway = await ask("/api/assistant/run", latecomer, { prompt: "Me too" });
+  assert.equal(turnedAway.status, 429);
+  assert.match((await turnedAway.json()).error, /other people's/);
+
+  // An hour on, every capability but the one whose job waits at a gate has expired.
+  mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  try {
+    mock.timers.tick(60 * 60_000);
+    assert.equal((await ask("/api/assistant/run", latecomer, { prompt: "Me too" })).status, 201);
+    assert.equal((await decide(waiting, true, THEIRS)).status, 200);
+    assert.deepEqual(sources.posts().map((request) => request.sid), [THEIRS]);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a browser starts at most ten agent jobs a minute, so it cannot churn through capabilities", async () => {
+  const { run, propose, ask, decide, sources } = await startAgentCluster();
+  const waiting = await run(THEIRS);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  for (let n = 0; n < 10; n++) assert.equal((await ask("/api/assistant/stop", MINE, { job: await run(MINE, `Spam ${n}`) })).status, 200);
+  const eleventh = await ask("/api/assistant/run", MINE, { prompt: "Spam 10" });
+  assert.equal(eleventh.status, 429);
+  assert.match((await eleventh.json()).error, /a minute/);
+  assert.equal((await decide(waiting, true, THEIRS)).status, 200);
+  assert.equal(sources.posts().length, 1);
+});
+
 test("a write left approved but never begun runs on the person's next yes, once, and a no still stops it", async () => {
   const sent: unknown[] = [];
   const { run, propose, apply, ask, decide, sources } = await startAgentCluster({
@@ -815,6 +901,35 @@ test("a body that is not a JSON object gets a 400", async () => {
       assert.equal(answer.status, 400, `${path} ${body}`);
     }
   }
+});
+
+test("a job whose submit got no answer keeps its capability, since its boards may be running it", async () => {
+  const { ask, apply, caps, tool } = await startAgentCluster({ before: (command) => (command.type === "agent" ? "lost" : undefined) });
+  assert.equal((await ask("/api/assistant/run", MINE, { prompt: "Reply to Priya" })).status, 503);
+  // Every try carried the same requestId, so the queue made one job of them.
+  const { task, agent } = apply({ type: "claim", worker: "Q-02" });
+  assert.equal(task.job, "J-1");
+  assert.equal(apply({ type: "claim", worker: "Q-03" }).task, null);
+  assert.deepEqual([caps.length, agent.cap], [1, caps[0]]);
+  assert.equal((await tool("slack.messages", { cap: agent.cap, args: {} })).status, 200);
+});
+
+test("a job whose submit never reached a node leaves no capability behind", async () => {
+  const { run, ask, control, caps, startOver, works } = await startAgentCluster();
+  // Three capabilities for this browser, two of them for jobs lost when the cluster started over.
+  await run(MINE);
+  startOver(2);
+  await run(MINE);
+  startOver(3);
+  await run(MINE);
+  control.down = true;
+  const answer = await ask("/api/assistant/run", MINE, { prompt: "Reply to Priya" });
+  assert.equal(answer.status, 503);
+  assert.match((await answer.json()).error, /No node is running/);
+  control.down = false;
+  // Had the failed one been kept, this would be the browser's fifth, and its oldest would go.
+  await run(MINE);
+  assert.deepEqual(await Promise.all(caps.map(works)), [true, true, true, true]);
 });
 
 test("a source that does not say whether it is connected is left out, without holding the job up", async () => {
