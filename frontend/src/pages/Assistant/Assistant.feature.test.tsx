@@ -731,6 +731,17 @@ describe("Assistant: agent jobs", () => {
     expect([...fields.querySelectorAll("dd")].map((dd) => dd.textContent)).toEqual(["D0ANA:1796717400.000100", "Thursday."]);
   });
 
+  it("says a Jira estimate will be removed rather than showing null", async () => {
+    state = waitingState();
+    detail = waitingDetail(proposal({ tool: "jira.update_issue", args: { key: "APP-12", storyPointEstimate: null } }));
+    open();
+    const card = await screen.findByRole("region", { name: "Change a Jira issue" });
+    const fields = within(card).getByLabelText("What will be sent");
+    expect([...fields.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["Jira issue", "Story points"]);
+    expect([...fields.querySelectorAll("dd")].map((dd) => dd.textContent)).toEqual(["APP-12", "The estimate will be removed"]);
+    expect(within(card).queryByText("null")).toBeNull();
+  });
+
   it("rejects a proposal", async () => {
     state = waitingState();
     detail = waitingDetail();

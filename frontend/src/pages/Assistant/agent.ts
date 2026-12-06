@@ -168,6 +168,11 @@ const ARG_WORDS: Record<string, Record<string, string>> = {
 
 export const argWords = (tool: string, arg: string) => ARG_WORDS[tool]?.[arg] ?? arg;
 
+// A null argument takes a value away, so the card says what goes rather than showing "null".
+const CLEARED: Record<string, Record<string, string>> = { "jira.update_issue": { storyPointEstimate: "The estimate will be removed" } };
+
+export const clearedWords = (tool: string, arg: string) => CLEARED[tool]?.[arg] ?? "Nothing: it will be cleared";
+
 // The argument holding what a write says, so a change in the report can show it.
 const SAID: Record<string, string> = { "jira.create_issue": "summary", "github.comment": "body", "slack.send": "text", "outlook.reply": "comment", "teams.send": "text" };
 

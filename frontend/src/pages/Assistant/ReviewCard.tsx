@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Icon } from "../../components/Icon";
-import { actionWords, argWords, decide, isOpen, toolWords } from "./agent";
+import { actionWords, argWords, clearedWords, decide, isOpen, toolWords } from "./agent";
 import type { Action, Json } from "./agent";
 
 // A change to the person's apps, shown before anything is sent: what it is, then each thing that
@@ -27,8 +27,8 @@ export function ReviewCard({ name, heading, why, fields, fieldsLabel, children }
   );
 }
 
-// An argument exactly as it will be sent: text as written, anything else as JSON.
-const shownValue = (value: Json) => (typeof value === "string" ? value : JSON.stringify(value, null, 2));
+// An argument exactly as it will be sent: text as written, null as what it removes, anything else as JSON.
+const shownValue = (tool: string, key: string, value: Json) => (value === null ? clearedWords(tool, key) : typeof value === "string" ? value : JSON.stringify(value, null, 2));
 
 // A write an agent job proposed, with every argument as it will be sent, each labelled in words. The card changes only on
 // the server's answer: the buttons are off while a decision is on its way, and a refused one shows
@@ -42,7 +42,7 @@ export function ActionReview({ action, onDecided }: { action: Action; onDecided:
   // The decision's answer is shown until the next read of the job has caught up with it.
   const record = answer?.id === action.id && isOpen(action) && !isOpen(answer) ? answer : action;
   const outcome = actionWords(record);
-  const args = Object.entries(record.args).map(([key, value]): [string, string] => [argWords(record.tool, key), shownValue(value)]);
+  const args = Object.entries(record.args).map(([key, value]): [string, string] => [argWords(record.tool, key), shownValue(record.tool, key, value)]);
 
   async function choose(approve: boolean) {
     if (sending.current) return;
