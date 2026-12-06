@@ -49,6 +49,25 @@ function resultOf(agent: Agent, tasks: Task[], detail: AgentDetail | null): Resu
   };
 }
 
+// The start of a step's answer, short enough for a chip: "Three of your open Jira issues…".
+function gistOf(answer: string): string {
+  const first = headlineOf(answer.replace(/\*\*/g, ""));
+  return first.length <= 32 ? first : `${first.slice(0, 32).replace(/\s+\S*$/, "")}…`;
+}
+
+// What a finished step sent back, in a few words: an approval says which way it went (or only that it
+// was decided, before the job's detail is read), a step that split the work sent back its parts, and
+// any other says how its answer starts, quoted, or how many turns it took when its answer cannot be read.
+function shortOf(task: Task, next: Task[] | undefined, detail: AgentDetail | null): { short: string; quoted?: boolean } {
+  if (task.kind === "gate") {
+    const action = detail?.actions.find((entry) => entry.gate === task.id);
+    return { short: !action || action.status === "proposed" ? "decided" : action.status === "rejected" ? "rejected" : "approved" };
+  }
+  if (next?.[0].child) return { short: plural(next.length, "part") };
+  const answer = detail?.steps.find((step) => step.id === task.id)?.answer;
+  return answer?.trim() ? { short: gistOf(answer), quoted: true } : { short: plural(task.turnCount ?? 0, "turn") };
+}
+
 // tasks are the job's own steps from the cluster state; detail is the owner's view, once read.
 export function asPlan(job: Job & { agent: Agent }, tasks: Task[], detail: AgentDetail | null): { job: Job; tasks: Task[] } {
   const groups = groupsOf(tasks);
@@ -65,7 +84,7 @@ export function asPlan(job: Job & { agent: Agent }, tasks: Task[], detail: Agent
       // A step moves on by the turns it took of the turns it may take, so a board's card counts them.
       progress: done ? 1 : Math.min(1, turns / (task.budget || 1)),
       ...(task.kind === "agent" && task.budget ? { meter: { verb: "Take", noun: "turns", total: task.budget } } : {}),
-      output: done ? { summary: task.label ?? task.input, short: task.kind === "gate" ? "decided" : plural(turns, "turn"), data: null } : null,
+      output: done ? { summary: task.label ?? task.input, ...shortOf(task, groups[stage + 1], detail), data: null } : null,
     };
   }));
   const plan: Plan = {

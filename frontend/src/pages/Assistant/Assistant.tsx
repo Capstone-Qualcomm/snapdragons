@@ -590,7 +590,7 @@ function BreakdownRow({ task, turns }: { task: Task; turns: Turn[] }) {
           {run ? (task.role === "orchestrator" ? `${boardName(run.worker)} (orchestrator)` : boardName(run.worker)) : "—"}
         </span>
         {turns.length ? (
-          <button className="text-button breakdown-result" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{task.output?.short}</button>
+          <button className="text-button breakdown-result" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{turns.length} {turns.length === 1 ? "turn" : "turns"}</button>
         ) : (
           <span className="breakdown-result">{task.output?.short}</span>
         )}

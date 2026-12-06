@@ -582,6 +582,55 @@ describe("Assistant: agent jobs", () => {
     expect(["Board 2", "Board 3", "Board 4"].map((name) => within(within(stage).getByRole("group", { name })).getByText(/^(Jira|GitHub|Slack)$/).textContent)).toEqual(["Jira", "GitHub", "Slack"]);
   });
 
+  it("says what a finished part found in a few words, and counts only results the boards sent back", async () => {
+    const part = (id: string, board: string, label: string, fields: Record<string, unknown> = {}) => agentStep(id, { child: true, label, input: label, worker: board, assignee: board, budget: 4, runs: [run(board, { start: now - 9000 })], ...fields });
+    const tasks = [
+      agentStep("T-1", { status: "done", runs: [run("Q-03", { start: now - 15_000, end: now - 10_000, to: 1, outcome: "done" })] }),
+      part("T-2", "Q-02", "Jira", { status: "done", turnCount: 2, runs: [run("Q-02", { start: now - 9000, end: now - 4000, to: 1, outcome: "done" })] }),
+      part("T-3", "Q-03", "GitHub"),
+      part("T-4", "Q-04", "Slack"),
+    ];
+    state = agentCluster([agentJob({ steps: 4 })], tasks);
+    detail = { job: agentJob({ steps: 4 }), steps: [...tasks.slice(0, 1), { ...tasks[1], answer: "Three of your **open** Jira issues are blocked: 1. APP-101 waits on OPS-88." }, ...tasks.slice(2)], actions: [] };
+    open();
+    const stage = await screen.findByRole("region", { name: "Cluster" });
+    const orchestrator = within(stage).getByLabelText("Orchestrator");
+    expect(orchestrator.textContent).toContain("Split into 3 · 1 back");
+    // The step that split the work is not a result; the Jira part is.
+    expect(orchestrator.querySelector(".results-count")?.textContent).toBe("1 result collected");
+    await waitFor(() => expect(within(within(stage).getByRole("group", { name: "Board 2" })).getByText("Sent “Three of your open Jira issues…”")).toBeTruthy());
+    expect(within(within(orchestrator).getByRole("list", { name: "Pieces" })).getByText("✓ Three of your open Jira issues…")).toBeTruthy();
+    const log = within(screen.getByRole("list", { name: "Log" }));
+    expect(log.getByText("Board 3 sent back “3 parts”")).toBeTruthy();
+    expect(log.getByText("Board 2 sent back “Three of your open Jira issues…”")).toBeTruthy();
+  });
+
+  it("quotes a board's result only when it is words from an answer", async () => {
+    state = agentCluster([agentJob({ turns: 2, steps: 3 })], [
+      agentStep("T-1", { status: "done", runs: [run("Q-02", { start: now - 9000, end: now - 2000, to: 1, outcome: "done" })] }),
+      agentStep("T-2", { kind: "gate", label: "Approval", status: "done", worker: null, assignee: null, runs: [], turnCount: undefined, budget: undefined }),
+      agentStep("T-3", { label: "Continue", worker: "Q-03", assignee: "Q-03", after: ["T-2"], turnCount: 0, runs: [run("Q-03", { start: now - 500 })] }),
+    ]);
+    open();
+    const stage = await screen.findByRole("region", { name: "Cluster" });
+    // Without the job's detail there is no answer to quote, only how many turns it took.
+    expect(within(within(stage).getByRole("group", { name: "Board 2" })).getByText("Sent 1 turn")).toBeTruthy();
+  });
+
+  it.each([["done", "approved"], ["rejected", "rejected"]])("says an approval whose change is %s was %s", async (status, word) => {
+    const done = (id: string, fields: Record<string, unknown> = {}) => agentStep(id, { status: "done", runs: [run("Q-02", { start: now - 9000, end: now - 2000, to: 1, outcome: "done" })], ...fields });
+    const gate = agentStep("T-2", { kind: "gate", label: "Approval", status: "done", worker: null, assignee: null, runs: [], turnCount: undefined, budget: undefined });
+    const steps = [done("T-1"), gate, done("T-3", { label: "Continue", after: ["T-2"] })];
+    const finished = agentJob({ result: "Done. Nothing else changed.\n\nThat is all.", turns: 2 }, { doneAt: now - 1000, nodes: 1 });
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    detail = { job: finished, steps, actions: [proposal({ status })] };
+    open();
+    await screen.findByRole("region", { name: "Cluster" });
+    state = agentCluster([finished], steps);
+    const row = (await screen.findByText("Approval", { selector: ".breakdown li span" })).parentElement!;
+    await waitFor(() => expect(row.querySelector(".breakdown-result")?.textContent).toBe(word));
+  });
+
   it("says when another board took a step over from one that died", async () => {
     state = agentCluster([agentJob({ turns: 3 })], [agentStep("T-1", {
       lostBy: ["Q-04"],
