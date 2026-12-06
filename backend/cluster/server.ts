@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hasConnectedSession } from "../sessions.mts";
-import { MAX_TEXT, STORY_POINTS, ticketProblem } from "./agentTools.ts";
+import { call, fetchAs, listIn, MAX_TEXT, SourceError, STORY_POINTS, ticketProblem } from "./agentTools.ts";
 import { complete, jsonFrom } from "./llm.ts";
 import type { Message } from "./llm.ts";
 import { fileStorage } from "./node.ts";
@@ -44,12 +44,12 @@ export const REFRESH = {
 };
 // Each source's backend: the list it serves at /api/<source>/<list>, and the variable naming its port (deploy/start.sh).
 // Jira's own server reads PORT, but hosts often set PORT to this gateway's port, so here it is JIRA_PORT.
-const SOURCES: Record<string, { title: string; list: string; portVariable: string; defaultPort: number }> = {
-  jira: { title: "Jira", list: "issues", portVariable: "JIRA_PORT", defaultPort: 3001 },
-  slack: { title: "Slack", list: "messages", portVariable: "SLACK_PORT", defaultPort: 3002 },
-  github: { title: "GitHub", list: "issues", portVariable: "GITHUB_PORT", defaultPort: 3004 },
-  outlook: { title: "Outlook", list: "messages", portVariable: "OUTLOOK_PORT", defaultPort: 3005 },
-  teams: { title: "Teams", list: "messages", portVariable: "TEAMS_PORT", defaultPort: 3006 },
+const SOURCES: Record<string, { list: string; portVariable: string; defaultPort: number }> = {
+  jira: { list: "issues", portVariable: "JIRA_PORT", defaultPort: 3001 },
+  slack: { list: "messages", portVariable: "SLACK_PORT", defaultPort: 3002 },
+  github: { list: "issues", portVariable: "GITHUB_PORT", defaultPort: 3004 },
+  outlook: { list: "messages", portVariable: "OUTLOOK_PORT", defaultPort: 3005 },
+  teams: { list: "messages", portVariable: "TEAMS_PORT", defaultPort: 3006 },
 };
 
 // How long the gateway remembers which browser asked for a refresh, and how many it remembers at once.
@@ -202,19 +202,15 @@ export function createClusterServer(options: ServerOptions = {}) {
     if (!source) return [404, { error: "No such source." }];
     const asked = handle ? askers.get(handle) : undefined;
     if (!asked) return [410, { error: "The browser that asked for this refresh is no longer known to the gateway." }];
-    let response: Response;
     try {
-      response = await fetch(`${sourceUrl(name)}/api/${name}/${source.list}`, { headers: { cookie: `sid=${asked.sid}` }, signal: AbortSignal.timeout(55_000) });
-    } catch {
-      return [502, { error: `The ${source.title} backend could not be reached.` }];
+      // Loaded the way a tool loads it, so a refresh and an agent job say the same about a source that fails.
+      const items = listIn<unknown>(await call({ fetchSource: fetchAs(asked.sid, sourceUrl, appOrigin) }, name, `/api/${name}/${source.list}`), source.list, name);
+      asked.lists[name] = items;
+      return [200, { items }];
+    } catch (cause) {
+      if (!(cause instanceof SourceError)) throw cause;
+      return [cause.status, { error: cause.message }];
     }
-    const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-    // The source's own words: "Slack is not connected. Connect Slack."
-    if (!response.ok) return [response.status, { error: typeof body?.error === "string" ? body.error : `${source.title} answered with HTTP ${response.status}.` }];
-    const items = body?.[source.list];
-    if (!Array.isArray(items)) return [502, { error: `${source.title} answered without its list.` }];
-    asked.lists[name] = items;
-    return [200, { items }];
   }
 
   // A list the boards loaded in a refresh, for the browser that asked for it and nobody else.

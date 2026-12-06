@@ -67,7 +67,8 @@ export function fetchAs(sid: string, sourceUrl: (source: string) => string, appO
 }
 
 // The source's answer, or its own words for why not: "Slack is not connected. Connect Slack."
-async function call(ctx: ToolContext, source: string, path: string, body?: Record<string, Json>): Promise<Record<string, unknown>> {
+// A tool and a refresh's fetch both load a source this way.
+export async function call(ctx: ToolContext, source: string, path: string, body?: Record<string, Json>): Promise<Record<string, unknown>> {
   let response: Response;
   try {
     response = await ctx.fetchSource(source, path, body);
@@ -93,7 +94,7 @@ async function send(ctx: ToolContext, source: string, path: string, body: Record
   }
 }
 
-function listIn<T>(data: Record<string, unknown>, key: string, source: string): T[] {
+export function listIn<T>(data: Record<string, unknown>, key: string, source: string): T[] {
   if (!Array.isArray(data[key])) throw new SourceError(`${TITLES[source]} answered without its ${key}.`, 502);
   return data[key] as T[];
 }
