@@ -704,6 +704,20 @@ describe("Assistant: agent jobs", () => {
     }
   });
 
+  it("keeps drawing the boards once the approval is decided, without counting it as a board's result", async () => {
+    // A person decides an approval, so no board ever claims it: it is done with no runs.
+    state = agentCluster([agentJob({ turns: 2, steps: 3 })], [
+      agentStep("T-1", { status: "done", turnCount: 2, runs: [run("Q-02", { start: now - 9000, end: now - 2000, to: 1, outcome: "done" })] }),
+      agentStep("T-2", { kind: "gate", label: "Approval", status: "done", worker: null, runs: [], turnCount: undefined, budget: undefined }),
+      agentStep("T-3", { label: "Continue", worker: "Q-03", assignee: "Q-03", after: ["T-2"], turnCount: 0, runs: [run("Q-03", { start: now - 500 })] }),
+    ]);
+    detail = { ...waitingDetail(proposal({ status: "done", outcome: "Commented on team/app#15." })), job: agentJob({ turns: 2, steps: 3 }) };
+    open();
+    const stage = await screen.findByRole("region", { name: "Cluster" });
+    expect(within(stage).getByLabelText("Orchestrator").querySelector(".results-count")?.textContent).toBe("1 result collected");
+    expect(within(within(stage).getByRole("group", { name: "Board 3" })).getByText("Continue")).toBeTruthy();
+  });
+
   it("brings back a job waiting for approval after the page is opened again", async () => {
     state = waitingState();
     detail = waitingDetail();
