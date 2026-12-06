@@ -147,7 +147,7 @@ export function createQueue() {
     return !!entry && entry.alive && !entry.leaving && id !== orchestrator();
   };
   const workersFor = () => data.workers.filter((worker) => available(worker.id)).map((worker) => worker.id);
-  const agents = createAgentQueue({ data: () => data, log, finishRun, nodesOf });
+  const agents = createAgentQueue({ data: () => data, log, workersFor, finishRun, nodesOf });
 
   // The orchestrator plans and merges; the other boards do the plan's steps.
   // With no other board up, the orchestrator does them itself so the plan still finishes.
