@@ -367,12 +367,12 @@ export const TOOLS: Tool[] = [
     name: "jira.update_issue",
     source: "jira",
     write: true,
-    description: "Change a Jira issue: move it with a transitionId from jira.transitions, replace its description, or set its story points (1, 2, 3, 5, 8, 13 or 21). Give the key and at least one change.",
+    description: "Change a Jira issue: move it with a transitionId from jira.transitions, replace its description, or set its story points (1, 2, 3, 5, 8, 13 or 21). To remove the estimate, send storyPointEstimate as null. Give the key and at least one change.",
     params: {
       key: { type: "string", description: "The issue key, like APP-12, from jira.my_issues." },
       transitionId: { type: "string", description: "A transitionId from jira.transitions for this issue." },
       description: { type: "string", description: "The new description, replacing the old one entirely." },
-      storyPointEstimate: { type: "number", description: "Story points.", enum: STORY_POINTS.map(String) },
+      storyPointEstimate: { type: "number", description: "Story points, or null to remove the estimate.", enum: STORY_POINTS.map(String), nullable: true },
     },
     required: ["key"],
     check: textWithin("description"),
@@ -385,7 +385,7 @@ export const TOOLS: Tool[] = [
       if (!Object.keys(fields).length && args.transitionId === undefined) throw new Error("Give at least one change: transitionId, description or storyPointEstimate.");
       const done = [
         ...(fields.description !== undefined ? ["replaced the description"] : []),
-        ...(fields.storyPointEstimate !== undefined ? [`set story points to ${fields.storyPointEstimate}`] : []),
+        ...(fields.storyPointEstimate === null ? ["removed the story points"] : fields.storyPointEstimate !== undefined ? [`set story points to ${fields.storyPointEstimate}`] : []),
       ];
       // Jira changes the fields and then the status in two calls, and the status can fail after the fields
       // changed. Sent one at a time, in that order, so the outcome can say which part was made. A call
@@ -511,6 +511,7 @@ function argsError(tool: Tool, args: unknown): string | null {
   for (const [name, value] of Object.entries(args)) {
     const param = Object.hasOwn(tool.params, name) ? tool.params[name] : undefined;
     if (!param) return `${tool.name} takes no argument ${name}.`;
+    if (value === null && param.nullable) continue;
     if (typeof value !== param.type || (param.type === "number" && !Number.isFinite(value))) return `${name} must be a ${param.type}.`;
     if (param.enum && !param.enum.includes(String(value))) return `${name} must be one of: ${param.enum.join(", ")}.`;
   }

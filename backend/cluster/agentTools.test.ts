@@ -561,3 +561,29 @@ test("a board refuses story points off Jira's scale before proposing them, from 
   assert.match(refused.ok ? "" : refused.error, /"storyPointEstimate" must be one of: 1, 2, 3, 5, 8, 13, 21/);
   assert.equal(propose(8).ok, true);
 });
+
+test("jira.update_issue removes an estimate with null, as the Today page's editor does, and still refuses other values", async () => {
+  const result = await run("jira.update_issue", { key: "APP-12", storyPointEstimate: null }, 200, { ok: true });
+  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "Updated APP-12: removed the story points." });
+  assert.equal(result.seen.length, 1);
+  assert.equal(result.seen[0].path, "/api/jira/issues/APP-12");
+  assert.deepEqual(JSON.parse(result.seen[0].body), { storyPointEstimate: null });
+
+  // The model is told how to remove one.
+  const [spec] = specsFor(["jira.update_issue"]);
+  assert.match(spec.description, /To remove the estimate, send storyPointEstimate as null/);
+
+  // A board lets the proposal through; other values off the scale or of the wrong type are still refused.
+  const options = { manifest: specsFor(["jira.update_issue"]), child: false, toolsAllowed: ["jira.update_issue"], stepsLeft: 7, turnsSpare: 40 };
+  const propose = (storyPointEstimate: Json) => parseAction(JSON.stringify({ thought: "t", action: { type: "propose", tool: "jira.update_issue", args: { key: "APP-12", storyPointEstimate }, why: "Asked to." } }), options);
+  const allowed = propose(null);
+  assert.equal(allowed.ok, true);
+  assert.deepEqual(allowed.ok && allowed.action.type === "propose" ? allowed.action.args : null, { key: "APP-12", storyPointEstimate: null });
+  for (const bad of [4, "", "null", false]) assert.equal(propose(bad).ok, false, JSON.stringify(bad));
+
+  const source = await fakeSource(200, { ok: true });
+  for (const bad of [4, "", "null", false]) assert.equal((await runTool("jira.update_issue", { key: "APP-12", storyPointEstimate: bad }, source.ctx)).ok, false, JSON.stringify(bad));
+  // Only story points may be cleared this way.
+  assert.match((await runTool("jira.update_issue", { key: "APP-12", description: null }, source.ctx)).text, /description must be a string/);
+  assert.deepEqual(source.seen, []);
+});

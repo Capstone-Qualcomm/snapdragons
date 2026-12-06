@@ -66,7 +66,8 @@ export type Limits = { turns: number; stepTurns: number; steps: number; fanout: 
 export const DEFAULT_LIMITS: Limits = { turns: 40, stepTurns: 12, steps: 8, fanout: 6, deadlineMs: 15 * 60_000 };
 
 // A tool as the model is told about it. The gateway holds what runs it.
-export type Param = { type: "string" | "number" | "boolean"; description: string; enum?: string[] };
+// nullable: null is also allowed, and means clear the field.
+export type Param = { type: "string" | "number" | "boolean"; description: string; enum?: string[]; nullable?: boolean };
 export type ToolSpec = { name: string; source: string; write: boolean; description: string; params: Record<string, Param>; required: string[] };
 
 // What the job itself carries in the queue. owner is the gateway's tag for the browser that

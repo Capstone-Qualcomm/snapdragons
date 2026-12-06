@@ -88,7 +88,7 @@ function actionsFor(tools: ToolSpec[], child: boolean, room: Room): Array<Action
 // ---- The prompt.
 
 function describeTool(tool: ToolSpec): string {
-  const params = Object.entries(tool.params).map(([name, param]) => `  - ${name} (${param.type}${tool.required.includes(name) ? ", required" : ""}${param.enum ? `, one of: ${param.enum.join(", ")}` : ""}): ${param.description}`);
+  const params = Object.entries(tool.params).map(([name, param]) => `  - ${name} (${param.type}${tool.required.includes(name) ? ", required" : ""}${param.enum ? `, one of: ${param.enum.join(", ")}` : ""}${param.nullable ? ", or null" : ""}): ${param.description}`);
   return [`- ${tool.name}: ${tool.description}`, ...(params.length ? params : ["  (no arguments)"])].join("\n");
 }
 
@@ -312,6 +312,7 @@ function checkArgs(tool: ToolSpec, args: unknown): Record<string, Json> {
   for (const name of tool.required) if (!Object.hasOwn(args, name)) invalid(`${tool.name} needs the argument "${name}" (${tool.params[name].type}).`);
   for (const [name, value] of Object.entries(args)) {
     const param = tool.params[name];
+    if (value === null && param.nullable) continue;
     if (typeof value !== param.type) invalid(`"${name}" must be a ${param.type}, not ${kindOf(value)}.`);
     if (param.enum && !param.enum.includes(String(value))) invalid(`"${name}" must be one of: ${param.enum.join(", ")}.`);
   }
