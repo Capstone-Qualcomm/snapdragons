@@ -191,6 +191,33 @@ describe("Assistant: ask", () => {
     expect(posts).toEqual(["/api/assistant/run"]);
   });
 
+  it("says it is deciding how to handle a typed request while the router answers", async () => {
+    let route = () => {};
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = String(url);
+      if (init?.method === "POST") {
+        if (path.endsWith("/api/assistant/route")) {
+          await new Promise<void>((resolve) => (route = resolve));
+          return Response.json({ destination: "agent" });
+        }
+        return new Promise<Response>(() => {});
+      }
+      if (path.endsWith("/api/assistant/scenarios")) return Response.json({ scenarios });
+      const source = path.match(/\/api\/(jira|slack|github)\/connection$/)?.[1];
+      if (source) return Response.json({ [source]: { configured: false, connected: false, enabled: false } });
+      return Response.json(cluster({ jobs: [], tasks: [] }));
+    }));
+    window.history.replaceState({}, "", "/assistant");
+    render(<App />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Job" }), { target: { value: "What is waiting on me?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    expect(await screen.findByText("Deciding how to handle this…")).toBeTruthy();
+    // Once it is an agent job, the line goes while the job starts.
+    await act(async () => route());
+    expect(screen.queryByText("Deciding how to handle this…")).toBeNull();
+    expect(screen.getByRole("button", { name: "Working" })).toBeTruthy();
+  });
+
   it("guards Run before a deferred view transition callback executes", async () => {
     const calls: string[] = [];
     const transitions: Array<() => void> = [];

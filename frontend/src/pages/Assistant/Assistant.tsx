@@ -47,6 +47,8 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
   const [error, setError] = useState<{ message: string; connect: boolean } | null>(null);
   const [starting, setStarting] = useState(false);
   const startingRef = useRef(false);
+  // The router is deciding whether a typed request is an agent job or a change for Today.
+  const [routing, setRouting] = useState(false);
   const [todayActionRequest, setTodayActionRequest] = useState<string | null>(null);
   const runToken = useRef(0);
   const now = useClock(serverNow);
@@ -85,6 +87,7 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
     runToken.current += 1;
     startingRef.current = false;
     setStarting(false);
+    setRouting(false);
     setTodayActionRequest(null);
   }
 
@@ -144,8 +147,10 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
       // mention Jira or use a particular command verb. Today takes only what the agent has no tool
       // for; anything else is an agent job, including an answer from a server older than that split.
       if (!selectedScenario) {
+        setRouting(true);
         const { destination } = await api<{ destination: string }>("/api/assistant/route", { prompt });
         if (token !== runToken.current) return;
+        setRouting(false);
         if (destination === "today") {
           setTodayActionRequest(prompt);
           return;
@@ -166,6 +171,7 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
       if (token === runToken.current) {
         startingRef.current = false;
         setStarting(false);
+        setRouting(false);
       }
     }
   }
@@ -183,7 +189,7 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
           {banner && <ErrorBanner message={banner} />}
           <Ask
             scenarios={scenarios} selected={selected} prompt={prompt} pace={pace} error={null}
-            canRun={false} waiting={null} onPick={pick} onPrompt={setPrompt} onPace={setPace}
+            canRun={false} waiting={routing ? "Deciding how to handle this…" : null} onPick={pick} onPrompt={setPrompt} onPace={setPace}
             onRun={() => void run()} onStop={stopStarting} compact showWorking loading={starting}
           />
         </div>
