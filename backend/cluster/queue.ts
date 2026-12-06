@@ -1,4 +1,4 @@
-import type { AgentCommand, AgentContext, AgentJob, TurnCommand, TurnRec } from "./agent.ts";
+import type { ActionRecord, AgentCommand, AgentContext, AgentJob, DecideCommand, TurnCommand, TurnRec } from "./agent.ts";
 import { createAgentQueue } from "./agentQueue.ts";
 import type { Found, Icon, Json, Meter, Preview, StepOutput } from "./plan.ts";
 import type { Command } from "./raft.ts";
@@ -78,7 +78,8 @@ export type ClaimResult = { task: Task | null; leave?: boolean; agent?: AgentCon
 export type Reminder = { id: string; source: "slack" | "outlook" | "teams"; messageId: string; title: string; from: string; url: string; dueAt: number; createdAt: number };
 
 // requests are the gateway's last few job and plan requests, by the id it gave each, and the job each made.
-export type Data = { nextTask: number; nextJob: number; tasks: Task[]; jobs: Job[]; workers: Worker[]; events: ClusterEvent[]; terms: Term[]; requests: Array<{ id: string; job: string }>; reminders: Record<string, Reminder[]> };
+// actions are the writes agent jobs proposed.
+export type Data = { nextTask: number; nextJob: number; tasks: Task[]; jobs: Job[]; workers: Worker[]; events: ClusterEvent[]; terms: Term[]; requests: Array<{ id: string; job: string }>; reminders: Record<string, Reminder[]>; actions: ActionRecord[]; nextAction: number };
 
 // Old finished work is dropped past these, so an always-on cluster does not grow forever.
 // The last two plans and their steps are kept, so their results stay on screen.
@@ -96,7 +97,7 @@ const REMINDER_EXPIRED_RETENTION_MS = 30 * 24 * 60 * 60_000;
 const percent = (progress: number) => `${Math.round(progress * 100)}%`;
 
 export function createQueue() {
-  let data: Data = { nextTask: 1, nextJob: 1, tasks: [], jobs: [], workers: [], events: [], terms: [], requests: [], reminders: {} };
+  let data: Data = { nextTask: 1, nextJob: 1, tasks: [], jobs: [], workers: [], events: [], terms: [], requests: [], reminders: {}, actions: [], nextAction: 1 };
 
   function log(at: number, text: string): void {
     data.events.push({ at, text });
@@ -150,7 +151,9 @@ export function createQueue() {
 
   // The orchestrator plans and merges; the other boards do the plan's steps.
   // With no other board up, the orchestrator does them itself so the plan still finishes.
+  // A gate waits for a person, so no board ever takes it.
   function may(worker: string, task: Task): boolean {
+    if (task.kind === "gate") return false;
     if (task.role === "orchestrator") return worker === orchestrator();
     if (task.skill && worker === orchestrator()) return workersFor().length === 0;
     return true;
@@ -477,6 +480,8 @@ export function createQueue() {
         return leave(worker, at);
       case "turn":
         return agents.turn(command as unknown as TurnCommand, at);
+      case "decide":
+        return agents.decide(command as unknown as DecideCommand, at);
       case "reminder-save": {
         const sid = command.sid as string;
         const reminder = command.reminder as Reminder;
@@ -518,8 +523,9 @@ export function createQueue() {
     });
     // Newest first, the way the Cluster view shows them. Every open page reads this, so a refresh's
     // handle and an agent step's tool handle stay out: a board gets them with the step it claims, and nothing else needs them.
+    // Proposed writes are here for their owner's page: the gateway keeps them, like an agent job's prompt, from everyone else.
     const tasks = data.tasks.map(({ asker: _asker, cap: _cap, ...task }) => task);
-    return { tasks, jobs: data.jobs, workers, terms: data.terms, events: [...data.events].reverse() };
+    return { tasks, jobs: data.jobs, workers, terms: data.terms, events: [...data.events].reverse(), actions: data.actions };
   }
 
   return {
@@ -532,6 +538,9 @@ export function createQueue() {
       // A queue saved before requests were kept has none.
       data.requests ??= [];
       data.reminders ??= {};
+      // And one saved before agent jobs has no actions.
+      data.actions ??= [];
+      data.nextAction ??= 1;
     },
     reminders: (sid: string) => structuredClone(data.reminders[sid] ?? []),
   };

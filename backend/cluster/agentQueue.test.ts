@@ -47,11 +47,13 @@ function testQueue() {
     // From the queue's own data, since the shared state leaves an agent step's turns, goal and answer out.
     task: (id: string) => queue.save().tasks.find((task) => task.id === id),
     jobById: (id: string) => queue.state().jobs.find((job) => job.id === id),
+    action: (id: string) => queue.state().actions.find((record) => record.id === id)!,
   };
 }
 
 const final = (answer: string): Yield => ({ kind: "final", answer });
 const spawn = (...labels: string[]): Yield => ({ kind: "spawn", children: labels.map((label) => ({ label, goal: `Find ${label}`, tools: [] })) });
+const propose: Extract<Yield, { kind: "propose" }> = { kind: "propose", tool: "jira.update_issue", args: { status: "Done", key: "X-1" }, why: "The thread says it shipped" };
 
 test("a turn lands only from the board holding the step, in order, and a repeat is kept once", () => {
   const q = testQueue();
@@ -140,6 +142,22 @@ test("a split is cut to the job's fan-out, and a split past the step limit fails
   assert.equal(small.task("T-1"), undefined);
 });
 
+test("a part that tries to split or to propose a write fails the job", () => {
+  for (const yielded of [spawn("again"), propose]) {
+    const q = testQueue();
+    q.submit();
+    q.claim("Q-02");
+    q.turn("Q-02", "T-1", 1, { yield: spawn("only") });
+    q.claim("Q-02");
+    assert.equal(q.turn("Q-02", "T-2", 1, { yield: yielded }), false);
+    const job = q.jobById("J-1")!;
+    assert.equal(job.agent!.error, "A part of the job tried to do more than read and answer.");
+    assert.notEqual(job.doneAt, null);
+    assert.deepEqual(q.queue.state().tasks.map((task) => task.id), ["T-1"]);
+    assert.deepEqual(q.queue.state().actions, []);
+  }
+});
+
 test("a step lost mid-way resumes on another board after its last committed turn", () => {
   const q = testQueue();
   q.submit();
@@ -153,6 +171,65 @@ test("a step lost mid-way resumes on another board after its last committed turn
   assert.equal(resumed.agent!.turnsLeft, 10);
   assert.equal(q.turn("Q-02", "T-1", 3, { run: 1 }), false);
   assert.equal(q.turn("Q-03", "T-1", 3, { run: 2 }), true);
+});
+
+test("a write the person turns down finishes its gate, and the continuation is told no", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: propose });
+  assert.equal(q.decide("A-1", false)!.status, "rejected");
+  assert.equal(q.begin("A-1", "a1"), null);
+  assert.equal(q.task("T-2")!.status, "done");
+
+  const continuation = q.claim("Q-02");
+  assert.deepEqual(continuation.agent!.decision, { tool: "jira.update_issue", args: { status: "Done", key: "X-1" }, approved: false, outcome: "The person said no." });
+});
+
+test("a person who changes their mind after a yes, before the write begins, stops it", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: propose });
+  q.decide("A-1", true);
+  assert.equal(q.decide("A-1", false, "o_someone_else"), null);
+  assert.equal(q.decide("A-1", false)!.status, "rejected");
+  assert.equal(q.task("T-2")!.status, "done");
+  assert.equal(q.begin("A-1", "a1"), null);
+  assert.equal(q.decide("A-1", true), null);
+  assert.equal(q.claim("Q-02").agent!.decision!.outcome, "The person said no.");
+});
+
+test("sizes a board sends are cut or refused, whatever it says: parts' labels and goals, proposed arguments, answers", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  assert.equal(q.turn("Q-02", "T-1", 1, { yield: { kind: "spawn", children: [{ label: "L".repeat(100), goal: "G".repeat(5000), tools: [] }] } }), true);
+  assert.equal(q.task("T-2")!.label, "L".repeat(40));
+  assert.equal(q.task("T-2")!.goal, "G".repeat(1000));
+
+  // An answer may be longer than a turn's reply, up to MAX_ANSWER.
+  q.claim("Q-02");
+  q.turn("Q-02", "T-2", 1, { yield: final("a".repeat(10_000)) });
+  q.claim("Q-02");
+  q.turn("Q-02", "T-3", 1, { yield: final("b".repeat(10_000)) });
+  assert.equal(q.task("T-2")!.answer!.length, MAX_ANSWER);
+  assert.equal(q.jobById("J-1")!.agent!.result!.length, MAX_ANSWER);
+
+  q.submit();
+  q.claim("Q-02");
+  assert.equal(q.turn("Q-02", "T-4", 1, { yield: { ...propose, args: { key: "X-1", description: "d".repeat(8000) } } }), false);
+  assert.equal(q.jobById("J-2")!.agent!.error, "It proposed jira.update_issue with arguments too long to show the person.");
+  assert.deepEqual(q.queue.state().actions, []);
+});
+
+test("a job may only propose tools it was given", () => {
+  const q = testQueue();
+  q.submit({ tools: ["slack.messages"] });
+  q.claim("Q-02");
+  assert.equal(q.turn("Q-02", "T-1", 1, { yield: propose }), false);
+  assert.equal(q.jobById("J-1")!.agent!.error, "It proposed jira.update_issue, which it was not given.");
+  assert.deepEqual(q.queue.state().actions, []);
 });
 
 test("a job that uses up its turns fails and drops its unfinished steps", () => {
@@ -210,6 +287,23 @@ test("a job saved before jobs kept a time zone still runs, told when it was aske
   assert.equal("timeZone" in agent!, false);
 });
 
+test("a queue saved before agent jobs loads, and takes agent jobs after", () => {
+  const old = createQueue();
+  old.apply({ type: "job", at: 0, name: "Morning refresh", steps: ["a"] });
+  const saved = old.save() as Record<string, unknown>;
+  delete saved.actions;
+  delete saved.nextAction;
+
+  const queue = createQueue();
+  queue.load(saved);
+  assert.deepEqual(queue.state().actions, []);
+  queue.apply({ type: "agent", at: 1, requestId: "r-1", owner: "o_owner", cap: "cap-1", prompt: "Check", tools: TOOLS });
+  queue.apply({ type: "claim", at: 2, worker: "Q-02" });
+  queue.apply({ type: "claim", at: 2, worker: "Q-03" });
+  queue.apply({ type: "turn", at: 3, worker: "Q-03", task: "T-2", n: 1, run: 1, rec: rec(1, 1, "Q-03", { kind: "propose" }), yield: propose });
+  assert.equal(queue.state().actions[0].id, "A-1");
+});
+
 // Claims and finishes everything it can, the way boards would: agent steps answer at once.
 function drain(queue: Queue): void {
   for (let busy = true; busy; ) {
@@ -246,6 +340,45 @@ test("a refresh and a plan run exactly as before alongside an agent job", () => 
   assert.ok(alone.state().jobs.every((job) => job.doneAt !== null));
   assert.deepEqual(others(mixed), others(alone));
   assert.equal(mixed.state().jobs.find((job) => job.agent)!.agent!.result, "Done");
+});
+
+test("steps split from one job each get their own turns, so parts running side by side cannot starve the continuation", () => {
+  // The review's case: three turns in all, and a split after the first.
+  const tight = testQueue();
+  tight.submit({ limits: { turns: 3 } });
+  tight.claim("Q-02");
+  assert.equal(tight.turn("Q-02", "T-1", 1, { yield: spawn("a", "b") }), false);
+  assert.equal(tight.jobById("J-1")!.agent!.error, "It had too few turns left to split.");
+  assert.equal(tight.jobById("J-1")!.agent!.turns, 0, "the refused turn is not counted");
+
+  const q = testQueue();
+  for (const worker of ["Q-02", "Q-03"]) q.claim(worker);
+  q.submit({ limits: { turns: 20 } });
+  const first = q.claim("Q-02").agent!;
+  assert.deepEqual([first.turnsLeft, first.turnsSpare], [12, 20], "a split is paid from the job's turns, not the step's");
+  q.turn("Q-02", "T-1", 1);
+  // 18 turns left: a third each for the two parts and the continuation.
+  q.turn("Q-02", "T-1", 2, { yield: spawn("a", "b") });
+  assert.deepEqual(["T-2", "T-3", "T-4"].map((id) => q.task(id)!.budget), [6, 6, 6]);
+  const [a, b] = [q.claim("Q-02"), q.claim("Q-03")];
+  assert.deepEqual([a.agent!.turnsLeft, b.agent!.turnsLeft], [6, 6]);
+  assert.equal(a.agent!.turnsSpare, 6, "the other part and the continuation keep what they were given");
+  // Turns taken side by side come out of each part's own budget.
+  for (let n = 1; n <= 6; n++) assert.equal(q.turn("Q-02", "T-2", n), true);
+  assert.equal(q.turn("Q-03", "T-3", 1), true);
+  // Past its budget a part may only answer: anything else is refused and changes nothing.
+  const before = q.queue.save();
+  assert.equal(q.turn("Q-02", "T-2", 7), false);
+  assert.deepEqual(q.queue.save(), before);
+  assert.equal(q.turn("Q-02", "T-2", 7, { yield: final("A") }), true);
+  assert.equal(q.turn("Q-03", "T-3", 2, { yield: final("B") }), true);
+  const merge = q.claim("Q-02");
+  assert.equal(merge.agent!.turnsLeft, 6, "the continuation still has all of its turns");
+  assert.equal(merge.agent!.turnsSpare, 9, "20 less the 2 + 7 + 2 the finished steps took");
+
+  // A step that finishes early gives its unused turns back: 20 less the 2 + 7 + 2 + 1 taken.
+  assert.equal(q.turn("Q-02", "T-4", 1, { yield: propose }), true);
+  assert.equal(q.task("T-6")!.budget, 8);
 });
 
 test("a board cannot take more than its step's turns, however many the job has left", () => {
@@ -289,6 +422,45 @@ test("a heartbeat that is not a finite number moves nothing, so no NaN reaches t
   assert.deepEqual([q.task("T-1")!.progress, q.task("T-1")!.runs[0].to, q.task("T-1")!.runs[0].heardAt, q.task("T-1")!.partial], [0, 0, 7, { read: 1 }]);
   assert.equal(q.queue.apply({ type: "progress", at: 0, worker: "Q-02", task: "T-1", progress: 0.5 }), true);
   assert.equal(q.task("T-1")!.progress, 0.5);
+});
+
+test("a split or a proposal sent again after the continuation was claimed is taken as the same turn, and makes nothing twice", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: spawn("a", "b") });
+  q.claim("Q-02");
+  q.turn("Q-02", "T-2", 1, { yield: final("A") });
+  q.claim("Q-02");
+  q.turn("Q-02", "T-3", 1, { yield: final("B") });
+  assert.equal(q.claim("Q-02").task!.id, "T-4");
+  const before = q.queue.save();
+  assert.equal(q.turn("Q-02", "T-1", 1, { yield: spawn("a", "b") }), true);
+  assert.deepEqual(q.queue.save(), before);
+
+  assert.equal(q.turn("Q-02", "T-4", 1, { yield: propose }), true);
+  q.decide("A-1", false);
+  assert.equal(q.claim("Q-02").task!.id, "T-6");
+  const later = q.queue.save();
+  assert.equal(q.turn("Q-02", "T-4", 1, { yield: propose }), true);
+  assert.deepEqual(q.queue.save(), later);
+  assert.equal(q.queue.state().actions.length, 1);
+});
+
+test("after a six-way split the continuation is told it has no steps left, and a proposal from it would end the job", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: spawn("a", "b", "c", "d", "e", "f") });
+  for (const id of ["T-2", "T-3", "T-4", "T-5", "T-6", "T-7"]) {
+    assert.equal(q.claim("Q-02").task!.id, id);
+    q.turn("Q-02", id, 1, { yield: final(id) });
+  }
+  const continuation = q.claim("Q-02");
+  assert.equal(continuation.agent!.stepsLeft, 0);
+  // The loop never offers it; a board that sent it anyway is refused.
+  assert.equal(q.turn("Q-02", "T-8", 1, { yield: propose }), false);
+  assert.equal(q.jobById("J-1")!.agent!.error, "It needed more than 8 steps.");
 });
 
 test("an answer the loop marks failed ends the job as an error on the main line, and a part's is read as a part that could not finish", () => {
