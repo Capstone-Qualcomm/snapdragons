@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Json } from "./plan.ts";
 import type { Message } from "./llm.ts";
 
@@ -86,7 +87,13 @@ export type AgentJob = {
   // The IANA name of the asker's time zone, as their browser gave it, so "today" in the request
   // means their today. Only the name is kept: each board formats the time with it.
   timeZone?: string;
+  // Which capability the job's steps carry, as capRefOf gives it, so a gateway that never heard back from
+  // the start can still tell which job its capability is for. The capability cannot be had from it.
+  capRef: string;
 };
+
+// A public stand-in for a capability: its hash, which tells nobody the capability itself.
+export const capRefOf = (cap: string) => createHash("sha256").update(cap).digest("hex");
 
 // The longest time zone name a job keeps. Real IANA names are far shorter.
 export const MAX_TIME_ZONE = 64;

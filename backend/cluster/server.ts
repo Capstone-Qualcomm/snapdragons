@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hasConnectedSession } from "../sessions.mts";
-import { MAX_TIME_ZONE } from "./agent.ts";
+import { capRefOf, MAX_TIME_ZONE } from "./agent.ts";
 import type { ActionRecord, AgentJob } from "./agent.ts";
 import { call, fetchAs, listIn, MAX_TEXT, runTool, SourceError, specsFor, STORY_POINTS, ticketProblem, TITLES, TOOLS } from "./agentTools.ts";
 import { complete, jsonFrom } from "./llm.ts";
@@ -160,7 +160,8 @@ function timeZoneOf(value: unknown): string | undefined {
 
 // Someone else's agent job as the shared state shows it. Where the person is, by their time zone, is theirs too,
 // and why a job stopped can quote what a tool last read from their apps.
-const privateAgent = ({ timeZone: _zone, ...agent }: AgentJob) => ({ ...agent, owner: "Private", prompt: "Private", tools: [], result: null, ...(agent.error !== undefined && { error: "Private" }) });
+// Its capability's reference is of no use to anyone else either.
+const privateAgent = ({ timeZone: _zone, capRef: _ref, ...agent }: AgentJob) => ({ ...agent, owner: "Private", prompt: "Private", tools: [], result: null, ...(agent.error !== undefined && { error: "Private" }) });
 
 // A private job (a question about someone's own work, or any agent job) carries their items, questions and answer.
 // Everyone but the browser that asked sees it as a job that is running, with nothing of what it is about.
@@ -281,8 +282,20 @@ export function createClusterServer(options: ServerOptions = {}) {
   // A finished job's boards have nothing left to do, so its capability goes once any read of the cluster
   // shows it finished. Not when a read is missing the job: a read begun before the job was submitted does
   // not show it yet, so a job that is gone (the cluster was started over) is left to expire.
+  // A capability whose start never heard back from the queue is tied to its job here, as soon as a read
+  // shows the job carrying its reference, so the person's approval can still run as them.
   function sweepCaps(jobs: QueueState["jobs"]): void {
-    for (const [id, cap] of caps) if (jobs.some((job) => job.id === cap.job && job.agent?.owner === cap.owner && job.doneAt !== null)) caps.delete(id);
+    for (const [id, cap] of caps) {
+      if (cap.job === undefined) {
+        const ref = capRefOf(id);
+        const job = jobs.find((entry) => entry.agent?.owner === cap.owner && entry.agent.capRef === ref);
+        if (job) {
+          forgetCaps(job.id, id);
+          cap.job = job.id;
+        }
+      }
+      if (jobs.some((job) => job.id === cap.job && job.agent?.owner === cap.owner && job.doneAt !== null)) caps.delete(id);
+    }
   }
   // Room for one more of this owner's capabilities, or false when the rest are other people's and still good.
   // Expired ones go first, but not one whose job waits at a gate, since the person has a day to decide; then

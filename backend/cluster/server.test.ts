@@ -9,6 +9,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { capRefOf } from "./agent.ts";
 import { TOOLS } from "./agentTools.ts";
 import { createQueue } from "./queue.ts";
 import { createClusterServer, hidePrivateJobs, ownerOf, REFRESH } from "./server.ts";
@@ -912,6 +913,25 @@ test("a job whose submit got no answer keeps its capability, since its boards ma
   assert.equal(apply({ type: "claim", worker: "Q-03" }).task, null);
   assert.deepEqual([caps.length, agent.cap], [1, caps[0]]);
   assert.equal((await tool("slack.messages", { cap: agent.cap, args: {} })).status, 200);
+});
+
+test("a job whose submit got no answer still runs its approved write once, as its browser", async () => {
+  const { ask, propose, job, decide, sources, caps } = await startAgentCluster({ before: (command) => (command.type === "agent" ? "lost" : undefined) });
+  assert.equal((await ask("/api/assistant/run", MINE, { prompt: "Reply to Priya" })).status, 503);
+  // The boards run the job anyway, and it stops to ask before writing.
+  assert.equal(propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" }), caps[0]);
+  // The shared state ties the job to its capability by a hash alone, and only for the job's owner.
+  const mine = JSON.stringify(await (await ask("/api/cluster/state", MINE)).json());
+  const theirs = JSON.stringify(await (await ask("/api/cluster/state", THEIRS)).json());
+  assert.equal(mine.includes(caps[0]) || theirs.includes(caps[0]), false);
+  assert.equal(mine.includes(capRefOf(caps[0])), true);
+  assert.equal(theirs.includes(capRefOf(caps[0])), false);
+
+  const answer = await decide("J-1", true);
+  assert.equal(answer.status, 200);
+  assert.equal((await answer.json()).action.status, "done");
+  assert.deepEqual(sources.posts(), [{ method: "POST", path: "/api/slack/messages/C0123ABC%3A1712345678.000100/message", sid: MINE, origin: APP, body: JSON.stringify({ text: "On my way" }) }]);
+  assert.equal((await job("J-1")).actions[0].status, "done");
 });
 
 test("a job whose submit never reached a node leaves no capability behind", async () => {

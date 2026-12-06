@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { DEFAULT_LIMITS, MAX_ANSWER, MAX_ARGS, MAX_OBSERVATION, MAX_REPLY, MAX_TIME_ZONE, partsPayable } from "./agent.ts";
+import { capRefOf, DEFAULT_LIMITS, MAX_ANSWER, MAX_ARGS, MAX_OBSERVATION, MAX_REPLY, MAX_TIME_ZONE, partsPayable } from "./agent.ts";
 import type { ActionCommand, ActionRecord, AgentCommand, AgentContext, DecideCommand, Decision, Limits, PartAnswer, TurnCommand, TurnRec, Yield } from "./agent.ts";
 import type { Json } from "./plan.ts";
 import type { Data, Job, Task } from "./queue.ts";
@@ -190,7 +190,7 @@ export function createAgentQueue({ data, log, workersFor, finishRun, nodesOf }: 
       queuedAt: at,
       doneAt: null,
       nodes: null,
-      agent: { owner, prompt, tools, limits, turns: 0, steps: 1, waitedMs: 0, waitingSince: null, result: null, ...(zoned && { timeZone }) },
+      agent: { owner, prompt, tools, limits, turns: 0, steps: 1, waitedMs: 0, waitingSince: null, result: null, ...(zoned && { timeZone }), capRef: capRefOf(cap) },
     };
     data().jobs.push(job);
     addStep(job, `Work out: ${cut(prompt, 80)}`, { label: "Work it out", tools, cap, budget: Math.min(limits.stepTurns, limits.turns) });

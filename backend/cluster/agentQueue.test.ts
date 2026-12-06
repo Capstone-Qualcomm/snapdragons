@@ -66,6 +66,9 @@ test("an agent request is queued once, as one step handed to a board that is not
   assert.equal(q.queue.state().jobs.length, 1);
   assert.equal(job.name, "Summarise my Slack threads about the launch");
   assert.deepEqual(job.agent!.limits, { turns: 20, stepTurns: 12, steps: 8, fanout: 6, deadlineMs: 900_000 });
+  // The job names its capability by a hash, which the gateway can match and nobody can use.
+  assert.equal(job.agent!.capRef, sha("cap-1"));
+  assert.equal(JSON.stringify(q.queue.state()).includes("cap-1"), false);
 
   // The orchestrator's claims need no network hop, so it would win every step: the step waits for Q-02.
   assert.equal(q.task("T-1")!.assignee, "Q-02");
