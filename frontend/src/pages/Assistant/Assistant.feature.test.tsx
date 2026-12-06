@@ -594,6 +594,17 @@ describe("Assistant: agent jobs", () => {
     expect(within(screen.getByRole("list", { name: "Log" })).getByText("Orchestrator gave Board 4's “Work it out” to Board 2")).toBeTruthy();
   });
 
+  it("shows which board took each turn, and where another board took the step over", async () => {
+    const lost = { lostBy: ["Q-04"], turnCount: 3, runs: [run("Q-04", { start: now - 9000, end: now - 6000, outcome: "lost" }), run("Q-02", { start: now - 5000 })] };
+    state = agentCluster([agentJob({ turns: 3 })], [agentStep("T-1", lost)]);
+    detail = { job: agentJob({ turns: 3 }), steps: [agentStep("T-1", { ...lost, turns: [turn(1, { worker: "Q-04" }), turn(2, { run: 2 }), turn(3, { run: 2 })] })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Show turns (3)" }));
+    const rows = [...within(screen.getByRole("list", { name: "Turns of Work it out" })).getAllByRole("button")];
+    expect(rows.map((row) => row.querySelector(".turn-board")?.textContent)).toEqual(["Board 4", "Board 2 took over", "Board 2"]);
+    expect(rows.map((row) => row.querySelector(".turn-board")?.classList.contains("is-takeover"))).toEqual([false, true, true]);
+  });
+
   it("shows every argument of a proposal as text, and approves it exactly once", async () => {
     state = waitingState();
     detail = waitingDetail();

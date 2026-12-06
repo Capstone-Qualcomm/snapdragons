@@ -29,14 +29,15 @@ export function StepTurns({ steps }: { steps: AgentStep[] }) {
 export function TurnList({ turns, label }: { turns: Turn[]; label: string }) {
   return (
     <ol className="turns" aria-label={label}>
-      {turns.map((turn) => <TurnRow key={turn.n} turn={turn} />)}
+      {turns.map((turn, index) => <TurnRow key={turn.n} turn={turn} tookOver={turn.run > 1 && turns[index - 1]?.run !== turn.run} />)}
     </ol>
   );
 }
 
-// One turn in a line, opening to the model's exact reply and what it was shown in return. Both are
-// text from the model and the person's apps, so they are drawn as text, never as markup or links.
-function TurnRow({ turn }: { turn: Turn }) {
+// One turn in a line, with the board that took it, opening to the model's exact reply and what it was
+// shown in return. Both are text from the model and the person's apps, so they are drawn as text, never
+// as markup or links. A turn from a later run of the step is marked, and the first says the board took over.
+function TurnRow({ turn, tookOver }: { turn: Turn; tookOver: boolean }) {
   const [open, setOpen] = useState(false);
   const detailId = useId();
   const source = turn.tool ? sourceOf(turn.tool) : null;
@@ -44,13 +45,14 @@ function TurnRow({ turn }: { turn: Turn }) {
   const thought = repair ? null : thoughtOf(turn.reply);
   return (
     <li className={`turn${repair ? " is-repair" : ""}`}>
-      <button className="turn-row" type="button" aria-expanded={open} aria-controls={open ? detailId : undefined} onClick={() => setOpen(!open)} title={boardName(turn.worker)}>
+      <button className="turn-row" type="button" aria-expanded={open} aria-controls={open ? detailId : undefined} onClick={() => setOpen(!open)}>
         <span className="turn-n num"><span className="sr-only">Turn </span>{turn.n}</span>
         {source ? <SourceLogo name={source} /> : <Icon name={kindIcon[turn.kind]} size={16} />}
         <span className="turn-what">
           <span className="turn-did">{turnWords(turn)}</span>
           {thought && <span className="turn-thought">{thought}</span>}
         </span>
+        <span className={`turn-board${turn.run > 1 ? " is-takeover" : ""}`}>{boardName(turn.worker)}{tookOver && " took over"}</span>
         {turn.ok !== undefined && !repair && <span className={`badge ${turn.ok ? "is-ok" : "is-bad"}`}>{turn.ok ? "OK" : "Failed"}</span>}
         <span className="turn-ms num">{duration(turn.ms)}</span>
         <Icon name="chevron" size={14} className={`turn-chevron${open ? " is-open" : ""}`} />

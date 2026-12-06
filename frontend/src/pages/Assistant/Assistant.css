@@ -593,7 +593,7 @@
 .turn-row {
   display: grid;
   width: 100%;
-  grid-template-columns: 22px 16px minmax(0, 1fr) auto auto 14px;
+  grid-template-columns: 22px 16px minmax(0, 1fr) auto auto auto 14px;
   align-items: center;
   gap: var(--s2);
   padding: 6px var(--s2);
@@ -611,6 +611,17 @@
 .turn-did { font-weight: 500; }
 .turn-thought { overflow: hidden; color: var(--ink-soft); text-overflow: ellipsis; white-space: nowrap; }
 .turn-ms { color: var(--ink-faint); font-size: 12px; }
+.turn-board { color: var(--ink-soft); font-size: 12px; white-space: nowrap; }
+.turn-board.is-takeover { padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--waiting) 14%, transparent); color: var(--waiting); font-weight: 500; }
+/* On a phone a turn takes two lines: what it did across the row, then its board, result and time under it. */
+@media (max-width: 560px) {
+  .turn-row { grid-template-columns: 22px 16px auto auto minmax(0, 1fr) 14px; row-gap: 2px; }
+  .turn-row .turn-what { grid-column: 3 / 6; grid-row: 1; }
+  .turn-row .turn-chevron { grid-column: 6; grid-row: 1; }
+  .turn-row .turn-board { grid-column: 3; grid-row: 2; justify-self: start; }
+  .turn-row .badge { grid-column: 4; grid-row: 2; justify-self: start; }
+  .turn-row .turn-ms { grid-column: 5; grid-row: 2; justify-self: start; }
+}
 .turn.is-repair .turn-did { color: var(--ink-faint); font-weight: 400; }
 .turn-chevron { color: var(--ink-faint); transition: transform var(--snappy); }
 .turn-chevron.is-open { transform: rotate(90deg); }
@@ -821,6 +832,7 @@
   .brief-grid { grid-template-columns: minmax(0, 1fr); }
   .breakdown li { grid-template-columns: 16px minmax(0, 1fr) auto; }
   .breakdown li .muted { grid-column: 2 / -1; }
+  .breakdown li > .breakdown-result { grid-column: 3; grid-row: 1; }
 }
 
 .boards-strip { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); padding: var(--s3) var(--s4); border: 1px solid var(--rule); border-radius: var(--card-radius); background: var(--paper); }
