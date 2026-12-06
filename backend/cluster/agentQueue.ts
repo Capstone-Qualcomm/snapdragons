@@ -32,6 +32,14 @@ function limitsFrom(asked: unknown): Limits {
   return Object.fromEntries(entries) as Limits;
 }
 
+// Why the job cannot take one more turn, or null if it can. The step budgets keep a working board
+// well inside the job's own limit, so that check only stops a board that ignores its budget.
+function overLimit(job: Job, at: number): string | null {
+  const { turns, limits } = job.agent!;
+  if (turns + 1 > limits.turns) return `It used all ${limits.turns} turns.`;
+  return null;
+}
+
 export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
   const taskById = (id: string) => data().tasks.find((task) => task.id === id);
   const jobById = (id: string | null) => data().jobs.find((job) => job.id === id);
@@ -44,6 +52,14 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
   }
 
   const addStep = (job: Job, input: string, fields: Partial<Task>) => addTask(job, input, { kind: "agent", turns: [], ...fields });
+
+  // Turns the job can still hand out: its limit, less what its finished steps took and what its
+  // unfinished ones were given, so a step that answers early gives back what it did not use. ending
+  // is the step whose last turn is being taken, counted with that turn.
+  function spare(job: Job, ending: Task, taken: number): number {
+    const steps = stepsOf(job).filter((step) => step.kind === "agent");
+    return job.agent!.limits.turns - steps.reduce((sum, step) => sum + (step === ending ? taken : step.status === "done" ? step.turns!.length : step.budget!), 0);
+  }
 
   function submit(command: AgentCommand, at: number): Job {
     const { owner, prompt, tools, cap } = command;
@@ -61,10 +77,17 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
       agent: { owner, prompt, tools, limits, turns: 0, steps: 1, waitedMs: 0, waitingSince: null, result: null, ...(zoned && { timeZone }) },
     };
     data().jobs.push(job);
-    addStep(job, `Work out: ${cut(prompt, 80)}`, { label: "Work it out", tools, cap });
+    addStep(job, `Work out: ${cut(prompt, 80)}`, { label: "Work it out", tools, cap, budget: Math.min(limits.stepTurns, limits.turns) });
     // The prompt is the person's own words, and events are shown to everyone.
     log(at, `${job.id} queued as an agent job`);
     return job;
+  }
+
+  function fail(job: Job, reason: string, at: number): void {
+    job.agent!.error = reason;
+    job.doneAt = at;
+    data().tasks = data().tasks.filter((task) => task.job !== job.id || task.status === "done");
+    log(at, `${job.id} stopped: ${reason}`);
   }
 
   // A turn is taken only from the board holding the step, in its current claim, in order. The same
@@ -80,6 +103,18 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
       const earlier = turns[command.n - 1];
       return !!earlier && earlier.run === command.run && earlier.sha === command.rec.sha;
     }
+
+    // An answer is always taken, even late or over budget: ending a job that has its answer with an
+    // error would help nobody. Any other turn past the job's limits ends the job.
+    const answering = command.yield?.kind === "final";
+    const over = answering ? null : overLimit(job, at);
+    if (over) {
+      fail(job, over, at);
+      return false;
+    }
+    // A board that ignores its step's budget is not given more; its loop stops, and the board that
+    // claims the step next is told it has no turns left, so it answers.
+    if (!answering && command.n > task.budget!) return false;
 
     const { rec } = command;
     const kept: TurnRec = { ...rec, n: command.n, run: command.run, worker: command.worker, reply: cut(rec.reply, MAX_REPLY), ...(rec.observation !== undefined && { observation: cut(rec.observation, MAX_OBSERVATION) }) };
@@ -124,9 +159,9 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
       tools: task.tools!,
       cap: task.cap!,
       child: !!task.child,
-      turnsLeft: agent.limits.stepTurns - task.turns!.length,
+      turnsLeft: task.budget! - task.turns!.length,
       stepsLeft: agent.limits.steps - agent.steps,
-      turnsSpare: agent.limits.turns - agent.turns,
+      turnsSpare: spare(job, task, task.turns!.length),
       history,
     };
   }

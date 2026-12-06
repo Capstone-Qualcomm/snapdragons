@@ -62,6 +62,9 @@ export type Task = {
   child?: boolean;
   goal?: string;
   answer?: string;
+  // The turns an agent step may take, fixed when it is made out of what the job has left, so steps
+  // running side by side cannot use up each other's turns.
+  budget?: number;
 };
 
 export type Plan = { scenario: string; prompt: string; pace: number; stage: number; stages: Array<{ label: string; short: string; icon: Icon }>; result: Json | null; error?: string };
@@ -359,7 +362,10 @@ export function createQueue() {
     // A live step's findings grow as it reads, so each report replaces the last.
     if (found) task.found = found;
     if (partial !== undefined) task.partial = partial;
-    task.progress = Math.min(Math.max(task.progress, value), 0.99);
+    // A value that is not a finite number moves nothing: NaN would be kept on the leader and turn into null
+    // on the followers, which read the command as JSON, and a saved log holds such a beat as null, which
+    // still counted as a beat before. So the beat counts, and every copy keeps the bar where it was.
+    if (Number.isFinite(value)) task.progress = Math.min(Math.max(task.progress, value), 0.99);
     const run = currentRun(task);
     run.to = task.progress;
     run.heardAt = at;
