@@ -577,8 +577,12 @@
 .breakdown ul { display: grid; gap: 4px; margin: var(--s2) 0 0; padding: 0 0 0 32px; list-style: none; }
 .breakdown li { display: grid; grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; gap: var(--s3); font-size: 13px; }
 .breakdown-result { color: var(--live); font-weight: 500; }
+.breakdown .breakdown-turns,
+.breakdown .turn { display: block; }
 
 /* An agent job's turns: one compact row each, opening to the exact reply and what came back. */
+.turns-toggle { margin-left: var(--s4); }
+.log-rows + .turns-toggle { display: block; margin: var(--s3) 0 0; }
 .step-turns { display: grid; gap: var(--s4); margin-top: var(--s3); }
 .step-turns h4 { font-size: 13px; font-weight: 600; }
 .step-turns p { margin: 2px 0 var(--s1); font-size: 13px; }

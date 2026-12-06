@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import type { ReactNode } from "react";
 import { ErrorBanner, ago } from "../../components/ui";
 import { Icon, IconTile } from "../../components/Icon";
-import { api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
+import { appPath } from "../../lib/urls";
 import { boardName, send, stalled, useClock } from "../Cluster/cluster";
 import type { ClusterState, Job, Result, Section, Task } from "../Cluster/cluster";
+import { runAgent, useAgentDetail, versionOf } from "./agent";
+import type { AgentDetail, Turn } from "./agent";
+import { asPlan } from "./agentPlan";
 import { PlainText } from "./PlainText";
+import { ActionReview } from "./ReviewCard";
 import { SampleData } from "./Sample";
 import { Stage } from "./Stage";
-import { TodayAction, itemsForModel } from "./TodayAction";
+import { TodayAction } from "./TodayAction";
+import { StepTurns, TurnList } from "./Turns";
 import type { Source } from "../Today/sources";
 import { eventsOf, narrate } from "./story";
 import type { StoryEvent } from "./story";
@@ -18,7 +25,8 @@ export type StageInfo = { label: string; short: string; icon: string };
 export type ScenarioInfo = { id: string; audience: string; icon: string; title: string; prompt: string; data: { label: string; items: string[] }; hasSample?: boolean; stages: StageInfo[] };
 
 // The Assistant, one focus at a time: ask (an empty page with the prompt),
-// watch (the boards splitting the job), read (the report).
+// watch (the boards splitting the job), read (the report). A typed request runs as an agent job,
+// drawn with the same pieces as a demo scenario's plan.
 // shown is the job this page follows. App keeps it, so it is still there after a visit to another page.
 export function AssistantPage({ cluster, failed, reload, serverNow, shown, setShown, prompt, setPrompt, sources }: {
   cluster: ClusterState | null;
@@ -34,7 +42,8 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
   const [scenarios, setScenarios] = useState<ScenarioInfo[]>([]);
   const [selected, setSelected] = useState("");
   const [pace, setPace] = useState("normal");
-  const [error, setError] = useState<string | null>(null);
+  // connect: the server said there is no source to work with, so the banner links to Connections.
+  const [error, setError] = useState<{ message: string; connect: boolean } | null>(null);
   const [starting, setStarting] = useState(false);
   const startingRef = useRef(false);
   const [todayActionRequest, setTodayActionRequest] = useState<string | null>(null);
@@ -44,22 +53,28 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
   const loadScenarios = useCallback(() => {
     api<{ scenarios: ScenarioInfo[] }>("/api/assistant/scenarios").then(({ scenarios }) => {
       setScenarios(scenarios);
-    }, (cause: Error) => setError(cause.message));
+    }, (cause: Error) => setError({ message: cause.message, connect: false }));
   }, []);
 
   useEffect(() => {
     loadScenarios();
   }, [loadScenarios]);
 
-  const plans = cluster?.jobs.filter((job) => job.plan) ?? [];
-  const running = plans.find((job) => job.doneAt === null) ?? null;
-  const job = running ?? plans.find((entry) => entry.id === shown) ?? null;
+  // Someone else's agent job is theirs alone, and may wait a day for their approval, so it is never followed.
+  const followable = cluster?.jobs.filter((job) => job.plan || (job.agent && !job.private)) ?? [];
+  const running = followable.find((job) => job.id === shown && job.doneAt === null) ?? followable.find((job) => job.doneAt === null) ?? null;
+  const followed = running ?? followable.find((entry) => entry.id === shown) ?? null;
   // A running job is followed through to its report, even one this page did not start.
   useEffect(() => {
     if (running) setShown(running.id);
   }, [running?.id, setShown]);
+  const ownTasks = cluster && followed ? cluster.tasks.filter((task) => task.job === followed.id) : [];
+  const { detail, refresh } = useAgentDetail(followed?.agent ? followed.id : null, followed ? versionOf(followed, ownTasks) : "");
+  // An agent job is drawn as a plan, before anything below reads job.plan.
+  const { job, tasks } = followed?.agent ? asPlan({ ...followed, agent: followed.agent }, ownTasks, detail) : { job: followed, tasks: ownTasks };
   const stale = failed ? (cluster ? "The cluster is not reachable. Showing the last received state." : "The cluster is not reachable. Start it with ./scripts/start-cluster.sh.") : null;
-  const banner = error ?? stale;
+  const banner = error?.message ?? stale;
+  const connect = error?.connect ? <a href={appPath("connections")} data-page="connections">Open Connections</a> : undefined;
   const scenario = scenarios.find((entry) => entry.id === (job?.plan!.scenario ?? selected));
   // Why Run is off while the cluster answers but has no orchestrator to plan the job.
   const stuck = cluster && stalled(cluster);
@@ -74,8 +89,9 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
 
   if (todayActionRequest !== null) {
     // The chat stays, and the boards stay in view beside it: who is up, who leads, and any job still running.
-    const watched = running ? cluster?.tasks.filter((task) => task.job === running.id) ?? [] : [];
-    const watchedEvents = running && cluster ? eventsOf(running, watched, cluster) : [];
+    // A running job is the one followed, so an agent job comes already drawn as a plan, with its approval card.
+    const watching = running && job;
+    const watchedEvents = watching && cluster ? eventsOf(watching, tasks, cluster) : [];
     return (
       <div className="assistant is-running is-preparing">
         {banner && <ErrorBanner message={banner} />}
@@ -89,9 +105,9 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
           </div>
         </header>
         {cluster && <BoardsStrip cluster={cluster} waiting={waiting} />}
-        {running && cluster && (
+        {watching && cluster && (
           <div className="assistant-activity">
-            <Watching job={running} tasks={watched} cluster={cluster} events={watchedEvents} now={now} offset={serverNow() - Date.now()} act={(path) => void act(path)} />
+            <Watching job={watching} tasks={tasks} cluster={cluster} events={watchedEvents} now={now} offset={serverNow() - Date.now()} act={(path) => void act(path)} detail={detail} onDecided={() => void refresh()} />
           </div>
         )}
         <TodayAction initialRequest={todayActionRequest} sources={sources} compact onCancel={() => setTodayActionRequest(null)} onComplete={() => { setTodayActionRequest(null); setPrompt(""); }} />
@@ -123,19 +139,20 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
     setError(null);
     try {
       const selectedScenario = scenarios.find((entry) => entry.id === selected);
-      const destination = selectedScenario ? "boards" : (await api<{ destination: "today" | "answer" | "boards" }>("/api/assistant/route", { prompt })).destination;
-      if (token !== runToken.current) return;
-      // The model chooses the connected app from the request's meaning, so
-      // callers do not need to mention Jira or use a particular command verb.
-      if (destination === "today") {
-        setTodayActionRequest(prompt);
-        return;
+      // The model chooses the connected app from the request's meaning, so callers do not need to
+      // mention Jira or use a particular command verb. Today takes only what the agent has no tool
+      // for; anything else is an agent job, including an answer from a server older than that split.
+      if (!selectedScenario) {
+        const { destination } = await api<{ destination: string }>("/api/assistant/route", { prompt });
+        if (token !== runToken.current) return;
+        if (destination === "today") {
+          setTodayActionRequest(prompt);
+          return;
+        }
       }
-      // A question about the user's own work runs on the boards too: each reads one app's items.
-      const { job } = destination === "answer"
-        ? await api<{ job: Job }>("/api/assistant/run", { scenario: "mywork", prompt, pace, items: itemsForModel(sources) })
-        // With no example card selected, run the live open-ended job scenario.
-        : await api<{ job: Job }>("/api/assistant/run", { scenario: selected || "ask", prompt, pace });
+      const { job } = selectedScenario
+        ? await api<{ job: Job }>("/api/assistant/run", { scenario: selected, prompt, pace })
+        : await runAgent(prompt);
       if (token !== runToken.current) {
         await api("/api/assistant/stop", { job: job.id }).catch(() => undefined);
         return;
@@ -143,7 +160,7 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
       setShown(job.id);
       await reload();
     } catch (cause) {
-      if (token === runToken.current) setError((cause as Error).message);
+      if (token === runToken.current) setError({ message: (cause as Error).message, connect: cause instanceof ApiError && cause.code === "no_source" });
     } finally {
       if (token === runToken.current) {
         startingRef.current = false;
@@ -153,7 +170,8 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
   }
 
   async function act(path: string, body?: unknown) {
-    setError(await send(path, body));
+    const message = await send(path, body);
+    setError(message === null ? null : { message, connect: false });
     void reload();
   }
 
@@ -177,6 +195,7 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
         prompt={prompt}
         pace={pace}
         error={banner}
+        action={connect}
         // Without the example jobs there is nothing to run, so their error offers another try.
         onRetry={error && !scenarios.length ? () => { setError(null); loadScenarios(); } : undefined}
         canRun={Boolean(prompt.trim()) && !starting}
@@ -189,9 +208,9 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
     );
   }
 
-  const tasks = cluster ? cluster.tasks.filter((task) => task.job === job.id) : [];
   const events = cluster ? eventsOf(job, tasks, cluster) : [];
   const isRunning = job.doneAt === null;
+  const deciding = isRunning && job.agent?.waitingSince != null;
 
   return (
     <div className={`assistant${isRunning ? " is-running" : ""}`}>
@@ -200,7 +219,7 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
       {job.doneAt === null || !job.plan!.result ? (
         <>
           <div className="assistant-activity">
-            <Watching job={job} tasks={tasks} cluster={cluster} events={events} now={now} offset={serverNow() - Date.now()} act={(path) => void act(path)} />
+            <Watching job={job} tasks={tasks} cluster={cluster} events={events} now={now} offset={serverNow() - Date.now()} act={(path) => void act(path)} detail={detail} onDecided={() => void refresh()} />
           </div>
           <Ask
             scenarios={scenarios}
@@ -215,23 +234,24 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
             onPace={setPace}
             onRun={() => void run()}
             onStop={() => void act("/api/assistant/stop", { job: job.id })}
-            compact showWorking loading={isRunning}
+            compact showWorking loading={isRunning && !deciding} working={deciding ? "Waiting for you" : "Working"}
           />
         </>
       ) : (
-        <Report job={job} tasks={tasks} events={events} offset={serverNow() - Date.now()} />
+        <Report job={job} tasks={tasks} events={events} offset={serverNow() - Date.now()} detail={detail} />
       )}
     </div>
   );
 }
 
-function Ask({ scenarios, selected, prompt, pace, error, onRetry, canRun, waiting, onPick, onPrompt, onPace, onRun, onStop, compact = false, showWorking = false, loading = false }: {
+function Ask({ scenarios, selected, prompt, pace, error, onRetry, action, canRun, waiting, onPick, onPrompt, onPace, onRun, onStop, compact = false, showWorking = false, loading = false, working = "Working" }: {
   scenarios: ScenarioInfo[];
   selected: string;
   prompt: string;
   pace: string;
   error: string | null;
   onRetry?: () => void;
+  action?: ReactNode;
   canRun: boolean;
   waiting: string | null;
   onPick: (id: string) => void;
@@ -242,6 +262,8 @@ function Ask({ scenarios, selected, prompt, pace, error, onRetry, canRun, waitin
   compact?: boolean;
   showWorking?: boolean;
   loading?: boolean;
+  // What the compact button says while the job runs, or waits for the person.
+  working?: string;
 }) {
   const [browsing, setBrowsing] = useState(false);
   const scenario = scenarios.find((entry) => entry.id === selected);
@@ -250,7 +272,7 @@ function Ask({ scenarios, selected, prompt, pace, error, onRetry, canRun, waitin
       {!compact && <div className="ask-hero">
         <h1>What should I take care of?</h1>
       </div>}
-      {error && <ErrorBanner message={error} onRetry={onRetry} />}
+      {error && <ErrorBanner message={error} onRetry={onRetry} action={action} />}
       <div className="prompt-card">
         <label className="sr-only" htmlFor="prompt">Job</label>
         <textarea id="prompt" value={prompt} rows={3} readOnly={compact} onChange={(event) => onPrompt(event.target.value)} />
@@ -267,7 +289,8 @@ function Ask({ scenarios, selected, prompt, pace, error, onRetry, canRun, waitin
             </span>
           )}
           {!compact && browsing && scenario && <SampleData scenario={scenario.id} title={`${scenario.audience}: demo data`} onClose={() => setBrowsing(false)} />}
-          {!compact && <label className="pace">
+          {/* Speed paces a demo scenario's steps; an agent job goes as fast as the model answers. */}
+          {!compact && scenario && <label className="pace">
             <span>Speed</span>
             <select value={pace} onChange={(event) => onPace(event.target.value)}>
               <option value="normal">Normal</option>
@@ -280,7 +303,7 @@ function Ask({ scenarios, selected, prompt, pace, error, onRetry, canRun, waitin
           {(!compact || showWorking) && <button className="button primary run-button" type="button" disabled={!canRun} onClick={onRun}>
             {loading && <span className="loading-spinner" aria-hidden="true" />}
             {!compact && <Icon name="play" size={14} />}
-            {compact ? "Working" : "Run"}
+            {compact ? working : "Run"}
           </button>}
         </div>
       </div>
@@ -357,7 +380,7 @@ function Stepper({ stages, current }: { stages: StageInfo[]; current: number }) 
   return (
     <ol className="stepper" aria-label="Plan">
       {stages.map((stage, index) => (
-        <li key={stage.label} className={index < current ? "is-done" : index === current ? "is-now" : ""} aria-current={index === current ? "step" : undefined} title={stage.label}>
+        <li key={index} className={index < current ? "is-done" : index === current ? "is-now" : ""} aria-current={index === current ? "step" : undefined} title={stage.label}>
           <span className="step-icon">{index < current ? <Icon name="check" size={14} /> : <Icon name={stage.icon} size={14} />}</span>
           <span>{stage.short}</span>
         </li>
@@ -366,8 +389,10 @@ function Stepper({ stages, current }: { stages: StageInfo[]; current: number }) 
   );
 }
 
-function Watching({ job, tasks, cluster, events, now, offset, act }: { job: Job; tasks: Task[]; cluster: ClusterState | null; events: StoryEvent[]; now: number; offset: number; act: (path: string) => void }) {
+function Watching({ job, tasks, cluster, events, now, offset, act, detail, onDecided }: { job: Job; tasks: Task[]; cluster: ClusterState | null; events: StoryEvent[]; now: number; offset: number; act: (path: string) => void; detail: AgentDetail | null; onDecided: () => void }) {
   const [log, setLog] = useState(true);
+  const [turns, setTurns] = useState(false);
+  const turnCount = detail?.steps.reduce((sum, step) => sum + (step.turns?.length ?? 0), 0) ?? 0;
   if (!cluster) return null;
   const plan = job.plan!;
   const failure = () => {
@@ -379,6 +404,8 @@ function Watching({ job, tasks, cluster, events, now, offset, act }: { job: Job;
 
   return (
     <>
+      {/* Each write the job proposed, open ones waiting for the person's decision, at the top where it is seen. */}
+      {detail?.actions.map((action) => <ActionReview key={action.id} action={action} onDecided={onDecided} />)}
       <Stepper stages={plan.stages} current={job.doneAt !== null ? plan.stages.length : plan.stage} />
       <section className="panel stage-card" aria-label="Cluster">
         <header className="stage-head">
@@ -397,6 +424,14 @@ function Watching({ job, tasks, cluster, events, now, offset, act }: { job: Job;
             {log ? "Hide log" : `Show log (${events.length})`}
           </button>
           {log && <Log events={events} offset={offset} />}
+          {turnCount > 0 && (
+            <>
+              <button className="text-button turns-toggle" type="button" aria-expanded={turns} onClick={() => setTurns(!turns)}>
+                {turns ? "Hide turns" : `Show turns (${turnCount})`}
+              </button>
+              {turns && <StepTurns steps={detail!.steps} />}
+            </>
+          )}
         </div>
       </section>
     </>
@@ -417,7 +452,7 @@ function Log({ events, offset }: { events: StoryEvent[]; offset: number }) {
   );
 }
 
-function Report({ job, tasks, events, offset }: { job: Job; tasks: Task[]; events: StoryEvent[]; offset: number }) {
+function Report({ job, tasks, events, offset, detail }: { job: Job; tasks: Task[]; events: StoryEvent[]; offset: number; detail: AgentDetail | null }) {
   const result = job.plan!.result as Result;
   const [tab, setTab] = useState(0);
   const [how, setHow] = useState(false);
@@ -457,7 +492,7 @@ function Report({ job, tasks, events, offset }: { job: Job; tasks: Task[]; event
           <Icon name="chevron" size={14} className={how ? "is-open" : ""} />
           See how the boards split it
         </button>
-        {how && <Breakdown job={job} tasks={tasks} events={events} offset={offset} />}
+        {how && <Breakdown job={job} tasks={tasks} events={events} offset={offset} turnsOf={(id) => detail?.steps.find((step) => step.id === id)?.turns ?? []} />}
       </div>
     </div>
   );
@@ -498,7 +533,7 @@ function SectionView({ section }: { section: Section }) {
 }
 
 // Each phase, and which board did which piece, including any handovers.
-function Breakdown({ job, tasks, events, offset }: { job: Job; tasks: Task[]; events: StoryEvent[]; offset: number }) {
+function Breakdown({ job, tasks, events, offset, turnsOf }: { job: Job; tasks: Task[]; events: StoryEvent[]; offset: number; turnsOf: (task: string) => Turn[] }) {
   const [log, setLog] = useState(false);
   return (
     <div className="breakdown">
@@ -506,27 +541,14 @@ function Breakdown({ job, tasks, events, offset }: { job: Job; tasks: Task[]; ev
         const steps = tasks.filter((task) => task.stage === index);
         if (!steps.length) return null;
         return (
-          <div className="breakdown-stage" key={stage.label}>
+          <div className="breakdown-stage" key={index}>
             <div className="breakdown-title">
               <IconTile name={stage.icon} size={14} />
               <strong>{stage.short}</strong>
               <span className="muted">{steps.length} {steps.length === 1 ? "piece" : "pieces"}</span>
             </div>
             <ul>
-              {steps.map((task) => {
-                const run = task.runs.at(-1);
-                return (
-                  <li key={task.id} title={task.input}>
-                    <Icon name={task.icon ?? "doc"} size={14} />
-                    <span>{task.label}</span>
-                    <span className="muted">
-                      {task.lostBy.map((id) => `${boardName(id)} ✕ → `).join("")}
-                      {run ? (task.role === "orchestrator" ? `${boardName(run.worker)} (orchestrator)` : boardName(run.worker)) : "—"}
-                    </span>
-                    <span className="breakdown-result">{task.output?.short}</span>
-                  </li>
-                );
-              })}
+              {steps.map((task) => <BreakdownRow key={task.id} task={task} turns={turnsOf(task.id)} />)}
             </ul>
           </div>
         );
@@ -536,5 +558,29 @@ function Breakdown({ job, tasks, events, offset }: { job: Job; tasks: Task[]; ev
       </button>
       {log && <Log events={events} offset={offset} />}
     </div>
+  );
+}
+
+// One piece and the board that did it. An agent step's result opens to the turns it took.
+function BreakdownRow({ task, turns }: { task: Task; turns: Turn[] }) {
+  const [open, setOpen] = useState(false);
+  const run = task.runs.at(-1);
+  return (
+    <>
+      <li title={task.input}>
+        <Icon name={task.icon ?? "doc"} size={14} />
+        <span>{task.label}</span>
+        <span className="muted">
+          {task.lostBy.map((id) => `${boardName(id)} ✕ → `).join("")}
+          {run ? (task.role === "orchestrator" ? `${boardName(run.worker)} (orchestrator)` : boardName(run.worker)) : "—"}
+        </span>
+        {turns.length ? (
+          <button className="text-button breakdown-result" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{task.output?.short}</button>
+        ) : (
+          <span className="breakdown-result">{task.output?.short}</span>
+        )}
+      </li>
+      {open && <li className="breakdown-turns"><TurnList turns={turns} label={`Turns of ${task.label ?? task.input}`} /></li>}
+    </>
   );
 }
