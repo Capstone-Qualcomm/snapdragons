@@ -208,6 +208,12 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
       // The gateway reads these to draw the cluster.
       if (path === "/status") return send(res, 200, raft.status());
       if (path === "/state") return send(res, 200, queue.state());
+      // An agent job's whole run, which /state leaves out, for the gateway to show the job's owner.
+      const agentJob = path.match(/^\/agent\/(J-\d+)$/);
+      if (agentJob) {
+        const detail = queue.agentJob(agentJob[1]);
+        return detail ? send(res, 200, detail) : send(res, 404, { error: "No such agent job." });
+      }
       if (path === "/reminders" && req.method === "GET") {
         const sid = new URL(req.url ?? "/", "http://localhost").searchParams.get("sid") ?? "";
         if (!/^[0-9a-f]{64}$/.test(sid)) return send(res, 400, { error: "A valid session is required." });
@@ -222,7 +228,8 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
       send(res, status, { error: cause instanceof Error ? cause.message : "Node error." });
     }
   });
-  // /client changes the members and /power turns the board off, so only peers and the gateway may reach a node:
+  // /client changes the members, /power turns the board off, and /state and /agent show what people's jobs
+  // read in their apps (the gateway shows those only to their owners), so only peers and the gateway may reach a node:
   // loopback on one laptop, the boards' tailnet on a board (its container has no other network).
   server.listen(port, host);
 
