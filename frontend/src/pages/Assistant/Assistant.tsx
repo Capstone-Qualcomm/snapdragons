@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
-import { ErrorBanner, ago } from "../../components/ui";
+import { ErrorBanner, SourceLogo, ago } from "../../components/ui";
 import { Icon, IconTile } from "../../components/Icon";
 import { api, ApiError } from "../../lib/api";
 import { appPath } from "../../lib/urls";
 import { boardName, send, stalled, useClock } from "../Cluster/cluster";
 import type { ClusterState, Job, Result, Section, Task } from "../Cluster/cluster";
-import { runAgent, useAgentDetail, versionOf } from "./agent";
+import { appsRead, runAgent, useAgentDetail, versionOf } from "./agent";
 import type { AgentDetail, Turn } from "./agent";
 import { asPlan } from "./agentPlan";
 import { PlainText } from "./PlainText";
@@ -16,6 +16,7 @@ import { SampleData } from "./Sample";
 import { Stage } from "./Stage";
 import { TodayAction } from "./TodayAction";
 import { StepTurns, TurnList } from "./Turns";
+import { titles } from "../Today/sources";
 import type { Source } from "../Today/sources";
 import { eventsOf, narrate } from "./story";
 import type { StoryEvent } from "./story";
@@ -455,8 +456,10 @@ function Log({ events, offset }: { events: StoryEvent[]; offset: number }) {
 function Report({ job, tasks, events, offset, detail }: { job: Job; tasks: Task[]; events: StoryEvent[]; offset: number; detail: AgentDetail | null }) {
   const result = job.plan!.result as Result;
   const [tab, setTab] = useState(0);
-  const [how, setHow] = useState(false);
+  // An agent job's answer is only as good as what it read, so how the boards got it starts open.
+  const [how, setHow] = useState(Boolean(job.agent));
   const section = result.sections[Math.min(tab, result.sections.length - 1)];
+  const read = detail ? appsRead(detail.steps) : [];
 
   return (
     <div className="report">
@@ -473,6 +476,18 @@ function Report({ job, tasks, events, offset, detail }: { job: Job; tasks: Task[
           <span>on {job.nodes} boards</span>
         </li>
       </ul>
+      {read.length > 0 && (
+        <p className="report-read">
+          Read{" "}
+          {read.map((name, index) => (
+            <span key={name}>
+              <SourceLogo name={name} />
+              {titles[name]}
+              {index < read.length - 2 ? ", " : index === read.length - 2 ? " and " : ""}
+            </span>
+          ))}
+        </p>
+      )}
 
       <section className="panel">
         <div className="tabs" role="tablist" aria-label="Result">

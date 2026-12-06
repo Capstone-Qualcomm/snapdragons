@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../lib/api";
-import { seconds } from "../Cluster/cluster";
+import { seconds, sourceOf } from "../Cluster/cluster";
 import type { Agent, Job, Task } from "../Cluster/cluster";
+import type { SourceName } from "../Today/sources";
 
 // An agent job as its owner reads it from GET /api/assistant/jobs/:id: everything the shared
 // cluster state leaves out, which is each step's turns, a part's goal and answer, and the writes
@@ -176,6 +177,12 @@ export function turnWords(turn: Turn): string {
     case "final": return "Finished this step";
     case "repair": return "The model's reply could not be used; it tried again";
   }
+}
+
+// The apps a job read, in the order it first read each: the source of every tool turn that worked.
+export function appsRead(steps: AgentStep[]): SourceName[] {
+  const read = steps.flatMap((step) => step.turns ?? []).filter((turn) => turn.kind === "tool" && turn.ok !== false && turn.tool);
+  return [...new Set(read.map((turn) => sourceOf(turn.tool!)).filter((name) => name !== null))];
 }
 
 export const duration = (ms: number) => (ms < 1000 ? `${Math.max(0, Math.round(ms))} ms` : seconds(ms));

@@ -418,6 +418,9 @@ describe("Assistant: report", () => {
     expect(screen.getByRole("cell", { name: "Mon Oct 26, 1:30 PM–2:15 PM" })).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Prep briefs" }));
     expect(screen.getByText("Know the product: Pathfinder.")).toBeTruthy();
+    // A demo job's breakdown stays closed, and it read no apps.
+    expect(screen.getByRole("button", { name: "See how the boards split it" }).getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector(".report-read")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Run another job" }));
     expect(screen.getByRole("heading", { name: "What should I take care of?" })).toBeTruthy();
   });
@@ -747,12 +750,13 @@ describe("Assistant: agent jobs", () => {
     state = agentCluster([agentJob()], [agentStep("T-1")]);
     detail = {
       job: finished,
-      steps: [done("T-1", { turns: [turn(1, { kind: "spawn", tool: undefined, ok: undefined, observation: undefined })] }), done("T-2", { child: true, label: "Jira", goal: "Find what blocks you in Jira", answer: "APP-12 waits on Sam.", turns: [turn(1), turn(2)] })],
+      // It read Jira, tried GitHub and failed, then a part read Slack.
+      steps: [done("T-1", { turns: [turn(1, { tool: "jira.my_issues" }), turn(2, { tool: "github.my_issues", ok: false }), turn(3, { kind: "spawn", tool: undefined, ok: undefined, observation: undefined })] }), done("T-2", { child: true, label: "Jira", goal: "Find what blocks you in Jira", answer: "APP-12 waits on Sam.", turns: [turn(1), turn(2)] })],
       actions: [proposal({ status: "done", outcome: "Commented on team/app#15." })],
     };
     open();
     await screen.findByRole("region", { name: "Cluster" });
-    state = agentCluster([finished], [done("T-1", { turnCount: 1 }), done("T-2", { child: true, label: "Jira", turnCount: 2 })]);
+    state = agentCluster([finished], [done("T-1", { turnCount: 3 }), done("T-2", { child: true, label: "Jira", turnCount: 2 })]);
     expect(await screen.findByText("Two things block you.")).toBeTruthy();
     const answer = screen.getByRole("tabpanel");
     expect(within(answer).getByText("Two things block you.\nBoth are reviews.", { normalizer: (text) => text })).toBeTruthy();
@@ -762,6 +766,7 @@ describe("Assistant: agent jobs", () => {
     expect([...answer.querySelectorAll("strong")].map((bold) => bold.textContent)).toEqual(["Reviews", "second"]);
     expect(within(answer).getByText(/owed, 2 \* 1 of them \*\*today$/).tagName).toBe("P");
     expect(within(screen.getByRole("list", { name: "Summary" })).getByText("changes made").previousElementSibling?.textContent).toBe("1");
+    await waitFor(() => expect(document.querySelector(".report-read")?.textContent).toBe("Read Jira and Slack"));
     await waitFor(() => expect(screen.getByRole("tab", { name: "What each part found" })).toBeTruthy());
     fireEvent.click(screen.getByRole("tab", { name: "What each part found" }));
     expect(screen.getByText("APP-12 waits on Sam.")).toBeTruthy();
@@ -769,7 +774,8 @@ describe("Assistant: agent jobs", () => {
     expect(screen.getByText("Comment on a GitHub issue: Done: Commented on team/app#15.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "See how the boards split it" }));
+    // Which board did what is open from the start.
+    expect(screen.getByRole("button", { name: "See how the boards split it" }).getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "2 turns" }));
     expect(within(screen.getByRole("list", { name: "Turns of Jira" })).getByText("Thought 2")).toBeTruthy();
   });

@@ -501,6 +501,8 @@
 
 .tile strong { font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
 .tile span { color: var(--ink-soft); font-size: 13px; }
+.report-read { margin-top: calc(-1 * var(--s2)); color: var(--ink-soft); font-size: 14px; }
+.report-read .logo { margin: 0 4px 0 2px; vertical-align: -3px; }
 
 .tabs {
   display: flex;
