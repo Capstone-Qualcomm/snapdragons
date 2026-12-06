@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, test } from "node:test";
+import { MAX_OBSERVATION } from "./agent.ts";
 import { fetchAs, runTool, specsFor, TOOLS } from "./agentTools.ts";
 import { parseAction } from "./agentProtocol.ts";
 import type { Json } from "./plan.ts";
@@ -300,6 +301,194 @@ test("a source's refusal comes back in its own words, and a source that is down 
   assert.deepEqual({ ok: html.ok, text: html.text }, { ok: false, text: "GitHub answered with HTTP 500." });
   const nowhere = await runTool("outlook.messages", {}, { fetchSource: fetchAs(SID, () => "http://127.0.0.1:1", APP) });
   assert.deepEqual(nowhere, { ok: false, text: "The Outlook backend could not be reached." });
+});
+
+// Paging. A long result is given a part at a time, and the model reads on with skip.
+
+const READ_ON = /\nShowing (items|characters) ([\d,]+)–([\d,]+) of ([\d,]+)\. Call again with "skip": (\d+) to read on\.$/;
+const AT_END = /\nShowing (items|characters) ([\d,]+)–([\d,]+) of ([\d,]+): the end\.$/;
+const TOO_LONG = /^([^]*)…\n\(Item (\d+) is too long to show whole: only its start is shown\.\)$/;
+const number = (text: string) => Number(text.replaceAll(",", ""));
+
+// Calls a tool from the start, then with each skip its last line gives, until the last line stops
+// saying how to read on. Every part must fit in what the model is shown and move forward.
+async function readOn(tool: string, args: Record<string, Json>, ctx: Parameters<typeof runTool>[2]) {
+  const parts: Array<{ skip: number; text: string }> = [];
+  for (let skip = 0; ;) {
+    const result = await runTool(tool, skip ? { ...args, skip } : args, ctx);
+    assert.equal(result.ok, true, result.text);
+    assert.ok(result.text.length <= MAX_OBSERVATION, `${tool} at skip ${skip}: ${result.text.length} characters`);
+    parts.push({ skip, text: result.text });
+    const next = result.text.match(READ_ON);
+    if (!next) return parts;
+    assert.equal(number(next[2]), skip + 1, `${tool}: a part starts where the last one stopped`);
+    assert.equal(Number(next[5]), number(next[3]), `${tool}: the skip offered is the last one shown`);
+    assert.ok(Number(next[5]) > skip, `${tool}: reading on moves forward`);
+    assert.ok(parts.length < 100, `${tool}: reading on ends`);
+    skip = Number(next[5]);
+  }
+}
+
+// Items of varied length, the eighth longer than everything the model can be shown at once.
+const pad = (index: number) => (index === 7 ? "y".repeat(5000) : "x".repeat((index * 37) % 150));
+const SENT = "2026-11-29T09:30:00.000Z";
+const LISTS: Array<{ tool: string; args: Record<string, Json>; key: string; item: (index: number) => unknown }> = [
+  { tool: "jira.my_issues", args: {}, key: "issues", item: (index) => ({ key: `APP-${index + 1}`, summary: `Issue ${index + 1}`, status: "To Do", issueType: "Task", updated: SENT, description: "Some words. ".repeat(index % 20), sprints: [], labels: [pad(index)], storyPointEstimate: null, reporter: "Dana" }) },
+  { tool: "jira.projects", args: {}, key: "projects", item: (index) => ({ key: `P${index}${pad(index)}`, name: `Project ${index}` }) },
+  { tool: "jira.transitions", args: { key: "APP-12" }, key: "transitions", item: (index) => ({ id: `${index}${pad(index)}`, name: `Step ${index}`, status: "Done" }) },
+  { tool: "github.my_issues", args: {}, key: "issues", item: (index) => ({ kind: "issue", repository: `acme/r${index}`, number: index + 1, title: `Title ${index}`, updatedAt: SENT, url: `https://github.com/acme/r${index}/issues/${index + 1}${pad(index)}` }) },
+  { tool: "slack.messages", args: {}, key: "messages", item: (index) => ({ id: `C1:${index}.1`, kind: "mention", from: `Person ${index}`, where: `#c${pad(index)}`, text: `hello ${index}`, sentAt: SENT }) },
+  { tool: "outlook.messages", args: {}, key: "messages", item: (index) => ({ id: `M${index}`, from: `Sender ${index}${pad(index)}`, subject: `Subject ${index}`, receivedAt: SENT }) },
+  { tool: "teams.messages", args: {}, key: "messages", item: (index) => ({ id: `19:a@b:${index}`, kind: "dm", from: `Person ${index}`, where: `Chat ${pad(index)}`, text: `hi ${index}`, sentAt: SENT }) },
+  { tool: "notion.pages", args: {}, key: "pages", item: (index) => ({ id: `page-${index}${pad(index)}`, title: `Page ${index}`, updatedAt: SENT }) },
+];
+
+// Lines of varied length, one longer than everything the model can be shown at once.
+const words = (index: number) => (index === 30 ? "long ".repeat(1500).trim() : `word${index} `.repeat((index * 7) % 60).trim());
+const TEXTS: Array<{ tool: string; args: Record<string, Json>; answer: unknown; full: string }> = [
+  (() => {
+    // A page keeps its own line breaks, and has a run with no break or space to cut at.
+    const content = Array.from({ length: 120 }, (_, index) => (index === 60 ? "z".repeat(5000) : words(index))).join("\n");
+    return { tool: "notion.page", args: { id: "1f2e3d4c-5b6a-4789-8abc-def012345678" }, answer: { id: "x", title: "Plan", updatedAt: SENT, content }, full: `Plan (edited 2026-11-29 09:30 UTC)\n${content}` };
+  })(),
+  (() => {
+    const messages = Array.from({ length: 80 }, (_, index) => ({ id: `${index}.1`, from: `P${index}`, sentAt: SENT, text: words(index) }));
+    return { tool: "slack.thread", args: { id: "C0123ABC:1712345678.000100" }, answer: { messages }, full: ["80 unread messages in that conversation:", ...messages.map((message) => `${message.from}, 2026-11-29 09:30 UTC: ${message.text}`)].join("\n") };
+  })(),
+  (() => {
+    const messages = Array.from({ length: 80 }, (_, index) => ({ id: `M${index}`, from: `P${index}`, subject: `S${index}`, receivedAt: SENT, content: words(index) }));
+    return { tool: "outlook.thread", args: { id: "AAMkAGI2=" }, answer: { messages }, full: ["80 emails in that conversation:", ...messages.map((message) => `${message.id} | from ${message.from}, 2026-11-29 09:30 UTC, "${message.subject}":\n  ${message.content}`)].join("\n") };
+  })(),
+];
+
+test("every read whose result can be long takes skip, and is in a paging test below", () => {
+  const paged = TOOLS.filter((tool) => Object.hasOwn(tool.params, "skip"));
+  assert.deepEqual(paged.map((tool) => tool.name).sort(), [...LISTS, ...TEXTS].map((entry) => entry.tool).sort());
+  for (const tool of paged) {
+    assert.equal(tool.write, false);
+    assert.equal(tool.params.skip.type, "number");
+    assert.ok(!tool.required.includes("skip"), tool.name);
+    assert.ok(tool.description.endsWith("Long results are given a part at a time; the last line says how to read on."), tool.name);
+  }
+  assert.match(TOOLS.find((tool) => tool.name === "notion.page")!.params.skip.description, /^How many characters to skip/);
+  assert.match(TOOLS.find((tool) => tool.name === "notion.pages")!.params.skip.description, /^How many items to skip/);
+});
+
+for (const list of LISTS) {
+  test(`${list.tool} read on with skip gives every item once, in order, from the same request`, async () => {
+    const items = Array.from({ length: 70 }, (_, index) => list.item(index));
+    const answer: Record<string, unknown> = { [list.key]: items };
+    const source = await fakeSource(200, answer);
+    const parts = await readOn(list.tool, list.args, source.ctx);
+    assert.ok(parts.length >= 3, `${parts.length} parts`);
+    const total = parts[0].text.split("\n")[0].match(/^(\d+) /)![1];
+    assert.equal(total, "70");
+    // Each part: its count, from where it starts, its items, then which items those were.
+    const shown: string[] = [];
+    for (const { skip, text } of parts) {
+      const lines = text.split("\n");
+      assert.ok(skip ? lines[0].endsWith(`, from item ${skip + 1}:`) : lines[0].endsWith(":"), lines[0]);
+      assert.match(text, parts.at(-1)!.text === text ? AT_END : READ_ON);
+      shown.push(lines.slice(1, -1).join("\n"));
+    }
+    assert.ok(parts.at(-1)!.text.endsWith("Showing items " + `${parts.at(-1)!.skip + 1}–70 of 70: the end.`));
+    // The same list, one item at a time, is what each item looks like whole.
+    const alone: string[] = [];
+    for (const item of items) {
+      answer[list.key] = [item];
+      const { text } = await runTool(list.tool, list.args, source.ctx);
+      alone.push(text.slice(text.indexOf("\n") + 1).replace(AT_END, ""));
+    }
+    // The item too long to show is shown alone and cut, with a note, and the next part goes past it.
+    const cut = shown.findIndex((part) => TOO_LONG.test(part));
+    assert.ok(cut > 0, "the long item is shown cut");
+    const [, start, position] = shown[cut].match(TOO_LONG)!;
+    assert.equal(position, "8");
+    assert.ok(start.length > 1000 && alone[7].startsWith(start.slice(0, 1000)), "what is shown of it is its start");
+    shown[cut] = alone[7];
+    assert.equal(shown.join("\n"), alone.join("\n"));
+    assert.ok(source.seen.every((seen) => seen.path === source.seen[0].path && seen.method === "GET" && seen.body === ""), "the source is asked the same thing every time");
+  });
+}
+
+for (const text of TEXTS) {
+  test(`${text.tool} read on with skip gives every character once, in order, cut between lines or words`, async () => {
+    const source = await fakeSource(200, text.answer);
+    const parts = await readOn(text.tool, text.args, source.ctx);
+    assert.ok(parts.length >= 3, `${parts.length} parts`);
+    const bodies = parts.map((part) => part.text.slice(0, part.text.lastIndexOf("\n")));
+    assert.equal(bodies.join(""), text.full);
+    parts.forEach((part, index) => {
+      const [, unit, first, last, total] = part.text.match(index === parts.length - 1 ? AT_END : READ_ON)!;
+      assert.deepEqual([unit, number(first), number(last), number(total)], ["characters", part.skip + 1, part.skip + bodies[index].length, text.full.length]);
+      // A cut ends at a line break if there is one in the last 300 characters, else at a space if there is one.
+      const near = bodies[index].slice(-300);
+      if (index < parts.length - 1 && /[\n ]/.test(near)) assert.match(bodies[index], near.includes("\n") ? /\n$/ : / $/, `${text.tool} part ${index + 1}`);
+    });
+    assert.ok(source.seen.every((seen) => seen.path === source.seen[0].path && seen.method === "GET" && seen.body === ""), "the source is asked the same thing every time");
+  });
+}
+
+test("a text exactly as long as the model is shown is given whole; one character more is given in parts", async () => {
+  const header = "Plan (edited 2026-11-29 09:30 UTC)\n";
+  const page = (length: number) => ({ id: "x", title: "Plan", updatedAt: SENT, content: "a\n".repeat(length).slice(0, length - header.length) });
+  const exact = await run("notion.page", { id: "1f2e3d4c5b6a47898abcdef012345678" }, 200, page(MAX_OBSERVATION));
+  assert.equal(exact.text, header + page(MAX_OBSERVATION).content);
+  const over = await run("notion.page", { id: "1f2e3d4c5b6a47898abcdef012345678" }, 200, page(MAX_OBSERVATION + 1));
+  assert.ok(over.text.length <= MAX_OBSERVATION, `${over.text.length} characters`);
+  assert.match(over.text, /\nShowing characters 1–[\d,]+ of 4,001\. Call again with "skip": \d+ to read on\.$/);
+});
+
+test("the last line keeps its room when the numbers in it are long", async () => {
+  // 12,345 items, each as long as fits beside it, read from the furthest skip allowed.
+  const pages = Array.from({ length: 12_345 }, (_, index) => ({ id: `${index}`.padStart(5, "0") + "p".repeat(index % 400), title: "T", updatedAt: SENT }));
+  const source = await fakeSource(200, { pages });
+  for (const skip of [0, 9_000, 10_000]) {
+    const { ok, text } = await runTool("notion.pages", { skip }, source.ctx);
+    assert.ok(ok);
+    assert.ok(text.length <= MAX_OBSERVATION && text.length > MAX_OBSERVATION - 500, `${text.length} characters at skip ${skip}`);
+    assert.match(text, new RegExp(`\\nShowing items ${(skip + 1).toLocaleString("en-US")}–[\\d,]+ of 12,345\\. Call again with "skip": \\d+ to read on\\.$`));
+  }
+  const long = await run("notion.pages", {}, 200, { pages: [{ id: "q".repeat(10_000), title: "T", updatedAt: SENT }, ...pages.slice(0, 20_000)] });
+  assert.ok(long.text.length <= MAX_OBSERVATION, `${long.text.length} characters`);
+  assert.match(long.text, /\n\(Item 1 is too long to show whole: only its start is shown\.\)\nShowing items 1–1 of 12,346\. Call again with "skip": 1 to read on\.$/);
+});
+
+test("a result that fits is given as it is, with no way to read on, even when skip is 0", async () => {
+  const read = READS.find((entry) => entry.tool === "jira.my_issues")!;
+  for (const args of [{}, { skip: 0 }] as Array<Record<string, Json>>) assert.deepEqual(await run(read.tool, args, 200, read.answer).then(({ ok, text }) => ({ ok, text })), { ok: true, text: read.text });
+  const page = READS.find((entry) => entry.tool === "notion.page")!;
+  assert.equal((await run(page.tool, { ...page.args, skip: 0 }, 200, page.answer)).text, page.text);
+});
+
+test("skip from the middle of a short list says where it starts and that it is the end", async () => {
+  const read = READS.find((entry) => entry.tool === "jira.transitions")!;
+  assert.equal((await run(read.tool, { ...read.args, skip: 1 }, 200, read.answer)).text, "2 status changes for APP-12, from item 2:\ntransitionId 21: \"Start review\" moves it to In Review\nShowing items 2–2 of 2: the end.");
+  const page = READS.find((entry) => entry.tool === "notion.page")!;
+  assert.equal((await run(page.tool, { ...page.args, skip: 38 }, 200, page.answer)).text, "Q1: ship search\nQ2: offline mode\nShowing characters 39–70 of 70: the end.");
+});
+
+test("skip past the end says how many there are, and is not a failure", async () => {
+  const issues = READS.find((entry) => entry.tool === "jira.my_issues")!;
+  assert.deepEqual(await run("jira.my_issues", { skip: 2 }, 200, issues.answer).then(({ ok, text }) => ({ ok, text })), { ok: true, text: "There are only 2 open Jira issues." });
+  const page = READS.find((entry) => entry.tool === "notion.page")!;
+  assert.deepEqual(await run(page.tool, { ...page.args, skip: 500 }, 200, page.answer).then(({ ok, text }) => ({ ok, text })), { ok: true, text: "There are only 70 characters." });
+  assert.equal((await run("teams.messages", { skip: 3 }, 200, { messages: [] })).text, "No Teams messages.");
+});
+
+test("a skip that is not a whole number in range fails with what it must be, and never reaches the source", async () => {
+  const cases: Array<[string, Record<string, Json>, string]> = [
+    ["slack.messages", { skip: -1 }, "skip must be a whole number from 0 to 10,000."],
+    ["slack.messages", { skip: 1.5 }, "skip must be a whole number from 0 to 10,000."],
+    ["outlook.messages", { skip: 10_001 }, "skip must be a whole number from 0 to 10,000."],
+    ["jira.my_issues", { skip: "18" }, "skip must be a number."],
+    ["notion.page", { id: "1f2e3d4c5b6a47898abcdef012345678", skip: 1_000_001 }, "skip must be a whole number from 0 to 1,000,000."],
+    ["outlook.thread", { id: "AAMkAGI2=", skip: -3900 }, "skip must be a whole number from 0 to 1,000,000."],
+    ["jira.update_issue", { key: "APP-12", description: "x", skip: 1 }, "jira.update_issue takes no argument skip."],
+  ];
+  const source = await fakeSource(200, { messages: [] });
+  for (const [name, args, text] of cases) assert.deepEqual(await runTool(name, args, source.ctx), { ok: false, text }, `${name} ${JSON.stringify(args)}`);
+  assert.deepEqual(source.seen, []);
 });
 
 test("an empty list says so", async () => {
