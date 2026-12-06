@@ -880,6 +880,31 @@ describe("Assistant: agent jobs", () => {
     expect(within(screen.getByRole("list", { name: "Turns of Jira" })).getByText("Thought 2")).toBeTruthy();
   });
 
+  it("leads with more than a bare \"Done.\", and says 1 board, not 1 boards", async () => {
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    open();
+    await screen.findByRole("region", { name: "Cluster" });
+    const result = "Done. I posted your comment on team/app#15.\n\nNothing else changed.";
+    state = agentCluster([agentJob({ result }, { doneAt: now - 1000, nodes: 1 })], [agentStep("T-1", { status: "done", runs: [run("Q-02", { end: now - 1000, to: 1, outcome: "done" })] })]);
+    expect((await screen.findByText("Done. I posted your comment on team/app#15.", { selector: ".headline" })).textContent).toBe("Done. I posted your comment on team/app#15.");
+    expect(within(screen.getByRole("list", { name: "Summary" })).getByText("on 1 board")).toBeTruthy();
+  });
+
+  it.each([
+    ["a heading in bold", "**1. Blocked Jira issues (3)**\n- APP-101 waits on OPS-88.", null],
+    ["a heading ending in a colon", "Needs your reply:\n- Ana asks for a date.", null],
+    ["a single line, already shown below", "Done. I commented on team/app#15 with your words.", null],
+    ["a numbered first line in stars", "**1.** Two things block you. Both are reviews.\n\nMore below.", "Two things block you."],
+    ["a bullet with a bold word", "- **APP-12** waits on Sam, and nothing else moves today.\n- PR #15 waits too.", "APP-12 waits on Sam, and nothing else moves today."],
+  ])("leads an answer that opens with %s with a plain headline, or none", async (_, result, headline) => {
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    open();
+    await screen.findByRole("region", { name: "Cluster" });
+    state = agentCluster([agentJob({ result }, { doneAt: now - 1000, nodes: 1 })], [agentStep("T-1", { status: "done", runs: [run("Q-02", { end: now - 1000, to: 1, outcome: "done" })] })]);
+    await screen.findByRole("tabpanel");
+    expect(document.querySelector(".headline")?.textContent ?? null).toBe(headline);
+  });
+
   it("says why a job stopped before answering", async () => {
     state = agentCluster([agentJob()], [agentStep("T-1")]);
     open();

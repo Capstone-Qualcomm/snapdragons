@@ -474,7 +474,7 @@ function Report({ job, tasks, events, offset, detail }: { job: Job; tasks: Task[
 
   return (
     <div className="report">
-      <p className="headline">{result.headline}</p>
+      {result.headline && <p className="headline">{result.headline}</p>}
       <ul className="tiles" aria-label="Summary">
         {result.stats.map((stat) => (
           <li key={stat.label} className="tile">
@@ -484,7 +484,7 @@ function Report({ job, tasks, events, offset, detail }: { job: Job; tasks: Task[
         ))}
         <li className="tile">
           <strong>{((job.doneAt! - job.queuedAt) / 1000).toFixed(0)} s</strong>
-          <span>on {job.nodes} boards</span>
+          <span>on {job.nodes} {job.nodes === 1 ? "board" : "boards"}</span>
         </li>
       </ul>
       {read.length > 0 && (

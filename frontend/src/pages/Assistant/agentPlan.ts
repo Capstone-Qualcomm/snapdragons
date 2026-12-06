@@ -28,8 +28,24 @@ function stageOf(group: Task[], tasks: Task[]): Plan["stages"][number] {
   return { label: first.label ?? first.input, short: first.label ?? "Work", icon: merges ? "merge" : "doc" };
 }
 
+// A line as a person reads it: no stars, and no list marker in front.
+const plainLine = (line: string) => line.replace(/\*\*/g, "").replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "").trim();
+
+// A line's first sentence. One of a word or two ("Done.") says nothing alone, so then the whole line.
+function leadOf(line: string): string {
+  const [sentence] = line.split(/(?<=[.!?])\s/);
+  return sentence.split(/\s+/).length < 4 ? line : sentence;
+}
+
 // The answer's first sentence leads, the way a plan's headline does; the whole answer follows it.
-const headlineOf = (text: string) => text.trim().split(/(?<=[.!?])\s|\n/)[0].slice(0, 200);
+// There is none when the answer opens with a heading (a bold line, or one ending in ":"), which is a
+// section's title rather than a summary, or when it would be the whole answer, shown right below.
+function headlineOf(text: string): string {
+  const first = text.trim().split("\n")[0].trim();
+  if (/^\*\*.+\*\*:?$/.test(first) || first.endsWith(":")) return "";
+  const lead = leadOf(plainLine(first));
+  return lead === plainLine(text.trim()) ? "" : lead.slice(0, 200);
+}
 
 function resultOf(agent: Agent, tasks: Task[], detail: AgentDetail | null): Result | null {
   if (agent.result === null) return null;
@@ -51,7 +67,7 @@ function resultOf(agent: Agent, tasks: Task[], detail: AgentDetail | null): Resu
 
 // The start of a step's answer, short enough for a chip: "Three of your open Jira issues…".
 function gistOf(answer: string): string {
-  const first = headlineOf(answer.replace(/\*\*/g, ""));
+  const first = leadOf(plainLine(answer.trim().split("\n")[0]));
   return first.length <= 32 ? first : `${first.slice(0, 32).replace(/\s+\S*$/, "")}…`;
 }
 

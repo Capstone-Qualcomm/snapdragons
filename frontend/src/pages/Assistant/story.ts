@@ -72,7 +72,7 @@ const names = (ids: string[]) => {
 export function narrate(job: Job, tasks: Task[], cluster: ClusterState, events: StoryEvent[], now: number): string {
   const plan = job.plan!;
   // An agent job's error says why in the person's terms ("It used all 40 turns."), so it is shown as it is.
-  if (job.doneAt !== null) return plan.error ? (job.agent ? `Stopped: ${plan.error}` : "Stopped before it finished") : `Done in ${((job.doneAt - job.queuedAt) / 1000).toFixed(0)} s on ${job.nodes} boards`;
+  if (job.doneAt !== null) return plan.error ? (job.agent ? `Stopped: ${plan.error}` : "Stopped before it finished") : `Done in ${((job.doneAt - job.queuedAt) / 1000).toFixed(0)} s on ${job.nodes} ${job.nodes === 1 ? "board" : "boards"}`;
   // Nothing runs for a job while it waits for the person, whatever the boards are doing.
   if (job.agent?.waitingSince != null) return "Waiting for your approval";
   const stuck = stalled(cluster);
