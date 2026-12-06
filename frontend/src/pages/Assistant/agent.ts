@@ -52,21 +52,37 @@ export function versionOf(job: Job, tasks: Task[]): string {
   return [job.doneAt, job.agent?.waitingSince, job.agent?.turns, ...tasks.map((task) => `${task.id}:${task.status}:${task.worker}:${task.turnCount ?? 0}`)].join("|");
 }
 
+// How soon a failed read of a job's detail is tried again.
+const RETRY_MS = 2000;
+
 // The owner's detail of one agent job. The page already polls the cluster state, so this asks only
 // when that state shows the job changed (version), or when refresh is called after a decision: one
 // request at a time, and a change seen meanwhile asks once more when it answers. A failed request
-// keeps the last good answer; a 404 means there is none to show (someone else's job, or one gone).
+// keeps the last good answer and is tried again every RETRY_MS until one answers, since a job waiting
+// at a gate changes nothing in the cluster state, and its approval card would otherwise never come.
+// A 404 means there is none to show (someone else's job, or one gone). While the page is hidden the
+// retries stop, and the read is made again when it is shown.
 export function useAgentDetail(id: string | null, version: string) {
   const [detail, setDetail] = useState<AgentDetail | null>(null);
   const wanted = useRef(id);
   const inFlight = useRef(false);
   const again = useRef(false);
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A retry that came due while the page was hidden.
+  const missed = useRef(false);
+
+  const stopRetrying = useCallback(() => {
+    if (retry.current) clearTimeout(retry.current);
+    retry.current = null;
+    missed.current = false;
+  }, []);
 
   const load = useCallback(async function load(): Promise<void> {
     if (inFlight.current) {
       again.current = true;
       return;
     }
+    stopRetrying();
     const job = wanted.current;
     if (!job) return;
     inFlight.current = true;
@@ -74,7 +90,15 @@ export function useAgentDetail(id: string | null, version: string) {
       const next = await getDetail(job);
       if (wanted.current === job) setDetail(next);
     } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 404 && wanted.current === job) setDetail(null);
+      if (cause instanceof ApiError && cause.status === 404) {
+        if (wanted.current === job) setDetail(null);
+      } else if (wanted.current === job) {
+        retry.current = setTimeout(() => {
+          retry.current = null;
+          if (document.hidden) missed.current = true;
+          else void load();
+        }, RETRY_MS);
+      }
     } finally {
       inFlight.current = false;
       if (again.current) {
@@ -82,12 +106,26 @@ export function useAgentDetail(id: string | null, version: string) {
         void load();
       }
     }
-  }, []);
+  }, [stopRetrying]);
 
   useEffect(() => {
     wanted.current = id;
     if (id) void load();
-  }, [id, version, load]);
+    else stopRetrying();
+  }, [id, version, load, stopRetrying]);
+
+  useEffect(() => {
+    const shown = () => {
+      if (!document.hidden && missed.current) void load();
+    };
+    document.addEventListener("visibilitychange", shown);
+    return () => {
+      document.removeEventListener("visibilitychange", shown);
+      // Nothing is read for a page that is gone.
+      wanted.current = null;
+      stopRetrying();
+    };
+  }, [load, stopRetrying]);
 
   return { detail: detail && detail.job.id === id ? detail : null, refresh: load };
 }
