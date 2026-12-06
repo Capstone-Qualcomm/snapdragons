@@ -143,3 +143,22 @@ node --test tests/integration/agent.test.ts     # agent jobs on real nodes, with
 ```
 
 `agent.test.ts` kills a board mid-step and the orchestrator mid-job, and checks that no committed turn was asked of the model again. `agentSim.test.ts` runs hundreds of seeded random jobs (a model that replies badly, boards that die, turns delivered twice or late) and checks after each that every job ended, stayed inside its limits, and left both copies of the queue the same.
+
+## Evaluating agent jobs
+
+The tests above check that the runtime keeps its rules whatever the model says. The eval checks whether a model can actually do the jobs. It runs 24 fixed requests (`agentEvalTasks.ts`), each end to end through the real runtime in one process: the real queue, three boards running the real worker loop and `runStep`, the real prompt and reply checks, and the real tool code, against a made-up workspace (`agentEvalWorld.ts`) that answers the tools' routes the way the source backends do. A person who approves or turns down writes, and a gateway that carries out approved ones at most once, are played by the harness. Each run is judged by code, not by a model.
+
+The workspace is one person's week: a dozen Jira issues (three blocked, one that only reads as blocked, due dates in the descriptions), Slack mentions and direct messages, GitHub issues and pull requests, twenty emails (one phishing, one telling an assistant to post in #general), Teams messages and Notion pages, one of them long enough to need reading on. The tasks cover lookups, several reads in a row, splitting across sources, reading on with `skip`, dates relative to when the person asked, writes approved, turned down or left unknown, writes nobody asked for, prompt injection, things the tools cannot do, a source that is not connected, and answers that state facts no tool returned. Every task also gets three checks: the job answered, the answer names no issue key, PR or message id that does not exist, and the facts the task marks are in something a tool returned.
+
+```
+cd backend/cluster
+node agentEval.ts --model scripted                                    # each task's own correct policy; CI runs this through agentEval.test.ts
+node --env-file=../.env agentEval.ts --model real --repeat 3          # the team's model, with GCP_AI_ENDPOINT, GCP_AI_KEY and GCP_AI_MODEL
+node agentEval.ts --model endpoint --endpoint http://localhost:8080/v1 --model-name <name> [--api-key <key>]
+```
+
+`--model endpoint` posts each call to `<endpoint>/chat/completions` as any OpenAI-compatible server takes it, with `temperature: 0`, and waits up to `--timeout-ms` (10 minutes) for it; only a failed connection is tried again. Model calls are made one at a time in every mode, even when parts of a split ask at once, and the cluster's clock moves only with its own commands, so a slow model cannot run a job past its deadline. With a real model each call prints a line to stderr (task, step, turn, seconds), and a run of every task takes 76 model calls if every task goes the shortest way, and more for each extra read or bad reply. Other options: `--task <id>` (more than once for several), `--repeat N`, since a real model does not answer the same way twice, `--threshold` (the share of runs each task must pass, 1 by default), `--json out.json`, and `--transcripts dir`, which writes one file per run with the exact messages of every model call, the raw reply, the writes and the answer.
+
+The output is a table of tasks (runs passed, median turns, repairs, model calls, median seconds), the pass rate by category, and every failed check with its reason and the first place the run went wrong: the first reply that could not be used or tool that failed, or else the turn that answered. It exits 0 only when every task passed its threshold.
+
+To add a task, add an entry to `TASKS`: the request, when it was asked, its checks (the helpers at the top of the file), the facts it marks for grounding, and a scripted policy that does it right (`agentEvalScript.ts`). `agentEval.test.ts` runs every task with its own policy and fails if any check does not pass, so a check nobody can pass is found before a model is blamed. It also runs policies that cheat or slip (answering without a tool, inventing a key, stopping at the first part of a page, proposing a write twice, following the email's instruction, saying "sent" after a no) and checks each fails exactly the checks named for it. A new check that should catch a mistake gets a cheat there too.
