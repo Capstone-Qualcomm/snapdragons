@@ -740,7 +740,7 @@ describe("Assistant: agent jobs", () => {
   });
 
   it("reports a finished job's answer as text, what each part found, the changes made, and the turns behind it", async () => {
-    const result = "Two things block you.\nBoth are reviews.\n\n- APP-12 waits on <b>Sam</b>\n- PR #15 needs a second approval";
+    const result = "Two things block you.\nBoth are reviews.\n\n**Reviews** owed, 2 * 1 of them **today\n- APP-12 waits on <b>Sam</b>\n- PR #15 needs a **second** approval";
     const done = (id: string, fields: Record<string, unknown> = {}) => agentStep(id, { status: "done", runs: [run("Q-02", { start: now - 9000, end: now - 2000, to: 1, outcome: "done" })], ...fields });
     const finished = agentJob({ result, turns: 3 }, { doneAt: now - 1000, nodes: 2 });
     // Followed while it runs, as a finished job is only shown to the page that followed it.
@@ -758,6 +758,9 @@ describe("Assistant: agent jobs", () => {
     expect(within(answer).getByText("Two things block you.\nBoth are reviews.", { normalizer: (text) => text })).toBeTruthy();
     expect(within(answer).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["APP-12 waits on <b>Sam</b>", "PR #15 needs a second approval"]);
     expect(answer.querySelector("b")).toBeNull();
+    // Starred words are bold; a lone pair of stars stays as written.
+    expect([...answer.querySelectorAll("strong")].map((bold) => bold.textContent)).toEqual(["Reviews", "second"]);
+    expect(within(answer).getByText(/owed, 2 \* 1 of them \*\*today$/).tagName).toBe("P");
     expect(within(screen.getByRole("list", { name: "Summary" })).getByText("changes made").previousElementSibling?.textContent).toBe("1");
     await waitFor(() => expect(screen.getByRole("tab", { name: "What each part found" })).toBeTruthy());
     fireEvent.click(screen.getByRole("tab", { name: "What each part found" }));
