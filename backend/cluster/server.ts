@@ -95,6 +95,9 @@ type NodeStatus = {
 type QueueState = { tasks: unknown[]; jobs: Array<{ doneAt: number | null; plan?: unknown }>; workers: unknown[]; terms: unknown[]; events: unknown[] };
 const EMPTY_QUEUE: QueueState = { tasks: [], jobs: [], workers: [], terms: [], events: [] };
 
+// The browser's sign-in, from the sid cookie every source backend sets.
+const sidOf = (req: IncomingMessage) => req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
+
 // A private job (a question about someone's own work) carries their items, questions and answer. Everyone but the
 // browser that asked sees it as a job that is running, with nothing of what it is about.
 export function hidePrivateJobs<S extends QueueState>(state: S, owners: Map<string, string>, sid: string | undefined): S {
@@ -135,6 +138,20 @@ export function createClusterServer(options: ServerOptions = {}) {
   let lastQueue = EMPTY_QUEUE;
 
   const sourceUrl = (name: string) => options.sourceUrls?.[name] ?? `http://127.0.0.1:${Number(process.env[SOURCES[name].portVariable] ?? SOURCES[name].defaultPort)}`;
+  const appOrigin = new URL(appUrl).origin;
+  // Whether a request comes from the app's own page. A POST must carry the app's origin; a page's own GET
+  // carries none, so a GET is refused only for a wrong one.
+  const fromApp = (req: IncomingMessage) => (req.method === "POST" ? req.headers.origin === appOrigin : req.headers.origin === undefined || req.headers.origin === appOrigin);
+  // Who is asking, for a route that may spend the model or act as the person: the app's own page, in a
+  // browser that has connected a source. Otherwise the refusal, whose code tells the page to offer the way
+  // to Connections, whatever noSource says.
+  function guard(req: IncomingMessage, noSource: string): { sid: string } | { refused: [number, Record<string, unknown>] } {
+    if (!fromApp(req)) return { refused: [403, { error: "This request must come from the application." }] };
+    const sid = sidOf(req);
+    if (!sid || !hasConnectedSession(sid)) return { refused: [401, { error: noSource, code: "no_source" }] };
+    return { sid };
+  }
+
   // Which browser asked for each refresh, by a random handle. The handle goes in the job, so the boards
   // can fetch as that browser; the browser's sign-in (its sid) never leaves this process. Each list a board
   // loads waits here, under the refresh's job, until that browser collects it.
@@ -487,14 +504,14 @@ export function createClusterServer(options: ServerOptions = {}) {
         return send(res, 200, hidePrivateJobs(state, owners, sid));
       }
       if (req.method === "GET" && url.pathname === "/api/cluster/reminders") {
-        const sid = req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
-        if (!sid || !hasConnectedSession(sid)) return send(res, 401, { error: "Connect a source before saving reminders." });
-        return send(res, 200, { reminders: await remindersFor(sid) });
+        const who = guard(req, "Connect a source before saving reminders.");
+        if ("refused" in who) return send(res, ...who.refused);
+        return send(res, 200, { reminders: await remindersFor(who.sid) });
       }
       if (post && url.pathname === "/api/cluster/reminders") {
-        if (req.headers.origin !== new URL(appUrl).origin) return send(res, 403, { error: "This request must come from the application." });
-        const sid = req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
-        if (!sid || !hasConnectedSession(sid)) return send(res, 401, { error: "Connect a source before saving reminders." });
+        const who = guard(req, "Connect a source before saving reminders.");
+        if ("refused" in who) return send(res, ...who.refused);
+        const { sid } = who;
         let body: Record<string, unknown>;
         try { body = await readBody(req, 10_000); } catch { return send(res, 400, { error: "Invalid reminder." }); }
         const source = body.source;
@@ -518,9 +535,9 @@ export function createClusterServer(options: ServerOptions = {}) {
         return send(res, 200, { reminder });
       }
       if (post && url.pathname === "/api/cluster/reminders/clear") {
-        if (req.headers.origin !== new URL(appUrl).origin) return send(res, 403, { error: "This request must come from the application." });
-        const sid = req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
-        if (!sid || !hasConnectedSession(sid)) return send(res, 401, { error: "Connect a source before changing reminders." });
+        const who = guard(req, "Connect a source before changing reminders.");
+        if ("refused" in who) return send(res, ...who.refused);
+        const { sid } = who;
         let body: Record<string, unknown>;
         try { body = await readBody(req, 2_000); } catch { return send(res, 400, { error: "Invalid reminder." }); }
         const id = typeof body.id === "string" ? body.id : "";
@@ -543,7 +560,7 @@ export function createClusterServer(options: ServerOptions = {}) {
       }
       if (post && url.pathname === "/api/cluster/refresh") {
         // The boards fetch as the browser that asked, if it is the app's own page; anyone else's refresh fetches as nobody.
-        const sid = req.headers.origin === new URL(appUrl).origin ? req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1] : undefined;
+        const sid = fromApp(req) ? sidOf(req) : undefined;
         const handle = sid ? rememberAsker(sid) : null;
         const job = (await clusterRequest(refreshCommand(handle))) as { id: string };
         const asked = handle ? askers.get(handle) : undefined;
@@ -552,17 +569,17 @@ export function createClusterServer(options: ServerOptions = {}) {
       }
       const collect = url.pathname.match(/^\/api\/cluster\/refresh\/(J-\d+)\/([a-z]+)$/);
       if (post && collect) {
-        if (req.headers.origin !== new URL(appUrl).origin) return send(res, 403, { error: "This request must come from the application." });
-        const [status, body] = collectedList(collect[1], collect[2], req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1]);
+        if (!fromApp(req)) return send(res, 403, { error: "This request must come from the application." });
+        const [status, body] = collectedList(collect[1], collect[2], sidOf(req));
         return send(res, status, body);
       }
       if (post && url.pathname === "/api/today/rank") {
         // This route can spend the shared GCP quota. Require the app's origin
         // and a session that has connected at least one source before reading
         // a caller-controlled ranking request.
-        if (req.headers.origin !== new URL(appUrl).origin) return send(res, 403, { error: "This request must come from the application." });
-        const sid = req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
-        if (!sid || !hasConnectedSession(sid)) return send(res, 401, { error: "Connect a source before requesting list ranking." });
+        const who = guard(req, "Connect a source before requesting list ranking.");
+        if ("refused" in who) return send(res, ...who.refused);
+        const { sid } = who;
         let body: Record<string, unknown>;
         try {
           body = await readBody(req, 2_500_000);
@@ -669,9 +686,9 @@ export function createClusterServer(options: ServerOptions = {}) {
         return send(res, 200, { order });
       }
       if (post && url.pathname === "/api/assistant/route") {
-        if (req.headers.origin !== new URL(appUrl).origin) return send(res, 403, { error: "This request must come from the application." });
-        const sid = req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
-        if (!sid || !hasConnectedSession(sid)) return send(res, 401, { error: "Connect a source before using Assistant actions." });
+        const who = guard(req, "Connect a source before using Assistant actions.");
+        if ("refused" in who) return send(res, ...who.refused);
+        const { sid } = who;
         const now = Date.now();
         const recent = (assistantRequests.get(sid) ?? []).filter((at) => now - at < 60_000);
         if (recent.length >= ASSISTANT_REQUESTS_PER_MINUTE) return send(res, 429, { error: "Assistant is limited to 100 requests per minute. Try again shortly." });
@@ -692,9 +709,9 @@ export function createClusterServer(options: ServerOptions = {}) {
         } finally { activeRankings--; }
       }
       if (post && url.pathname === "/api/assistant/action/prepare") {
-        if (req.headers.origin !== new URL(appUrl).origin) return send(res, 403, { error: "This request must come from the application." });
-        const sid = req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1];
-        if (!sid || !hasConnectedSession(sid)) return send(res, 401, { error: "Connect a source before using Assistant actions." });
+        const who = guard(req, "Connect a source before using Assistant actions.");
+        if ("refused" in who) return send(res, ...who.refused);
+        const { sid } = who;
         const now = Date.now();
         const recent = (assistantRequests.get(sid) ?? []).filter((at) => now - at < 60_000);
         if (recent.length >= ASSISTANT_REQUESTS_PER_MINUTE) return send(res, 429, { error: "Assistant is limited to 100 requests per minute. Try again shortly." });
