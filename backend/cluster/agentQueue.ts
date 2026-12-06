@@ -1,10 +1,15 @@
-import { DEFAULT_LIMITS, MAX_ANSWER, MAX_OBSERVATION, MAX_REPLY, MAX_TIME_ZONE } from "./agent.ts";
-import type { AgentCommand, AgentContext, Limits, TurnCommand, TurnRec, Yield } from "./agent.ts";
+import { DEFAULT_LIMITS, MAX_ANSWER, MAX_OBSERVATION, MAX_REPLY, MAX_TIME_ZONE, partsPayable } from "./agent.ts";
+import type { AgentCommand, AgentContext, Decision, Limits, PartAnswer, TurnCommand, TurnRec, Yield } from "./agent.ts";
 import type { Data, Job, Task } from "./queue.ts";
 
 // The queue's side of agent jobs: what applying an agent, turn, decide, action or sweep command
 // does to the queue's data. Like the rest of the queue it only reads the command and the data,
 // never a clock or the network, so every node that applies the same log ends up the same.
+
+// A board's word for what it sends is not enough, so a split's parts and a proposal's arguments
+// are held to the sizes the board's own checks allow.
+const MAX_LABEL = 40;
+const MAX_GOAL = 1000;
 
 // What the agent side needs from the queue. data is read on every call, since loading a saved
 // queue replaces it.
@@ -90,6 +95,22 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     log(at, `${job.id} stopped: ${reason}`);
   }
 
+  // Why a step's last turn breaks the job's rules, or null if it does not. Checked before the turn is
+  // kept, so a refused turn leaves nothing behind but the job's failure.
+  function refusal(job: Job, task: Task, yielded: Yield): string | null {
+    const agent = job.agent!;
+    if (yielded.kind === "final") return null;
+    // A child's loop is never offered these, so one arriving means a broken board.
+    if (task.child) return "A part of the job tried to do more than read and answer.";
+    const parts = yielded.kind === "spawn" ? Math.min(yielded.children.length, agent.limits.fanout) : 0;
+    if (agent.steps + parts + 1 > agent.limits.steps) return `It needed more than ${agent.limits.steps} steps.`;
+    // Each part and the continuation need at least a turn each: the rule is partsPayable in agent.ts,
+    // which agentProtocol's checks read too, with spare counted down from AgentContext.turnsSpare.
+    const payable = partsPayable(spare(job, task, task.turns!.length + 1));
+    if (yielded.kind === "spawn") return parts > payable ? "It had too few turns left to split." : null;
+    return null;
+  }
+
   // A turn is taken only from the board holding the step, in its current claim, in order. The same
   // turn sent again (the board did not hear back the first time) is accepted without being kept twice.
   // False tells the board the step is no longer its own, or that the job has just ended.
@@ -115,6 +136,11 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     // A board that ignores its step's budget is not given more; its loop stops, and the board that
     // claims the step next is told it has no turns left, so it answers.
     if (!answering && command.n > task.budget!) return false;
+    const refused = command.yield ? refusal(job, task, command.yield) : null;
+    if (refused) {
+      fail(job, refused, at);
+      return false;
+    }
 
     const { rec } = command;
     const kept: TurnRec = { ...rec, n: command.n, run: command.run, worker: command.worker, reply: cut(rec.reply, MAX_REPLY), ...(rec.observation !== undefined && { observation: cut(rec.observation, MAX_OBSERVATION) }) };
@@ -129,7 +155,14 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
   // A step's last turn ends it, and what it yielded decides what runs next.
   function settle(job: Job, task: Task, yielded: Yield, at: number): void {
     finishRun(task, at);
+    if (yielded.kind === "spawn") return spawn(job, task, yielded.children.slice(0, job.agent!.limits.fanout), at);
     if (yielded.kind !== "final") return;
+    // A child's answer is read by the continuation waiting on it, which becomes ready on its own. One
+    // that could not finish says so, and the continuation still has the other parts.
+    if (task.child) {
+      task.answer = cut(yielded.failed ? `Could not finish: ${yielded.answer}` : yielded.answer, MAX_ANSWER);
+      return;
+    }
     task.answer = cut(yielded.answer, MAX_ANSWER);
     job.doneAt = at;
     if (yielded.failed) {
@@ -141,6 +174,30 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
     job.agent!.result = task.answer;
     job.nodes = nodesOf(stepsOf(job));
     log(at, `${job.id} answered in ${((at - job.queuedAt) / 1000).toFixed(1)} s on ${job.nodes} nodes`);
+  }
+
+  // The parts share what the job has left with the continuation, evenly, so the parts run side by
+  // side on the least loaded boards without using up each other's turns. The continuation can be
+  // claimed once every part is done. A part that names no tools gets none.
+  function spawn(job: Job, task: Task, children: Array<{ label: string; goal: string; tools: string[] }>, at: number): void {
+    const { tools, limits } = job.agent!;
+    const left = spare(job, task, task.turns!.length);
+    const budget = Math.min(limits.stepTurns, Math.floor(left / (children.length + 1)));
+    const ids = children.map((child) => {
+      const label = cut(child.label, MAX_LABEL);
+      return addStep(job, label, { child: true, goal: cut(child.goal, MAX_GOAL), label, tools: child.tools.filter((tool) => tools.includes(tool)), cap: task.cap, budget }).id;
+    });
+    addStep(job, "Put together what the parts found", { label: "Put it together", tools: task.tools, cap: task.cap, after: ids, budget: Math.min(limits.stepTurns, left - ids.length * budget) });
+    job.agent!.steps += ids.length + 1;
+    log(at, `${task.id} split ${job.id} into ${ids.length} parts`);
+  }
+
+  // What a step waited on: its parts' answers, or the decision on a write. Read from the steps and
+  // writes the job already keeps, so nothing is held twice in the log.
+  function waitedOn(task: Task, steps: Task[]): { children?: PartAnswer[]; decision?: Decision } {
+    const before = steps.filter((step) => task.after.includes(step.id));
+    const children = before.filter((step) => step.child).map((step) => ({ label: step.label!, goal: step.goal!, answer: step.answer ?? "No answer." }));
+    return { ...(children.length > 0 && { children }) };
   }
 
   // Everything a board needs to write the step's prompt: the request, what the main line did
@@ -163,6 +220,7 @@ export function createAgentQueue({ data, log, finishRun, nodesOf }: AgentSeam) {
       stepsLeft: agent.limits.steps - agent.steps,
       turnsSpare: spare(job, task, task.turns!.length),
       history,
+      ...waitedOn(task, steps),
     };
   }
 

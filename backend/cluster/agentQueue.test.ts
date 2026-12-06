@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { DEFAULT_LIMITS } from "./agent.ts";
+import { DEFAULT_LIMITS, MAX_ANSWER } from "./agent.ts";
 import type { ActionRecord, AgentCommand, TurnRec, Yield } from "./agent.ts";
 import { createQueue } from "./queue.ts";
 import type { ClaimResult, Job, Queue } from "./queue.ts";
@@ -51,6 +51,7 @@ function testQueue() {
 }
 
 const final = (answer: string): Yield => ({ kind: "final", answer });
+const spawn = (...labels: string[]): Yield => ({ kind: "spawn", children: labels.map((label) => ({ label, goal: `Find ${label}`, tools: [] })) });
 
 test("a turn lands only from the board holding the step, in order, and a repeat is kept once", () => {
   const q = testQueue();
@@ -123,6 +124,22 @@ test("a final answer on the main line finishes the job, and complete cannot fini
   assert.equal(q.turn("Q-02", "T-1", 2, { yield: final("Three threads, all about the date.") }), true);
 });
 
+test("a split is cut to the job's fan-out, and a split past the step limit fails the job", () => {
+  const q = testQueue();
+  q.submit({ limits: { fanout: 2 } });
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: spawn("a", "b", "c", "d") });
+  assert.deepEqual(q.task("T-4")!.after, ["T-2", "T-3"]);
+  assert.equal(q.jobById("J-1")!.agent!.steps, 4);
+
+  const small = testQueue();
+  small.submit({ limits: { steps: 3 } });
+  small.claim("Q-03");
+  assert.equal(small.turn("Q-03", "T-1", 1, { yield: spawn("a", "b") }), false);
+  assert.equal(small.jobById("J-1")!.agent!.error, "It needed more than 3 steps.");
+  assert.equal(small.task("T-1"), undefined);
+});
+
 test("a step lost mid-way resumes on another board after its last committed turn", () => {
   const q = testQueue();
   q.submit();
@@ -152,6 +169,23 @@ test("a job that uses up its turns fails and drops its unfinished steps", () => 
   assert.equal(q.task("T-1"), undefined);
   // The board is free for other work.
   assert.equal(q.queue.claimChangesState("Q-02"), false);
+});
+
+test("every step of a job is told when it was asked and from which time zone, the same on a part and after a takeover", () => {
+  const q = testQueue();
+  q.tick(1_764_533_100_000);
+  const job = q.submit({ timeZone: "America/Chicago" });
+  assert.equal(job.agent!.timeZone, "America/Chicago");
+  q.tick(5_000);
+  const first = q.claim("Q-02");
+  assert.deepEqual([first.agent!.askedAt, first.agent!.timeZone], [job.queuedAt, "America/Chicago"]);
+  q.turn("Q-02", "T-1", 1, { yield: spawn("a") });
+  q.tick(60_000);
+  assert.equal(q.claim("Q-02").task!.id, "T-2");
+  q.expire("Q-02");
+  const resumed = q.claim("Q-03");
+  assert.equal(resumed.task!.id, "T-2");
+  assert.deepEqual([resumed.agent!.askedAt, resumed.agent!.timeZone], [1_764_533_100_000, "America/Chicago"]);
 });
 
 test("a time zone that is not a short name is dropped, and the job runs without one", () => {
@@ -255,4 +289,39 @@ test("a heartbeat that is not a finite number moves nothing, so no NaN reaches t
   assert.deepEqual([q.task("T-1")!.progress, q.task("T-1")!.runs[0].to, q.task("T-1")!.runs[0].heardAt, q.task("T-1")!.partial], [0, 0, 7, { read: 1 }]);
   assert.equal(q.queue.apply({ type: "progress", at: 0, worker: "Q-02", task: "T-1", progress: 0.5 }), true);
   assert.equal(q.task("T-1")!.progress, 0.5);
+});
+
+test("an answer the loop marks failed ends the job as an error on the main line, and a part's is read as a part that could not finish", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: spawn("a", "b") });
+  q.claim("Q-02");
+  q.turn("Q-02", "T-2", 1, { yield: { kind: "final", answer: "The model could not be reached: busy.", failed: true } });
+  q.claim("Q-02");
+  q.turn("Q-02", "T-3", 1, { yield: final("B found it.") });
+  const merge = q.claim("Q-02");
+  assert.deepEqual(merge.agent!.children!.map((child) => child.answer), ["Could not finish: The model could not be reached: busy.", "B found it."]);
+
+  const secret = "The tool slack.thread could not be reached: secret words";
+  q.turn("Q-02", "T-4", 1, { yield: { kind: "final", answer: secret, failed: true } });
+  const job = q.jobById("J-1")!;
+  assert.equal(job.agent!.error, secret);
+  assert.equal(job.agent!.result, null);
+  assert.notEqual(job.doneAt, null);
+  assert.equal(q.queue.state().events[0].text, "J-1 stopped: its last step could not finish");
+  assert.ok(q.queue.state().events.every((event) => !event.text.includes("secret")));
+});
+
+test("a final answer of MAX_ANSWER is kept whole, and a part's failed answer is cut with its prefix", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: spawn("a") });
+  q.claim("Q-02");
+  q.turn("Q-02", "T-2", 1, { yield: { kind: "final", answer: "x".repeat(MAX_ANSWER), failed: true } });
+  assert.equal(q.task("T-2")!.answer, `Could not finish: ${"x".repeat(MAX_ANSWER - "Could not finish: ".length)}`);
+  q.claim("Q-02");
+  q.turn("Q-02", "T-3", 1, { yield: final("y".repeat(MAX_ANSWER)) });
+  assert.equal(q.jobById("J-1")!.agent!.result, "y".repeat(MAX_ANSWER));
 });
