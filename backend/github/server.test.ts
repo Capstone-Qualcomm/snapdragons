@@ -485,3 +485,49 @@ test("answers an empty list when the app is installed nowhere, and passes on a f
   assert.equal(response.status, 502);
   assert.match((await response.json() as { error: string }).error, /could not list the repositories \(HTTP 500\)/);
 });
+
+function postJson(path: string, body: unknown) {
+  return fetch(path, { method: "POST", headers: { Origin: "http://localhost:5173", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+test("creates an issue and answers with it as GitHub made it", async () => {
+  const calls: GitHubCall[] = [];
+  const base = await connectedTo({
+    // GitHub dropped the assignee, as it does for someone without push access.
+    "POST /repos/team/repo/issues": () => Response.json(searchItem({ number: 12, title: "Broken link", labels: [{ name: "docs" }], assignees: [], html_url: "https://github.com/team/repo/issues/12" }), { status: 201 }),
+  }, calls);
+
+  const response = await postJson(`${base}/api/github/repos/team/repo/issues`, { title: "Broken link", body: "The help link 404s.", labels: ["docs"], assignees: ["alex"] });
+  assert.equal(response.status, 201);
+  assert.deepEqual(calls[0].body, { title: "Broken link", body: "The help link 404s.", labels: ["docs"], assignees: ["alex"] });
+  const issue = await response.json() as { number: number; url: string; labels: string[]; assignees: string[] };
+  assert.deepEqual([issue.number, issue.url, issue.labels, issue.assignees], [12, "https://github.com/team/repo/issues/12", ["docs"], []]);
+});
+
+test("refuses an issue GitHub would not take without asking GitHub", async () => {
+  const calls: GitHubCall[] = [];
+  const base = await connectedTo({ "POST /repos/team/repo/issues": () => Response.json(searchItem(), { status: 201 }) }, calls);
+  for (const body of [
+    { body: "no title" },
+    { title: "  " },
+    { title: "x".repeat(257) },
+    { title: "Ok", labels: "bug" },
+    { title: "Ok", labels: [""] },
+    { title: "Ok", assignees: ["a/b"] },
+    { title: "Ok", assignees: Array.from({ length: 11 }, (_, i) => `user${i}`) },
+    { title: "Ok", state: "closed" },
+  ]) {
+    const response = await postJson(`${base}/api/github/repos/team/repo/issues`, body);
+    assert.equal(response.status, 400, JSON.stringify(body));
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("says plainly when the app may not create issues there", async () => {
+  const base = await connectedTo({
+    "POST /repos/team/repo/issues": () => Response.json({ message: "Resource not accessible by integration" }, { status: 403, headers: { "X-Accepted-GitHub-Permissions": "issues=write" } }),
+  });
+  const response = await postJson(`${base}/api/github/repos/team/repo/issues`, { title: "Broken link" });
+  assert.equal(response.status, 403);
+  assert.match((await response.json() as { error: string }).error, /^This app is not allowed to create the issue there.*issues=write/);
+});

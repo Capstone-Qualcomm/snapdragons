@@ -265,7 +265,16 @@ export function createGitHubApi({ fetchImpl = globalThis.fetch }: GitHubApiOptio
     return { total: answered.reduce((sum, page) => sum + (page.total_count ?? page.repositories?.length ?? 0), 0), repositories };
   }
 
-  return { getAssignedOpenIssues, getItem, getRepositories, postComment, search };
+  // A new issue. GitHub drops labels and assignees the person may not set without saying so, so
+  // the answer is the issue as GitHub made it.
+  async function createIssue(accessToken: string, repository: string, fields: Record<string, unknown>): Promise<Failure | GitHubIssueSummary> {
+    const path = `${repositoryPath(repository)}/issues`;
+    if (fields.title === undefined) throw new Error("Give the issue a title.");
+    const result = await request<ApiIssue>(accessToken, path, "create the issue", { method: "POST", body: issueFields(fields, ["title", "body", "labels", "assignees"]) });
+    return "error" in result ? result : toSummary(result.data);
+  }
+
+  return { createIssue, getAssignedOpenIssues, getItem, getRepositories, postComment, search };
 }
 
 // The API path of a repository's issue, checked so nothing can point the call elsewhere.
@@ -278,6 +287,20 @@ function repositoryPath(repository: string): string {
   if (rest.length || !OWNER.test(owner) || !REPO.test(repo ?? "")) throw new Error("Choose a valid GitHub repository, as owner/name.");
   return `/repos/${owner}/${repo}`;
 }
+
+// The fields of an issue to send GitHub, each checked against what GitHub takes.
+function issueFields(fields: Record<string, unknown>, allowed: string[]): Record<string, unknown> {
+  const unknown = Object.keys(fields).find((name) => !allowed.includes(name));
+  if (unknown) throw new Error(`An issue has no field ${unknown}. Use ${allowed.join(", ")}.`);
+  const { title, body, labels, assignees } = fields;
+  if (title !== undefined && (typeof title !== "string" || !title.trim() || title.length > 256)) throw new Error("A title must be 1 to 256 characters.");
+  if (body !== undefined && (typeof body !== "string" || body.length > 65_536)) throw new Error("A body must be text of 65,536 characters or fewer.");
+  if (labels !== undefined && !listWithin(labels, 100, (label) => label.trim().length > 0 && label.length <= 50)) throw new Error("labels must be a list of up to 100 label names, each 1 to 50 characters.");
+  if (assignees !== undefined && !listWithin(assignees, 10, (login) => OWNER.test(login))) throw new Error("assignees must be a list of up to 10 GitHub logins.");
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+}
+
+const listWithin = (value: unknown, most: number, valid: (item: string) => boolean) => Array.isArray(value) && value.length <= most && value.every((item) => typeof item === "string" && valid(item));
 
 function checkedNumber(issueNumber: number): number {
   if (!Number.isSafeInteger(issueNumber) || issueNumber < 1) throw new Error("Choose a valid GitHub issue or pull request.");
