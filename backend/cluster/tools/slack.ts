@@ -1,8 +1,10 @@
-import { call, chatLine, count, entries, listed, listIn, oneLine, paged, part, pathId, send, snip, textWithin, when } from "./shared.ts";
+import { call, chatLine, count, entries, listed, listIn, oneLine, paged, part, pathId, send, snip, when } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const SLACK_ID = /^[A-Z0-9]{2,20}:\d{1,12}\.\d{1,8}$/;
 const CONVERSATION_ID = /^[A-Z0-9]{2,20}$/;
+// Slack cuts a message past 40,000 characters, so the Slack backend takes no more.
+const MAX_SLACK_TEXT = 40_000;
 const MESSAGE_ID_HELP = "a Slack message id like C0123ABC:1712345678.000100, or the message's Slack link";
 
 // A Slack link as the ids the tools take: https://<team>.slack.com/archives/C0123ABC/p1712345678000100
@@ -151,17 +153,25 @@ export const SLACK_TOOLS: Tool[] = [
     name: "slack.send",
     source: "slack",
     write: true,
-    description: "Post a message in the Slack conversation a message is in (in the channel or direct message, not as a thread reply). id is a message id from slack.messages.",
+    description: "Post a Slack message as you. id says where: a message id (or a message's link) posts in that message's conversation, or with thread true replies in its thread; a conversation id (or link) posts in that channel or direct message. Find ids with slack.messages, slack.search, slack.history or slack.people. It can post only where you can: in channels you are a member of and in direct messages you already have.",
     params: {
-      id: { type: "string", description: "A message id from slack.messages; the message goes to its conversation." },
+      id: { type: "string", description: "Where to post: a message id like C0123ABC:1712345678.000100, a conversation id like C0123ABC or D0123ABC, or a Slack link to either." },
       text: { type: "string", description: "The message to post." },
+      thread: { type: "boolean", description: "true to reply in the thread of the message id instead of posting in its conversation. Leave out otherwise." },
     },
     required: ["id", "text"],
-    check: textWithin("text"),
+    check: (args) => (String(args.text ?? "").length > MAX_SLACK_TEXT ? `text must be at most ${count(MAX_SLACK_TEXT)} characters, Slack's limit.` : null),
     async run(args, ctx) {
-      const id = pathId(args.id, SLACK_ID, "id must be a Slack message id from slack.messages, like C0123ABC:1712345678.000100.");
-      await send(ctx, "slack", `/api/slack/messages/${id}/message`, { text: args.text }, "Whether the Slack message was sent is unknown");
-      return "Sent the Slack message.";
+      const id = fromLink(args.id);
+      const isMessage = typeof id === "string" && SLACK_ID.test(id);
+      if (args.thread && !isMessage) throw new Error(`To reply in a thread, id must be ${MESSAGE_ID_HELP}.`);
+      const path = !isMessage ? `/api/slack/conversations/${conversationId(id)}/message`
+        : args.thread ? `/api/slack/messages/${messageId(id)}/reply`
+        : `/api/slack/messages/${messageId(id)}/message`;
+      const sent = await send(ctx, "slack", path, { text: args.text }, "Whether the Slack message was sent is unknown");
+      const link = sent.url ? `: ${sent.url}` : ".";
+      if (args.thread) return `Replied in the thread of ${id}${link}`;
+      return isMessage ? `Sent the Slack message${link}` : `Sent the Slack message in conversation ${id}${link}`;
     },
   },
 ];

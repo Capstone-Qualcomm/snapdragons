@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runTool } from "../agentTools.ts";
 import type { Json } from "./shared.ts";
-import { fakeSource } from "./testing.ts";
+import { fakeSource, run } from "./testing.ts";
 
 // A stand-in Slack backend that answers every request with answer, and a way to run tools against it.
 async function slack(answer: unknown, status = 200) {
@@ -139,4 +139,39 @@ test("slack.people with no one matching says so, and a name it cannot take is ne
   const source = await slack({ people: [] });
   for (const name of ["@", "x".repeat(101)]) assert.deepEqual(await source.run("slack.people", { name }), { ok: false, text: "name must be 1 to 100 characters." });
   assert.deepEqual(source.seen, []);
+});
+
+test("slack.send posts in a conversation, in a message's conversation, or in its thread, and says where with the link", async () => {
+  const cases: Array<[Record<string, Json>, string, string]> = [
+    [{ id: "D2", text: "On it" }, "/api/slack/conversations/D2/message", "Sent the Slack message in conversation D2: https://x.slack.com/archives/C1/p1796000000000900"],
+    [{ id: "https://x.slack.com/archives/C1", text: "On it" }, "/api/slack/conversations/C1/message", "Sent the Slack message in conversation C1: https://x.slack.com/archives/C1/p1796000000000900"],
+    [{ id: "C1:1796000000.000300", text: "On it" }, "/api/slack/messages/C1%3A1796000000.000300/message", "Sent the Slack message: https://x.slack.com/archives/C1/p1796000000000900"],
+    [{ id: "C1:1796000000.000300", text: "On it", thread: true }, "/api/slack/messages/C1%3A1796000000.000300/reply", "Replied in the thread of C1:1796000000.000300: https://x.slack.com/archives/C1/p1796000000000900"],
+    [{ id: "https://x.slack.com/archives/C1/p1796000000000300", text: "On it", thread: true }, "/api/slack/messages/C1%3A1796000000.000300/reply", "Replied in the thread of C1:1796000000.000300: https://x.slack.com/archives/C1/p1796000000000900"],
+  ];
+  for (const [args, path, text] of cases) {
+    const result = await run("slack.send", args, 200, { ok: true, ts: "1796000000.000900", channel: "C1", url: "https://x.slack.com/archives/C1/p1796000000000900" });
+    assert.deepEqual(result.seen.map((seen) => [seen.method, seen.path, seen.body]), [["POST", path, JSON.stringify({ text: "On it" })]]);
+    assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text }, JSON.stringify(args));
+  }
+  assert.equal((await run("slack.send", { id: "D2", text: "hi" }, 200, { ok: true, ts: "1", url: "" })).text, "Sent the Slack message in conversation D2.");
+  assert.equal((await run("slack.send", { id: "C1:1796000000.000300", text: "hi" }, 200, { ok: true, ts: "1" })).text, "Sent the Slack message.");
+});
+
+test("slack.send refuses a place or message Slack would not take, without sending it", async () => {
+  const source = await slack({ ok: true });
+  const cases: Array<[Record<string, Json>, string]> = [
+    [{ id: "D2", text: "hi", thread: true }, "To reply in a thread, id must be a Slack message id like C0123ABC:1712345678.000100, or the message's Slack link."],
+    [{ id: "#dev", text: "hi" }, "conversation must be a Slack conversation id like C0123ABC (or D… for a direct message), or its Slack link."],
+    [{ id: "D2", text: "x".repeat(40_001) }, "text must be at most 40,000 characters, Slack's limit."],
+  ];
+  for (const [args, text] of cases) assert.deepEqual(await source.run("slack.send", args), { ok: false, text });
+  assert.deepEqual(source.seen, []);
+});
+
+test("slack.send passes on Slack's refusal, and says a send with no clear answer may have been made", async () => {
+  const refused = await run("slack.send", { id: "C1", text: "hi" }, 403, { error: "You are not a member of that channel, so Slack will not let you post there. Join it in Slack first." });
+  assert.deepEqual({ ok: refused.ok, text: refused.text }, { ok: false, text: "You are not a member of that channel, so Slack will not let you post there. Join it in Slack first." });
+  const unclear = await run("slack.send", { id: "C1:1796000000.000300", text: "hi", thread: true }, 502, { error: "Slack failed (internal_error)." });
+  assert.deepEqual({ ok: unclear.ok, text: unclear.text }, { ok: null, text: "Whether the Slack message was sent is unknown: check Slack. Slack failed (internal_error)." });
 });
