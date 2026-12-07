@@ -264,6 +264,32 @@ test("passes on a search Outlook refuses as a 400 in its words", async () => {
   assert.equal((await response.json()).error, "Outlook refused to search mail: Syntax error at position 4");
 });
 
+test("lists one folder newest first, since a date when one is given", async () => {
+  const { fetchImpl, calls } = fakeMicrosoft((call) => call.path === "/v1.0/me/mailFolders/sentitems/messages" ? Response.json({ value: [found] }) : undefined);
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+
+  const { messages } = await (await fetch(base + "/api/outlook/folders/sentitems/messages?since=2026-12-01")).json() as { messages: Array<{ id: string }> };
+  assert.deepEqual(messages.map(({ id }) => id), ["s1"]);
+  await fetch(base + "/api/outlook/folders/sentitems/messages");
+  const [since, newest] = calls.filter((call) => call.path === "/v1.0/me/mailFolders/sentitems/messages").map((call) => call.params);
+  assert.equal(since.get("$filter"), "receivedDateTime ge 2026-12-01T00:00:00.000Z");
+  assert.equal(since.get("$orderby"), "receivedDateTime desc");
+  assert.equal(newest.has("$filter"), false);
+});
+
+test("refuses a folder it does not list and a date it cannot read", async () => {
+  const { fetchImpl, calls } = fakeMicrosoft();
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+  const before = calls.length;
+
+  for (const path of ["drafts/messages", "inbox%27/messages", "inbox/messages?since=yesterday", "inbox/messages?since=2026-12-01%20or%20true", "inbox/messages?since=2026-02-31"]) {
+    assert.equal((await fetch(base + `/api/outlook/folders/${path}`)).status, 400, path);
+  }
+  assert.equal(calls.length, before);
+});
+
 test("keeps an Outlook connection after the server restarts", async () => {
   const { fetchImpl } = fakeMicrosoft((call) => call.path === "/v1.0/me/mailFolders/inbox/messages" ? Response.json({ value: [] }) : undefined);
   await connectOutlook(await startServer(fetchImpl));

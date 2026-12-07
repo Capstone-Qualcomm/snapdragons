@@ -23,6 +23,10 @@ export type OutlookThreadMessage = {
   content: string;
 };
 
+// The folders a person can list by name. Graph's well-known names, so no folder id is needed.
+export const LISTED_FOLDERS = ["inbox", "sentitems", "archive", "deleteditems", "junkemail"] as const;
+export type ListedFolder = typeof LISTED_FOLDERS[number];
+
 type GraphAddress = { emailAddress?: { name?: unknown; address?: unknown } };
 
 type GraphMessage = {
@@ -140,6 +144,16 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     return (await messages(first, "search mail")).map(toMessage);
   }
 
+  // The newest messages in one folder, received since a time if one is given.
+  async function getFolderMessages(folder: ListedFolder, since?: Date): Promise<OutlookMessage[]> {
+    const first = new URL(`${graphOrigin}/v1.0/me/mailFolders/${folder}/messages`);
+    if (since) first.searchParams.set("$filter", `receivedDateTime ge ${since.toISOString()}`);
+    first.searchParams.set("$select", summaryFields);
+    first.searchParams.set("$orderby", "receivedDateTime desc");
+    first.searchParams.set("$top", String(pageSize));
+    return (await messages(first, "list this folder")).map(toMessage);
+  }
+
   async function getConversation(messageId: string): Promise<OutlookThreadMessage[]> {
     const response = await graph(`/v1.0/me/messages/${messagePath(messageId)}?$select=conversationId`, "load this conversation", "read");
     const current = await response.json() as GraphMessage;
@@ -178,7 +192,7 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     await graph(`/v1.0/me/messages/${messagePath(messageId)}`, "mark this message as read", "change", { method: "PATCH", json: { isRead: true } });
   }
 
-  return { getUnreadMessages, searchMessages, getConversation, deleteMessage, replyToMessage };
+  return { getUnreadMessages, searchMessages, getFolderMessages, getConversation, deleteMessage, replyToMessage };
 }
 
 function messagePath(messageId: string): string {

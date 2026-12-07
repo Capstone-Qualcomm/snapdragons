@@ -3,7 +3,8 @@ import { pathToFileURL } from "node:url";
 import { createSourceActivity } from "../source-activity.mts";
 import { createSessions } from "../sessions.mts";
 import { createSourceServer, readJson, send } from "../source-server.mts";
-import { OutlookError, createOutlookApi } from "./outlook-api.ts";
+import { LISTED_FOLDERS, OutlookError, createOutlookApi } from "./outlook-api.ts";
+import type { ListedFolder } from "./outlook-api.ts";
 import { createOutlookAuth } from "./outlook-auth.ts";
 import type { OutlookConnection } from "./outlook-auth.ts";
 
@@ -18,6 +19,7 @@ type ServerOptions = {
 };
 
 const maxQuery = 500;
+const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/;
 
 export function createOutlookServer(options: ServerOptions = {}) {
   const port = Number(options.port ?? process.env.OUTLOOK_PORT ?? 3005);
@@ -70,6 +72,23 @@ export function createOutlookServer(options: ServerOptions = {}) {
           return true;
         }
         await answer(res, async () => ({ messages: await outlookApi.searchMessages(query), me }));
+        return true;
+      }
+
+      const folderList = url.pathname.match(/^\/api\/outlook\/folders\/([^/]+)\/messages$/);
+      if (req.method === "GET" && folderList) {
+        const folder = folderList[1];
+        if (!(LISTED_FOLDERS as readonly string[]).includes(folder)) {
+          send(res, 400, { error: `The folder must be one of: ${LISTED_FOLDERS.join(", ")}.` });
+          return true;
+        }
+        const sinceText = url.searchParams.get("since");
+        const since = sinceText === null ? undefined : readDate(sinceText);
+        if (since === null) {
+          send(res, 400, { error: "since must be a date like 2026-12-01 or a time like 2026-12-01T09:00:00Z." });
+          return true;
+        }
+        await answer(res, async () => ({ messages: await outlookApi.getFolderMessages(folder as ListedFolder, since), me }));
         return true;
       }
 
@@ -129,6 +148,16 @@ async function jsonBody(req: IncomingMessage, res: ServerResponse): Promise<Reco
     send(res, 400, { error: "Invalid request body" });
     return null;
   }
+}
+
+// The time a date or date-time names, or null when it is not one (including days like February 31,
+// which Date would roll over into March).
+function readDate(value: string): Date | null {
+  if (!DATE.test(value)) return null;
+  const [year, month, day] = value.slice(0, 10).split("-").map(Number);
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  const date = new Date(value);
+  return calendar.getUTCMonth() === month - 1 && calendar.getUTCDate() === day && !Number.isNaN(date.getTime()) ? date : null;
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
