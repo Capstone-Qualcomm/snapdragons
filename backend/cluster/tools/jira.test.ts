@@ -178,8 +178,9 @@ test("jira.create_issue sends the optional fields only when given", async () => 
   const ticket = { projectKey: "APP", summary: "Add search", description: "From the roadmap." };
   const plain = await run("jira.create_issue", ticket, 201, { key: "APP-13", url: "https://x.atlassian.net/browse/APP-13" });
   assert.deepEqual(plain.asked[0].body, { ...ticket, issueType: "Task" });
-  const full = await run("jira.create_issue", { ...ticket, issueType: "Story", assignee: "acc-sam", labels: ["search"], storyPointEstimate: 5, parentKey: "APP-3" }, 201, { key: "APP-14", url: "https://x.atlassian.net/browse/APP-14" });
-  assert.deepEqual(full.asked[0].body, { ...ticket, issueType: "Story", assignee: "acc-sam", labels: ["search"], storyPointEstimate: 5, parentKey: "APP-3" });
+  const optional = { issueType: "Story", assignee: "acc-sam", priority: "High", dueDate: "2026-12-11", labels: ["search"], storyPointEstimate: 5, parentKey: "APP-3" };
+  const full = await run("jira.create_issue", { ...ticket, ...optional }, 201, { key: "APP-14", url: "https://x.atlassian.net/browse/APP-14" });
+  assert.deepEqual(full.asked[0].body, { ...ticket, ...optional });
   assert.deepEqual({ ok: full.ok, text: full.text }, { ok: true, text: "Created APP-14: https://x.atlassian.net/browse/APP-14" });
 });
 
@@ -188,6 +189,9 @@ test("jira.create_issue is not sent an optional field Jira would not take", asyn
   const cases: Array<[Record<string, Json>, string]> = [
     [{ parentKey: "../APP-3" }, "parentKey must be an issue key like APP-3."],
     [{ assignee: "sam@x.test" }, "assignee must be an accountId from jira.people."],
+    [{ priority: " " }, "priority must be a priority's name, like High."],
+    [{ dueDate: "Friday" }, "dueDate must be a date written YYYY-MM-DD."],
+    [{ dueDate: null }, "dueDate must be a string."],
     [{ labels: ["a b"] }, "each label must be one word with no spaces, up to 255 characters."],
     [{ storyPointEstimate: 4 }, "storyPointEstimate must be one of: 1, 2, 3, 5, 8, 13, 21."],
   ];

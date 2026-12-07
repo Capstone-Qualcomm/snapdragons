@@ -84,6 +84,8 @@ export const ARG_WORDS: Record<string, Record<string, string>> = {
     description: "Description, as plain text",
     issueType: "Issue type",
     assignee: "Assign to (Jira account id)",
+    priority: "Priority",
+    dueDate: "Due date",
     labels: "Labels",
     storyPointEstimate: "Story points",
     parentKey: "Under the issue",
