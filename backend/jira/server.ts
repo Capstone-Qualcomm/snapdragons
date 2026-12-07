@@ -139,6 +139,10 @@ export function createJiraServer(options: ServerOptions = {}) {
             summary: typeof body.summary === "string" ? body.summary : "",
             description: typeof body.description === "string" ? body.description : "",
             issueType: typeof body.issueType === "string" ? body.issueType : "Task",
+            assignee: body.assignee,
+            labels: body.labels,
+            storyPointEstimate: body.storyPointEstimate,
+            parentKey: body.parentKey,
           });
         }, 201);
         return true;

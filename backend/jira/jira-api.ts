@@ -349,6 +349,19 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return { type: "doc", version: 1, content: paragraphs.length ? paragraphs : [{ type: "paragraph", content: [] }] };
   }
 
+  // The site's story point field set to value: one of the Fibonacci estimates, or null to remove it.
+  async function storyPointsField(value: unknown): Promise<Record<string, number | null>> {
+    const customFields = await getCustomFieldIds();
+    if (!customFields.storyPointsId) throw new InputError("A story point estimate field is not configured in this Jira site.");
+    if (value !== null && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) {
+      throw new InputError("Story point estimate must be a non-negative number or blank.");
+    }
+    if (value !== null && ![1, 2, 3, 5, 8, 13, 21].includes(value)) {
+      throw new InputError("Story point estimate must use a Fibonacci value: 1, 2, 3, 5, 8, 13, or 21.");
+    }
+    return { [customFields.storyPointsId]: value };
+  }
+
   async function updateIssue(issueKey: string, changes: Record<string, unknown>): Promise<Failure | { ok: true }> {
     const path = issuePath(issueKey);
     const fields: Record<string, unknown> = {};
@@ -362,18 +375,7 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
       if (typeof changes.description !== "string") throw new InputError("Description must be text.");
       fields.description = descriptionDocument(changes.description);
     }
-    if (Object.hasOwn(changes, "storyPointEstimate")) {
-      const customFields = await getCustomFieldIds();
-      if (!customFields.storyPointsId) throw new InputError("A story point estimate field is not configured in this Jira site.");
-      const value = changes.storyPointEstimate;
-      if (value !== null && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) {
-        throw new InputError("Story point estimate must be a non-negative number or blank.");
-      }
-      if (value !== null && ![1, 2, 3, 5, 8, 13, 21].includes(value)) {
-        throw new InputError("Story point estimate must use a Fibonacci value: 1, 2, 3, 5, 8, 13, or 21.");
-      }
-      fields[customFields.storyPointsId] = value;
-    }
+    if (Object.hasOwn(changes, "storyPointEstimate")) Object.assign(fields, await storyPointsField(changes.storyPointEstimate));
 
     if (Object.keys(fields).length) {
       const response = await jiraRequest(path, {
@@ -407,7 +409,12 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return { id, url: id ? `${issueUrl(issueKey)}?${new URLSearchParams({ focusedCommentId: id })}` : issueUrl(issueKey) };
   }
 
-  async function createIssue(input: { projectKey: string; summary: string; description: string; issueType?: string }): Promise<Failure | { key: string; url: string }> {
+  // The optional fields are left out of Jira's call when not given, so a ticket with only the four
+  // first fields is created exactly as before.
+  async function createIssue(input: {
+    projectKey: string; summary: string; description: string; issueType?: string;
+    assignee?: unknown; labels?: unknown; storyPointEstimate?: unknown; parentKey?: unknown;
+  }): Promise<Failure | { key: string; url: string }> {
     if (!jiraConnection.connected || !jiraConnection.cloudId) throw new InputError("Jira is not connected. Connect Jira.");
     const projectKey = input.projectKey.trim().toUpperCase();
     const summary = input.summary.trim();
@@ -415,6 +422,7 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     if (!/^[A-Z][A-Z0-9_]{1,19}$/.test(projectKey)) throw new InputError("Enter a valid Jira project key, such as APP.");
     if (!summary || summary.length > 255) throw new InputError("A Jira ticket summary is required (up to 255 characters).");
     if (typeof input.description !== "string" || input.description.length > 20_000) throw new InputError("Ticket description must be text up to 20,000 characters.");
+    if (input.parentKey !== undefined && !(typeof input.parentKey === "string" && ISSUE_KEY.test(input.parentKey))) throw new InputError("A parent must be an issue key like APP-12.");
     const response = await jiraRequest("/rest/api/3/issue", {
       method: "POST",
       body: JSON.stringify({ fields: {
@@ -422,6 +430,10 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
         summary,
         description: descriptionDocument(input.description),
         issuetype: { name: issueType },
+        ...(input.assignee !== undefined ? { assignee: assigneeField(input.assignee) } : {}),
+        ...(input.labels !== undefined ? { labels: labelsField(input.labels) } : {}),
+        ...(input.parentKey !== undefined ? { parent: { key: input.parentKey } } : {}),
+        ...(input.storyPointEstimate !== undefined ? await storyPointsField(input.storyPointEstimate) : {}),
       } }),
     });
     if (!response.ok) return failure(response);

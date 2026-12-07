@@ -775,6 +775,56 @@ test("does not send Jira an edit with a value it cannot take", async () => {
   assert.deepEqual(edits, []);
 });
 
+function createsSent(created: Array<{ fields: Record<string, unknown> }>) {
+  return createJiraFetch({
+    answer: ({ url, init }) => {
+      if (!url.pathname.endsWith("/rest/api/3/issue") || init.method !== "POST") return undefined;
+      created.push(JSON.parse(String(init.body)));
+      return Response.json({ id: "10100", key: "SD-50" }, { status: 201 });
+    },
+  });
+}
+
+test("creates an issue with only the four first fields exactly as before", async () => {
+  const created: Array<{ fields: Record<string, unknown> }> = [];
+  const baseUrl = await startServer({ fetch: createsSent(created) });
+  await connectJira(baseUrl);
+  const { response, body } = await post(baseUrl, "/api/jira/issues/create", { projectKey: "sd", summary: "New thing", description: "Why", issueType: "Bug" });
+
+  assert.equal(response.status, 201);
+  assert.deepEqual(body, { key: "SD-50", url: "https://example.atlassian.net/browse/SD-50" });
+  assert.deepEqual(created, [{ fields: { project: { key: "SD" }, summary: "New thing", description: adf("Why"), issuetype: { name: "Bug" } } }]);
+});
+
+test("creates an issue with an assignee, labels, story points and a parent", async () => {
+  const created: Array<{ fields: Record<string, unknown> }> = [];
+  const baseUrl = await startServer({ fetch: createsSent(created) });
+  await connectJira(baseUrl);
+  const { response } = await post(baseUrl, "/api/jira/issues/create", {
+    projectKey: "SD", summary: "Child", description: "", assignee: "acc-sam", labels: ["auth"], storyPointEstimate: 3, parentKey: "SD-1",
+  });
+
+  assert.equal(response.status, 201);
+  const { fields } = created[0];
+  assert.deepEqual(
+    { assignee: fields.assignee, labels: fields.labels, parent: fields.parent, points: fields.customfield_10016 },
+    { assignee: { accountId: "acc-sam" }, labels: ["auth"], parent: { key: "SD-1" }, points: 3 },
+  );
+});
+
+test("does not create an issue with an extra field Jira cannot take", async () => {
+  const created: Array<{ fields: Record<string, unknown> }> = [];
+  const baseUrl = await startServer({ fetch: createsSent(created) });
+  await connectJira(baseUrl);
+  const ticket = { projectKey: "SD", summary: "New", description: "" };
+
+  for (const extra of [{ assignee: null }, { labels: ["a b"] }, { storyPointEstimate: 4 }, { parentKey: "SD-1/../2" }]) {
+    const { response } = await post(baseUrl, "/api/jira/issues/create", { ...ticket, ...extra });
+    assert.equal(response.status, 400, JSON.stringify(extra));
+  }
+  assert.deepEqual(created, []);
+});
+
 test("listens on loopback only", async () => {
   await startServer();
   assert.equal(([...servers][0].address() as { address: string }).address, "127.0.0.1");
