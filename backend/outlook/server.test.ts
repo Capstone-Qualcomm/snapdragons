@@ -44,14 +44,14 @@ afterEach(async () => {
   cookie = "";
 });
 
-type GraphCall = { method: string; path: string; body: string | null };
+type GraphCall = { method: string; path: string; params: URLSearchParams; body: string | null };
 
 // Microsoft sign-in and Graph, with the mail routes a test needs. Every call is recorded.
 function fakeMicrosoft(mail: (call: GraphCall, url: URL) => Response | undefined = () => undefined) {
   const calls: GraphCall[] = [];
   const fetchImpl: typeof fetch = async (input, init = {}) => {
     const url = new URL(String(input));
-    const call = { method: init.method ?? "GET", path: url.pathname, body: typeof init.body === "string" ? init.body : null };
+    const call = { method: init.method ?? "GET", path: url.pathname, params: url.searchParams, body: typeof init.body === "string" ? init.body : null };
     calls.push(call);
     if (url.pathname === "/common/oauth2/v2.0/token") {
       return Response.json({ access_token: "private-token", refresh_token: "refresh", expires_in: 3600 });
@@ -213,6 +213,55 @@ test("refuses a message id that is not shaped like Outlook's before asking Outlo
   assert.equal((await fetch(base + "/api/outlook/messages/a..b/thread")).status, 400);
   assert.equal((await post(base, "/api/outlook/messages/a%3Fx%3D1/delete")).status, 400);
   assert.equal(calls.length, before);
+});
+
+const found = {
+  id: "s1", isRead: true, hasAttachments: true, subject: "Q3 plan", receivedDateTime: "2026-12-01T09:00:00Z", bodyPreview: "Here is the plan",
+  webLink: "https://outlook.office365.com/owa/?ItemID=s1", from: { emailAddress: { name: "Lee Chen", address: "lee@example.com" } },
+  toRecipients: [{ emailAddress: { name: "Sam Tester", address: "sam@example.com" } }, { emailAddress: { address: "ops@example.com" } }],
+};
+
+test("searches the whole mailbox with Outlook's search and says who the mailbox belongs to", async () => {
+  const { fetchImpl, calls } = fakeMicrosoft((call) => call.path === "/v1.0/me/messages" ? Response.json({ value: [found] }) : undefined);
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+
+  const response = await fetch(base + `/api/outlook/search?q=${encodeURIComponent('from:lee subject:"q3 plan"')}`);
+  assert.deepEqual(await response.json(), {
+    messages: [{
+      id: "s1", from: "Lee Chen", fromAddress: "lee@example.com", to: ["Sam Tester <sam@example.com>", "ops@example.com"], toCount: 2, subject: "Q3 plan",
+      receivedAt: "2026-12-01T09:00:00Z", isRead: true, hasAttachments: true, preview: "Here is the plan", url: "https://outlook.office365.com/owa/?ItemID=s1",
+    }],
+    me: { name: "Sam Tester", email: "sam@example.com" },
+  });
+  const { params } = calls.find((call) => call.path === "/v1.0/me/messages")!;
+  assert.equal(params.get("$search"), '"from:lee subject:\\"q3 plan\\""');
+  assert.equal(params.get("$top"), "50");
+  assert.equal(params.has("$filter") || params.has("$orderby"), false);
+});
+
+test("refuses an empty, long or multi-line search without asking Outlook", async () => {
+  const { fetchImpl, calls } = fakeMicrosoft();
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+  const before = calls.length;
+
+  for (const query of ["", "q=%20%20", `q=${"a".repeat(501)}`, "q=from%3Alee%0Asubject%3Ax"]) {
+    assert.equal((await fetch(base + `/api/outlook/search?${query}`)).status, 400, query);
+  }
+  assert.equal(calls.length, before);
+});
+
+test("passes on a search Outlook refuses as a 400 in its words", async () => {
+  const { fetchImpl } = fakeMicrosoft((call) => call.path === "/v1.0/me/messages"
+    ? Response.json({ error: { code: "BadRequest", message: "Syntax error at position 4" } }, { status: 400 })
+    : undefined);
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+
+  const response = await fetch(base + "/api/outlook/search?q=from%3A");
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "Outlook refused to search mail: Syntax error at position 4");
 });
 
 test("keeps an Outlook connection after the server restarts", async () => {

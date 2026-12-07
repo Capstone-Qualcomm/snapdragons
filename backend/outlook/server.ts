@@ -17,6 +17,8 @@ type ServerOptions = {
   fetch?: typeof fetch;
 };
 
+const maxQuery = 500;
+
 export function createOutlookServer(options: ServerOptions = {}) {
   const port = Number(options.port ?? process.env.OUTLOOK_PORT ?? 3005);
   const clientId = options.clientId ?? process.env.OUTLOOK_CLIENT_ID;
@@ -49,7 +51,7 @@ export function createOutlookServer(options: ServerOptions = {}) {
     }),
     items: "messages",
     loadItems: ({ outlookApi }) => outlookApi.getUnreadMessages(),
-    async routes(req, res, url, { auth, outlookApi }) {
+    async routes(req, res, url, { auth, outlookApi, connection }) {
       if (req.method === "GET" && url.pathname === "/auth/outlook/start") {
         auth.startAuthorization(res);
         return true;
@@ -58,6 +60,19 @@ export function createOutlookServer(options: ServerOptions = {}) {
         await auth.handleCallback(url, res);
         return true;
       }
+      // Who the mailbox belongs to, so a reader can tell mail sent by the person from mail sent to them.
+      const me = { name: connection.user?.name ?? null, email: connection.user?.email ?? null };
+
+      if (req.method === "GET" && url.pathname === "/api/outlook/search") {
+        const query = url.searchParams.get("q")?.trim() ?? "";
+        if (!query || query.length > maxQuery || /[\u0000-\u001f]/.test(query)) {
+          send(res, 400, { error: `Give a search of 1 to ${maxQuery} characters on one line.` });
+          return true;
+        }
+        await answer(res, async () => ({ messages: await outlookApi.searchMessages(query), me }));
+        return true;
+      }
+
       const messageRoute = url.pathname.match(/^\/api\/outlook\/messages\/([^/]+)\/(thread|delete|reply)$/);
       if (!messageRoute || (req.method === "GET") !== (messageRoute[2] === "thread")) return false;
       let messageId: string;

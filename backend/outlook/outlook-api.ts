@@ -130,6 +130,16 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     return items.filter((message) => message.isRead === false).map(toMessage);
   }
 
+  // The whole mailbox, every folder, read or not. Graph sorts search results by when they were sent,
+  // newest first, and takes no $filter, $orderby or $skip with $search, so this is its first page.
+  async function searchMessages(query: string): Promise<OutlookMessage[]> {
+    const first = new URL(`${graphOrigin}/v1.0/me/messages`);
+    first.searchParams.set("$search", `"${query.replace(/[\\"]/g, "\\$&")}"`);
+    first.searchParams.set("$select", summaryFields);
+    first.searchParams.set("$top", String(pageSize));
+    return (await messages(first, "search mail")).map(toMessage);
+  }
+
   async function getConversation(messageId: string): Promise<OutlookThreadMessage[]> {
     const response = await graph(`/v1.0/me/messages/${messagePath(messageId)}?$select=conversationId`, "load this conversation", "read");
     const current = await response.json() as GraphMessage;
@@ -168,7 +178,7 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     await graph(`/v1.0/me/messages/${messagePath(messageId)}`, "mark this message as read", "change", { method: "PATCH", json: { isRead: true } });
   }
 
-  return { getUnreadMessages, getConversation, deleteMessage, replyToMessage };
+  return { getUnreadMessages, searchMessages, getConversation, deleteMessage, replyToMessage };
 }
 
 function messagePath(messageId: string): string {
