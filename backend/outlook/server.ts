@@ -118,7 +118,7 @@ export function createOutlookServer(options: ServerOptions = {}) {
         return true;
       }
 
-      const messageRoute = url.pathname.match(/^\/api\/outlook\/messages\/([^/]+)\/(thread|delete|reply|forward)$/);
+      const messageRoute = url.pathname.match(/^\/api\/outlook\/messages\/([^/]+)\/(thread|delete|reply|forward|mark)$/);
       if (!messageRoute || (req.method === "GET") !== (messageRoute[2] === "thread")) return false;
       let messageId: string;
       try {
@@ -155,17 +155,29 @@ export function createOutlookServer(options: ServerOptions = {}) {
         await answer(res, async () => ({ ok: true, markedRead: await outlookApi.replyToMessage(messageId, comment, body.replyAll === true) }));
         return true;
       }
-      const to = addresses(body.to, "to", true);
-      const comment = body.comment ?? "";
-      const problem = typeof to === "string" ? to
-        : typeof comment !== "string" || comment.length > maxText ? `The comment must be at most ${maxText.toLocaleString("en-US")} characters.`
-          : null;
-      if (problem) {
-        send(res, 400, { error: problem });
+      if (action === "forward") {
+        const to = addresses(body.to, "to", true);
+        const comment = body.comment ?? "";
+        const problem = typeof to === "string" ? to
+          : typeof comment !== "string" || comment.length > maxText ? `The comment must be at most ${maxText.toLocaleString("en-US")} characters.`
+            : null;
+        if (problem) {
+          send(res, 400, { error: problem });
+          return true;
+        }
+        await answer(res, async () => {
+          await outlookApi.forwardMessage(messageId, to as string[], comment as string);
+          return { ok: true };
+        });
+        return true;
+      }
+      const { read, flagged } = body;
+      if ((read !== undefined && typeof read !== "boolean") || (flagged !== undefined && typeof flagged !== "boolean") || (read === undefined && flagged === undefined)) {
+        send(res, 400, { error: "Give read, flagged or both, each true or false." });
         return true;
       }
       await answer(res, async () => {
-        await outlookApi.forwardMessage(messageId, to as string[], comment as string);
+        await outlookApi.markMessage(messageId, { read, flagged });
         return { ok: true };
       });
       return true;

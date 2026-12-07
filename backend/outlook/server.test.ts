@@ -180,7 +180,7 @@ test("rejects mail changes from other sites", async () => {
   await connectOutlook(base);
   const before = calls.length;
 
-  for (const path of ["/api/outlook/messages/m1/delete", "/api/outlook/messages/m1/reply", "/api/outlook/send", "/api/outlook/messages/m1/forward"]) {
+  for (const path of ["/api/outlook/messages/m1/delete", "/api/outlook/messages/m1/reply", "/api/outlook/send", "/api/outlook/messages/m1/forward", "/api/outlook/messages/m1/mark"]) {
     assert.equal((await post(base, path, { comment: "hi" }, "https://attacker.example")).status, 403, path);
   }
   assert.equal(calls.length, before);
@@ -379,6 +379,28 @@ test("forwards an email with an optional comment", async () => {
   assert.equal((await post(base, "/api/outlook/messages/m1/forward", { to: [] })).status, 400);
   assert.equal((await post(base, "/api/outlook/messages/m1/forward", { to: ["lee@example.com"], comment: 3 })).status, 400);
   assert.equal(calls.filter((call) => call.path.endsWith("/forward")).length, 2);
+});
+
+test("marks an email read or unread and flagged or not", async () => {
+  const { fetchImpl, calls } = fakeMicrosoft((call) => {
+    if (call.method !== "PATCH") return undefined;
+    return call.path === "/v1.0/me/messages/m1" ? Response.json({}) : new Response(null, { status: 404 });
+  });
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+
+  assert.equal((await post(base, "/api/outlook/messages/m1/mark", { read: false, flagged: true })).status, 200);
+  assert.equal((await post(base, "/api/outlook/messages/m1/mark", { flagged: false })).status, 200);
+  assert.deepEqual(calls.filter((call) => call.method === "PATCH").map((call) => JSON.parse(call.body!)), [
+    { isRead: false, flag: { flagStatus: "flagged" } },
+    { flag: { flagStatus: "notFlagged" } },
+  ]);
+  assert.equal((await post(base, "/api/outlook/messages/gone/mark", { read: true })).status, 404);
+
+  for (const bad of [{}, { read: "no" }, { flagged: null }]) {
+    assert.equal((await post(base, "/api/outlook/messages/m1/mark", bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal(calls.filter((call) => call.method === "PATCH").length, 3);
 });
 
 test("keeps an Outlook connection after the server restarts", async () => {

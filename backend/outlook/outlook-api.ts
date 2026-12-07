@@ -192,7 +192,7 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     // Sending is irreversible, so a subsequent read-state failure must not be
     // reported as a failed reply that could prompt the user to send it twice.
     try {
-      await markRead(messageId);
+      await markMessage(messageId, { read: true });
       return true;
     } catch {
       return false;
@@ -210,11 +210,15 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     await graph("/v1.0/me/sendMail", "send this email", "send", { method: "POST", json: { message, saveToSentItems: true } });
   }
 
-  async function markRead(messageId: string): Promise<void> {
-    await graph(`/v1.0/me/messages/${messagePath(messageId)}`, "mark this message as read", "change", { method: "PATCH", json: { isRead: true } });
+  async function markMessage(messageId: string, { read, flagged }: { read?: boolean; flagged?: boolean }): Promise<void> {
+    const changes = {
+      ...(read === undefined ? {} : { isRead: read }),
+      ...(flagged === undefined ? {} : { flag: { flagStatus: flagged ? "flagged" : "notFlagged" } }),
+    };
+    await graph(`/v1.0/me/messages/${messagePath(messageId)}`, "update this message", "change", { method: "PATCH", json: changes });
   }
 
-  return { getUnreadMessages, searchMessages, getFolderMessages, getConversation, deleteMessage, replyToMessage, forwardMessage, sendMail };
+  return { getUnreadMessages, searchMessages, getFolderMessages, getConversation, deleteMessage, replyToMessage, forwardMessage, sendMail, markMessage };
 }
 
 function messagePath(messageId: string): string {
