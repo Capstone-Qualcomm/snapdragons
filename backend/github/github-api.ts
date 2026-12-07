@@ -1,3 +1,5 @@
+import { apiAnswer, apiPath } from "../source-server.mts";
+import type { ApiRule } from "../source-server.mts";
 export type GitHubWorkItem = {
   id: string;
   kind: "issue" | "pull_request";
@@ -120,9 +122,14 @@ type RequestOptions = {
   method?: "GET" | "POST" | "PATCH";
   query?: Record<string, string>;
   body?: Record<string, unknown>;
+  // How a successful answer is read, in place of reading it whole as JSON.
+  read?: (response: Response) => Promise<Failure | { data: unknown }>;
 };
 
 const apiRoot = "https://api.github.com";
+// What an agent's last-resort read may ask GitHub for: any path in its REST API, where every GET is a
+// read. The token goes in the header only, never in the query.
+const readable: ApiRule = (_path, query) => (query.has("access_token") ? "The token is sent for you: leave access_token out." : null);
 const apiVersion = "2026-03-10";
 // GitHub names have no slashes, and a repository cannot be called "." or "..", which a URL would read as a step up.
 const OWNER = /^[A-Za-z0-9_-]{1,100}$/;
@@ -131,7 +138,7 @@ const REPO = /^(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;
 export function createGitHubApi({ fetchImpl = globalThis.fetch }: GitHubApiOptions = {}) {
   // Every call to GitHub. doing finishes "could not ..." and "is not allowed to ...", like "post the comment".
   // A call that got no answer is a 502, so a write sent then is never reported as refused.
-  async function request<T>(accessToken: string, path: string, doing: string, { method = "GET", query = {}, body }: RequestOptions = {}): Promise<Failure | { data: T; link: string | null }> {
+  async function request<T>(accessToken: string, path: string, doing: string, { method = "GET", query = {}, body, read }: RequestOptions = {}): Promise<Failure | { data: T; link: string | null }> {
     if (!accessToken) throw new Error("GitHub is not connected. Connect GitHub.");
     const url = new URL(path, apiRoot);
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
@@ -151,6 +158,10 @@ export function createGitHubApi({ fetchImpl = globalThis.fetch }: GitHubApiOptio
       return { status: 502, error: `GitHub could not be reached to ${doing}. Please try again.` };
     }
     if (!response.ok) return failure(response, doing);
+    if (read) {
+      const answer = await read(response);
+      return "error" in answer ? answer : { data: answer.data as T, link: response.headers.get("Link") };
+    }
     const data = await response.json().catch(() => undefined) as T | undefined;
     if (data === undefined) return { status: 502, error: `GitHub answered with something unexpected while trying to ${doing}.` };
     return { data, link: response.headers.get("Link") };
@@ -283,7 +294,16 @@ export function createGitHubApi({ fetchImpl = globalThis.fetch }: GitHubApiOptio
     return "error" in result ? result : toSummary(result.data);
   }
 
-  return { createIssue, getAssignedOpenIssues, getItem, getRepositories, postComment, search, updateIssue };
+  // Anything else on GitHub the person's connection can read: a GET of one path in GitHub's REST API,
+  // checked first, and GitHub's JSON answer as it is, or its refusal in its own words.
+  async function read(accessToken: string, path: unknown): Promise<Failure | { answer: unknown }> {
+    const checked = apiPath(path, apiRoot, readable);
+    if ("error" in checked) throw new Error(checked.error);
+    const result = await request<unknown>(accessToken, checked.path, "read that", { read: (response) => apiAnswer(response, "GitHub") });
+    return "error" in result ? result : { answer: result.data };
+  }
+
+  return { read, createIssue, getAssignedOpenIssues, getItem, getRepositories, postComment, search, updateIssue };
 }
 
 // The API path of a repository's issue, checked so nothing can point the call elsewhere.

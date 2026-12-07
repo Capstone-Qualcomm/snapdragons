@@ -60,6 +60,10 @@ export function createGitHubServer(options: ServerOptions = {}) {
         await answer(res, async () => githubApi.search(await auth.getAccessToken(), url.searchParams.get("q")));
         return true;
       }
+      if (req.method === "GET" && url.pathname === "/api/github/api") {
+        await answer(res, async () => githubApi.read(await auth.getAccessToken(), url.searchParams.get("path")));
+        return true;
+      }
       if (req.method === "GET" && url.pathname === "/api/github/repositories") {
         await answer(res, async () => {
           const result = await githubApi.getRepositories(await auth.getAccessToken());

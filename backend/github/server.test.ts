@@ -569,3 +569,61 @@ test("reports a lost issue change as a GitHub failure, not a refusal", async () 
   assert.equal(response.status, 502);
   assert.match((await response.json() as { error: string }).error, /could not be reached to change the issue/);
 });
+
+const apiRead = (path: string) => `/api/github/api?${new URLSearchParams({ path })}`;
+
+test("reads a path in GitHub's API as the person, with a GET, and passes GitHub's JSON back", async () => {
+  const calls: GitHubCall[] = [];
+  const commits = [{ sha: "6dcb09b", commit: { message: "Fix all the bugs" }, html_url: "https://github.com/team/repo/commit/6dcb09b" }];
+  const base = await startServer(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/login/oauth/access_token") return Response.json({ access_token: "private-token", expires_in: 3600 });
+    if (url.pathname === "/user") return Response.json({ id: 1, login: "tester" });
+    calls.push({ method: init?.method ?? "GET", url, body: init?.body });
+    assert.equal((init?.headers as Record<string, string>).Authorization, "Bearer private-token");
+    return Response.json(commits);
+  });
+  await connectGitHub(base);
+  const response = await fetch(`${base}${apiRead("/repos/team/repo/pulls/42/commits?per_page=20")}`);
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { answer: commits });
+  assert.deepEqual(calls.map(({ method, url, body }) => [method, url.href, body]), [["GET", "https://api.github.com/repos/team/repo/pulls/42/commits?per_page=20", undefined]]);
+});
+
+test("refuses a path that could leave GitHub's API, or carries a token, without asking GitHub", async () => {
+  const calls: GitHubCall[] = [];
+  const base = await connectedTo({}, calls);
+  const refused: Array<[string, RegExp]> = [
+    ["https://evil.example/repos", /not a full address/],
+    ["//evil.example/repos", /not a full address/],
+    ["/repos/team/repo/../../../user", /must not contain \.\./],
+    ["/repos/team/repo/%2e%2e/x", /must not contain \.\./],
+    ["/repos\\team", /backslash/],
+    ["/user?access_token=abc", /leave access_token out/],
+    ["repos/team/repo", /start with a single \//],
+  ];
+  for (const [path, error] of refused) {
+    const response = await fetch(`${base}${apiRead(path)}`);
+    assert.equal(response.status, 400, path);
+    assert.match((await response.json() as { error: string }).error, error, path);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("a read GitHub refuses comes back in its words; an outage is 502; a non-JSON or huge answer is not passed on", async () => {
+  let answer = () => Response.json({ message: "Not Found" }, { status: 404 });
+  const base = await connectedTo({ "GET /repos/team/repo/readme": () => answer() });
+  const read = async () => {
+    const response = await fetch(`${base}${apiRead("/repos/team/repo/readme")}`);
+    return [response.status, (await response.json() as { error: string }).error];
+  };
+
+  assert.deepEqual(await read(), [404, "GitHub could not read that: it found no such repository, issue or pull request, or this app cannot see it. GitHub said: Not Found"]);
+  answer = () => Response.json({ message: "Server Error" }, { status: 500 });
+  assert.equal((await read())[0], 502);
+  answer = () => new Response("raw text", { headers: { "content-type": "application/vnd.github.raw" } });
+  assert.deepEqual(await read(), [502, "GitHub answered with something other than JSON (application/vnd.github.raw), which cannot be passed on: ask for a JSON resource."]);
+  answer = () => Response.json({ content: "x".repeat(1024 * 1024) });
+  assert.deepEqual(await read(), [502, "GitHub's answer is over 1 MB, too large to pass on: ask for fewer fields or a smaller page."]);
+});
