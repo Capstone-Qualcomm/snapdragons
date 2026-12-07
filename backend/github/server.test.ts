@@ -285,3 +285,86 @@ test("keeps a GitHub connection after the server restarts", async () => {
   assert.equal(github.user, "tester");
   assert.equal((await fetch(restarted + "/api/github/issues")).status, 200);
 });
+
+type GitHubCall = { method: string; url: URL; body: unknown };
+
+// A connected GitHub whose other answers come from routes, by "METHOD /path". Every call is kept in calls.
+function githubAnswering(routes: Record<string, (call: GitHubCall) => Response>, calls: GitHubCall[] = []): typeof fetch {
+  return async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/login/oauth/access_token") return Response.json({ access_token: "private-token", expires_in: 3600 });
+    if (url.pathname === "/user") return Response.json({ id: 1, login: "tester" });
+    const call = { method: init?.method ?? "GET", url, body: init?.body ? JSON.parse(String(init.body)) : undefined };
+    const route = routes[`${call.method} ${url.pathname}`];
+    if (!route) throw new Error(`Unexpected GitHub request: ${call.method} ${url}`);
+    calls.push(call);
+    return route(call);
+  };
+}
+
+async function connectedTo(routes: Record<string, (call: GitHubCall) => Response>, calls: GitHubCall[] = []): Promise<string> {
+  const base = await startServer(githubAnswering(routes, calls));
+  await connectGitHub(base);
+  return base;
+}
+
+const searchItem = (overrides: Record<string, unknown> = {}) => ({
+  number: 7,
+  title: "Fix the login page",
+  state: "open",
+  user: { login: "alex" },
+  assignees: [{ login: "tester" }],
+  labels: [{ name: "bug" }],
+  comments: 3,
+  updated_at: "2026-12-01T10:00:00Z",
+  html_url: "https://github.com/team/repo/issues/7",
+  repository_url: "https://api.github.com/repos/team/repo",
+  ...overrides,
+});
+
+test("searches GitHub with the query as given and maps each result", async () => {
+  const calls: GitHubCall[] = [];
+  const base = await connectedTo({
+    "GET /search/issues": () => Response.json({ total_count: 240, incomplete_results: false, items: [
+      searchItem(),
+      searchItem({ number: 9, state: "closed", draft: false, html_url: "https://github.com/team/repo/pull/9", pull_request: { merged_at: "2026-12-02T09:00:00Z" } }),
+      searchItem({ number: 10, state: "closed", html_url: "https://github.com/team/repo/pull/10", pull_request: { merged_at: null } }),
+      searchItem({ number: 11, draft: true, assignees: [], labels: [], user: null, html_url: "https://github.com/team/repo/pull/11", pull_request: { merged_at: null } }),
+    ] }),
+  }, calls);
+
+  const response = await fetch(`${base}/api/github/search?q=${encodeURIComponent("is:pr author:@me repo:team/repo")}`);
+  assert.equal(response.status, 200);
+  assert.equal(calls[0].url.searchParams.get("q"), "is:pr author:@me repo:team/repo");
+  assert.equal(calls[0].url.searchParams.get("per_page"), "100");
+  const result = await response.json() as { total: number; results: Array<Record<string, unknown>> };
+  assert.equal(result.total, 240);
+  assert.deepEqual(result.results[0], {
+    repository: "team/repo", number: 7, kind: "issue", title: "Fix the login page", state: "open", draft: false,
+    author: "alex", assignees: ["tester"], labels: ["bug"], comments: 3, updatedAt: "2026-12-01T10:00:00Z", url: "https://github.com/team/repo/issues/7",
+  });
+  assert.deepEqual(result.results.slice(1).map(({ kind, state, draft, author }) => ({ kind, state, draft, author })), [
+    { kind: "pull_request", state: "merged", draft: false, author: "alex" },
+    { kind: "pull_request", state: "closed", draft: false, author: "alex" },
+    { kind: "pull_request", state: "open", draft: true, author: null },
+  ]);
+});
+
+test("passes GitHub's own words for a query it will not run", async () => {
+  const base = await connectedTo({
+    "GET /search/issues": () => Response.json({ message: "Validation Failed", errors: [{ message: "Query must include 'is:issue' or 'is:pull-request'" }] }, { status: 422 }),
+  });
+  const response = await fetch(`${base}/api/github/search?q=login`);
+  assert.equal(response.status, 422);
+  assert.equal((await response.json() as { error: string }).error, "GitHub refused to search issues and pull requests: Validation Failed: Query must include 'is:issue' or 'is:pull-request'");
+});
+
+test("refuses a blank or overlong search query without asking GitHub", async () => {
+  const calls: GitHubCall[] = [];
+  const base = await connectedTo({ "GET /search/issues": () => Response.json({ items: [] }) }, calls);
+  for (const query of ["", "q=%20%20", `q=${"a".repeat(1001)}`]) {
+    const response = await fetch(`${base}/api/github/search?${query}`);
+    assert.equal(response.status, 400, query.slice(0, 10));
+  }
+  assert.equal(calls.length, 0);
+});

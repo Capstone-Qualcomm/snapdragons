@@ -19,6 +19,39 @@ type GitHubApiIssue = {
   pull_request?: { html_url?: string };
 };
 
+// An issue or pull request in a search result, or the head of one read whole.
+export type GitHubIssueSummary = {
+  repository: string;
+  number: number;
+  kind: "issue" | "pull_request";
+  title: string;
+  // "merged" when GitHub gives the pull request a merged_at time; otherwise GitHub's open or closed.
+  state: "open" | "closed" | "merged";
+  draft: boolean;
+  author: string | null;
+  assignees: string[];
+  labels: string[];
+  comments: number;
+  updatedAt: string;
+  url: string;
+};
+
+// Issues as /search/issues and /repos/{owner}/{repo}/issues/{number} give them.
+type ApiIssue = {
+  number?: number;
+  title?: string;
+  state?: string;
+  draft?: boolean;
+  user?: { login?: string } | null;
+  assignees?: Array<{ login?: string }> | null;
+  labels?: Array<string | { name?: string }>;
+  comments?: number;
+  updated_at?: string;
+  html_url?: string;
+  repository_url?: string;
+  pull_request?: { merged_at?: string | null };
+};
+
 type GitHubApiOptions = {
   fetchImpl?: typeof fetch;
 };
@@ -91,7 +124,21 @@ export function createGitHubApi({ fetchImpl = globalThis.fetch }: GitHubApiOptio
     return items;
   }
 
-  return { getAssignedOpenIssues, postComment };
+  // Issues and pull requests matching GitHub's search syntax, best match first: the first 100.
+  async function search(accessToken: string, query: unknown): Promise<Failure | { total: number; incomplete: boolean; results: GitHubIssueSummary[] }> {
+    if (typeof query !== "string" || !query.trim()) throw new Error("Give a search query.");
+    if (query.length > 1000) throw new Error("A search query must be 1,000 characters or fewer.");
+    const result = await request<{ total_count?: number; incomplete_results?: boolean; items?: ApiIssue[] }>(accessToken, "/search/issues", "search issues and pull requests", { query: { q: query, per_page: "100" } });
+    if ("error" in result) return result;
+    const items = Array.isArray(result.data.items) ? result.data.items : [];
+    return {
+      total: result.data.total_count ?? items.length,
+      incomplete: result.data.incomplete_results === true,
+      results: items.filter((item) => typeof item.number === "number" && typeof item.html_url === "string").map(toSummary),
+    };
+  }
+
+  return { getAssignedOpenIssues, postComment, search };
 }
 
 // The API path of a repository's issue, checked so nothing can point the call elsewhere.
@@ -171,6 +218,26 @@ function toWorkItem(item: GitHubApiIssue): GitHubWorkItem {
     url: item.pull_request?.html_url ?? item.html_url!,
   };
 }
+
+function toSummary(issue: ApiIssue): GitHubIssueSummary {
+  return {
+    // repository_url is https://api.github.com/repos/{owner}/{repo}.
+    repository: (issue.repository_url ?? "").split("/").slice(-2).join("/"),
+    number: issue.number!,
+    kind: issue.pull_request ? "pull_request" : "issue",
+    title: issue.title ?? "",
+    state: issue.pull_request?.merged_at ? "merged" : issue.state === "closed" ? "closed" : "open",
+    draft: issue.draft === true,
+    author: issue.user?.login ?? null,
+    assignees: logins(issue.assignees),
+    labels: (issue.labels ?? []).map((label) => (typeof label === "string" ? label : label.name ?? "")).filter(Boolean),
+    comments: issue.comments ?? 0,
+    updatedAt: issue.updated_at ?? "",
+    url: issue.html_url!,
+  };
+}
+
+const logins = (users: Array<{ login?: string } | null> | null | undefined) => (users ?? []).map((user) => user?.login ?? "").filter(Boolean);
 
 function getNextPageUrl(linkHeader: string | null): string | null {
   if (!linkHeader) return null;
