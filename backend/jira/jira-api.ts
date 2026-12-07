@@ -110,6 +110,61 @@ function person(value: unknown): Person | null {
   return typeof user?.accountId === "string" ? { accountId: user.accountId, displayName: text(user.displayName) ?? "Unknown" } : null;
 }
 
+type AdfNode = { type?: string; text?: string; attrs?: Record<string, unknown>; marks?: Array<{ type?: string; attrs?: { href?: unknown } }>; content?: unknown[] };
+
+// A description or comment, which Jira gives as a document of nodes, as plain text: a line for each
+// paragraph, heading, list item and table row, and what is not words written as words. A mention is
+// its @name, a link card its address, a linked word is followed by its link, a date is YYYY-MM-DD.
+function toPlainText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object") return "";
+  const node = value as AdfNode;
+  const attr = (name: string) => (typeof node.attrs?.[name] === "string" ? node.attrs[name] as string : "");
+  const nodes = (node.content ?? []) as AdfNode[];
+  const children = nodes.map(toPlainText);
+  const inner = children.join("");
+  const line = (words: string) => (words ? `${words}\n` : "");
+  // Each item of a list on a line of its own after its mark, with its own lists indented under it.
+  const items = (mark: (item: AdfNode, index: number) => string) => children.map((item, index) => `${mark(nodes[index], index)}${item.trimEnd().replace(/\n/g, "\n  ")}\n`).join("");
+  switch (node.type) {
+    case "text": {
+      const href = node.marks?.find((mark) => mark.type === "link")?.attrs?.href;
+      return typeof href === "string" && href !== node.text ? `${node.text ?? ""} (${href})` : node.text ?? "";
+    }
+    case "hardBreak": return "\n";
+    case "mention": {
+      const name = attr("text") || attr("id");
+      return name.startsWith("@") ? name : `@${name}`;
+    }
+    case "emoji": return attr("text") || attr("shortName");
+    case "status": return `[${attr("text")}]`;
+    case "date": {
+      const day = new Date(Number(attr("timestamp")));
+      return Number.isNaN(day.getTime()) ? "" : day.toISOString().slice(0, 10);
+    }
+    case "inlineCard": return attr("url");
+    case "blockCard": case "embedCard": return line(attr("url"));
+    case "media": case "mediaInline": return attr("alt") ? `[attachment ${attr("alt")}]` : "[attachment]";
+    case "bulletList": case "decisionList": return items(() => "- ");
+    case "orderedList": {
+      const start = typeof node.attrs?.order === "number" ? node.attrs.order : 1;
+      return items((_, index) => `${start + index}. `);
+    }
+    case "taskList": return items((item) => (item.attrs?.state === "DONE" ? "[x] " : "[ ] "));
+    case "blockquote": {
+      const quoted = inner.trimEnd();
+      return quoted ? `${quoted.replace(/^/gm, "> ")}\n` : "";
+    }
+    case "rule": return "---\n";
+    case "tableRow": return line(children.join(" | "));
+    case "tableCell": case "tableHeader": return inner.trim().replace(/\s*\n\s*/g, " ");
+    case "expand": case "nestedExpand": return `${line(attr("title"))}${inner}`;
+    case "mediaGroup": return line(children.join(" "));
+    case "paragraph": case "heading": case "codeBlock": case "mediaSingle": return line(inner);
+    default: return inner;
+  }
+}
+
 export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: JiraApiOptions) {
   let customFieldCache: { expiresAt: number; sprintId: string | null; storyPointsId: string | null } = {
     expiresAt: 0,
@@ -169,18 +224,6 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
       storyPointsId: storyPoints?.id ?? null,
     };
     return customFieldCache;
-  }
-
-  function toPlainText(value: unknown): string {
-    if (!value) return "";
-    if (typeof value === "string") return value;
-    if (Array.isArray(value)) return value.map(toPlainText).filter(Boolean).join(" ");
-    if (typeof value !== "object") return "";
-    const node = value as { type?: string; text?: string; content?: unknown[] };
-    if (node.type === "text") return node.text ?? "";
-    if (node.type === "hardBreak") return "\n";
-    const content = (node.content ?? []).map(toPlainText).filter(Boolean).join("");
-    return ["paragraph", "heading", "listItem", "blockquote", "codeBlock"].includes(node.type ?? "") && content ? `${content}\n` : content;
   }
 
   function sprintNames(value: unknown): string[] {
