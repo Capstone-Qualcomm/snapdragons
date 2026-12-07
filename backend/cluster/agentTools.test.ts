@@ -99,6 +99,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "1 GitHub repositories this app can reach:\nacme/api [private] default branch main | pushed 2026-11-28 08:00 UTC | https://github.com/acme/api\n  The API",
   },
   {
+    tool: "github.api",
+    args: { path: "/repos/acme/api/pulls/42/commits?per_page=30" },
+    path: "/api/github/api?path=%2Frepos%2Facme%2Fapi%2Fpulls%2F42%2Fcommits%3Fper_page%3D30",
+    answer: { answer: [{ sha: "6dcb09b", node_id: "MDY6", commit: { message: "Fix the redirect", url: "https://api.github.com/repos/acme/api/git/commits/6dcb09b" }, html_url: "https://github.com/acme/api/commit/6dcb09b" }] },
+    text: "- sha: 6dcb09b\n  commit:\n    message: Fix the redirect\n  html_url: https://github.com/acme/api/commit/6dcb09b",
+  },
+  {
     tool: "slack.messages",
     args: {},
     path: "/api/slack/messages",
@@ -580,6 +587,7 @@ const TEXTS: Array<{ tool: string; args: Record<string, Json>; answer: unknown; 
     return { tool: "teams.chat", args: { id: "19:c@thread.v2" }, answer: { chat, messages, olderBefore: null }, full: ["19:c@thread.v2 | group chat \"Plan\" with Ana | https://teams.microsoft.com/c", "50 messages, newest first:", ...messages.map((message) => `${message.id} | ${message.from}, 2026-11-29 09:30 UTC: ${message.text}`), "These go back to the start of the chat."].join("\n") };
   })(),
   apiLong("jira.api", "/rest/api/3/issue/APP-12/changelog"),
+  apiLong("github.api", "/repos/acme/api/pulls/42/commits"),
 ];
 
 test("every read whose result can be long takes skip, and is in a paging test below", () => {

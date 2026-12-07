@@ -1,4 +1,4 @@
-import { call, count, entries, given, linkIn, listed, listIn, moreThan, NARROW, oneLine, paged, part, queryIn, queryWithin, outcome, send, snip, textWithin, when } from "./shared.ts";
+import { apiTool, call, count, entries, given, linkIn, listed, listIn, moreThan, NARROW, oneLine, paged, part, queryIn, queryWithin, outcome, send, snip, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // GitHub names have no slashes, and a repository cannot be called "." or "..", which a URL would read as a step up.
@@ -207,6 +207,12 @@ export const GITHUB_TOOLS: Tool[] = [
         return `${repository.fullName} [${flags}] default branch ${repository.defaultBranch} | ${repository.pushedAt ? `pushed ${when(repository.pushedAt)}` : "never pushed"} | ${repository.url}${description}`;
       }, "GitHub repositories this app can reach", args.skip, total > repositories.length ? [moreThan(repositories.length, total, "name another with repo:owner/name in github.search", "most recently pushed")] : []);
     },
+  }),
+  apiTool({
+    source: "github",
+    api: "REST API",
+    small: "per_page=",
+    examples: ["/repos/owner/name/pulls/42/commits?per_page=30", "/repos/owner/name/issues/12/timeline?per_page=30"],
   }),
   {
     name: "github.comment",

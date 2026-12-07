@@ -135,3 +135,15 @@ test("github.update_issue passes on GitHub refusing to change a pull request, as
   const outcome = await run("github.update_issue", { repository: "acme/api", number: 7, state: "closed" }, 403, { error });
   assert.deepEqual({ ok: outcome.ok, text: outcome.text }, { ok: false, text: error });
 });
+
+test("github.api reads a path in GitHub's API and shows the commits, not the API's own links", async () => {
+  const commits = [{ sha: "6dcb09b", node_id: "MDY6", commit: { author: { name: "Dana", date: "2026-11-28T16:00:49Z" }, message: "Fix the redirect", url: "https://api.github.com/x" }, url: "https://api.github.com/y", comments_url: "https://api.github.com/z", html_url: "https://github.com/acme/api/commit/6dcb09b", author: { login: "dana", avatar_url: "https://a/1" } }];
+  const result = await run("github.api", { path: "/repos/acme/api/pulls/42/commits?per_page=30" }, 200, { answer: commits });
+  assert.deepEqual(result.seen.map(({ method, path }) => [method, path]), [["GET", "/api/github/api?path=%2Frepos%2Facme%2Fapi%2Fpulls%2F42%2Fcommits%3Fper_page%3D30"]]);
+  assert.equal(result.text, "- sha: 6dcb09b\n  commit:\n    author:\n      name: Dana\n      date: 2026-11-28T16:00:49Z\n    message: Fix the redirect\n  html_url: https://github.com/acme/api/commit/6dcb09b\n  author:\n    login: dana");
+  assert.equal((await run("github.api", { path: "/repos/acme/api/pulls/42/commits" }, 200, { answer: [] })).text, "The answer is empty.");
+  const refused = await run("github.api", { path: "/repos/acme/secret/pulls/1/commits" }, 404, { error: "GitHub could not read that: it found no such repository, issue or pull request, or this app cannot see it." });
+  assert.deepEqual({ ok: refused.ok, text: refused.text }, { ok: false, text: "GitHub could not read that: it found no such repository, issue or pull request, or this app cannot see it." });
+  const bad = await run("github.api", { path: "https://api.github.com/user" }, 200, { answer: {} });
+  assert.deepEqual({ ok: bad.ok, text: bad.text, seen: bad.seen.length }, { ok: false, text: "path must start with / and be at most 2,000 characters.", seen: 0 });
+});
