@@ -34,6 +34,13 @@ test("slack.search tells the model to search once per word instead of using OR",
   assert.match(description("slack.search"), /There is no OR: search once for each word or person\./);
 });
 
+// Slack documents from:<@UserID> for search, not from:me, and the connection status names only the
+// workspace, so the agent finds your own id with slack.people.
+test("slack.search tells the model how to find your own messages", () => {
+  assert.match(description("slack.search"), /For your own messages use `from:<@your user id>`; slack\.people gives your id\./);
+  assert.match(description("slack.people"), /Also says who you are\./);
+});
+
 test("slack.search with no matches says so", async () => {
   assert.deepEqual(await (await slack({ total: 0, messages: [] })).run("slack.search", { query: "in:#dev nothing" }), { ok: true, text: "No Slack messages matching in:#dev nothing." });
 });
