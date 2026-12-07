@@ -54,7 +54,7 @@ export const TEAMS_TOOLS: Tool[] = [
     name: "teams.chats",
     source: "teams",
     write: false,
-    description: "Your 100 most recently active Teams chats (one-on-one, group and meeting chats), newest first: chat id, who it is with, topic, last activity, link and the start of the last message. query keeps the chats whose topic or people's names contain every word, like \"maya\" or \"capstone\". Use a chat id with teams.chat to read it. It cannot see team channels, or chats older than those 100.",
+    description: "Your 100 most recently active Teams chats (one-on-one, group and meeting chats), newest first: chat id, who it is with, topic, last activity, link and the start of the last message. query keeps the chats whose topic or people's names contain every word, like \"maya\" or \"capstone\". Use a chat id with teams.chat to read it or teams.send to post in it. It cannot see team channels, or chats older than those 100.",
     params: { query: { type: "string", description: "Words that must all appear in the chat's topic or its people's names, like \"maya\". Leave out for all." } },
     required: [],
     async run(args, ctx) {
@@ -100,7 +100,7 @@ export const TEAMS_TOOLS: Tool[] = [
     name: "teams.search",
     source: "teams",
     write: false,
-    description: "Search the messages in your Teams chats with Microsoft Search, most relevant first: the first 25 matches, each with its message id, who sent it, when, and the matching text. The query is Microsoft Search's: words, \"exact phrases\", from:maya, sent>2026-11-01, IsMentioned:true, hasAttachment:true, combined like `\"release notes\" from:maya sent>2026-11-01`. Use a message id with teams.chat to read its chat. It cannot see team channel messages.",
+    description: "Search the messages in your Teams chats with Microsoft Search, most relevant first: the first 25 matches, each with its message id, who sent it, when, and the matching text. The query is Microsoft Search's: words, \"exact phrases\", from:maya, sent>2026-11-01, IsMentioned:true, hasAttachment:true, combined like `\"release notes\" from:maya sent>2026-11-01`. Use a message id with teams.chat to read its chat, or teams.send to answer there. It cannot see team channel messages.",
     params: { query: { type: "string", description: "A Microsoft Search query, like budget from:maya or IsMentioned:true sent>2026-11-01." } },
     required: ["query"],
     async run(args, ctx) {
@@ -116,17 +116,23 @@ export const TEAMS_TOOLS: Tool[] = [
     name: "teams.send",
     source: "teams",
     write: true,
-    description: "Post a message in the Teams chat a message is in. id is a message id from teams.messages.",
+    description: "Post a message in a Teams chat: give chat, a chat id from teams.chats (or a Teams chat link), or id, a message id from teams.messages, teams.chat or teams.search, to post in that message's chat. Give one of the two. It cannot start a new chat or post in a team channel.",
     params: {
-      id: { type: "string", description: "A message id from teams.messages; the message goes to its chat." },
+      id: { type: "string", description: "A message id from teams.messages, teams.chat or teams.search; the message goes to its chat." },
+      chat: { type: "string", description: "A chat id from teams.chats, like 19:abc@thread.v2, or a Teams chat link." },
       text: { type: "string", description: "The message to post." },
     },
-    required: ["id", "text"],
+    required: ["text"],
     check: textWithin("text"),
     async run(args, ctx) {
-      const id = pathId(args.id, TEAMS_ID, "id must be a Teams message id from teams.messages, like 19:abc@thread.v2:1712345678901.");
-      await send(ctx, "teams", `/api/teams/messages/${id}/message`, { text: args.text }, "Whether the Teams message was sent is unknown");
-      return "Sent the Teams message.";
+      if ((args.id === undefined) === (args.chat === undefined)) throw new Error("Give exactly one of chat (a chat id from teams.chats) or id (a message id).");
+      const unsure = "Whether the Teams message was sent is unknown";
+      const sent = args.chat === undefined
+        ? await send(ctx, "teams", `/api/teams/messages/${pathId(args.id, TEAMS_ID, "id must be a Teams message id from teams.messages, teams.chat or teams.search, like 19:abc@thread.v2:1712345678901.")}/message`, { text: args.text }, unsure)
+        : await send(ctx, "teams", `/api/teams/chats/${chatId(args.chat, "chat")}/messages`, { text: args.text }, unsure);
+      if (typeof sent.id !== "string" || !sent.id) return "Sent the Teams message.";
+      const chat = sent.id.slice(0, sent.id.lastIndexOf(":"));
+      return `Sent the Teams message to chat ${chat} (https://teams.microsoft.com/l/chat/${encodeURIComponent(chat)}/0). Its id is ${sent.id}.`;
     },
   },
 ];

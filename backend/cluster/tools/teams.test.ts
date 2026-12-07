@@ -142,3 +142,35 @@ test("teams.search says when nothing matched, pages a long result, and refuses a
   assert.deepEqual(await blank.run("teams.search", { query: "  " }), { ok: false, text: "query must be 1 to 500 characters." });
   assert.deepEqual(asked(blank.seen), []);
 });
+
+test("teams.send posts to a chat by its id or link, and names the chat and the new message", async () => {
+  const source = await teams(200, { ok: true, id: "19:capstone@thread.v2:1765000000009" });
+
+  const sent = await source.run("teams.send", { chat: "19:capstone@thread.v2", text: "On it." });
+  assert.deepEqual(sent, { ok: true, text: "Sent the Teams message to chat 19:capstone@thread.v2 (https://teams.microsoft.com/l/chat/19%3Acapstone%40thread.v2/0). Its id is 19:capstone@thread.v2:1765000000009." });
+  await source.run("teams.send", { chat: "https://teams.microsoft.com/l/chat/19%3Acapstone%40thread.v2/0?tenantId=t1", text: "On it." });
+  await source.run("teams.send", { id: "19:capstone@thread.v2:1765000000002", text: "On it." });
+  assert.deepEqual(asked(source.seen), [
+    { path: "/api/teams/chats/19%3Acapstone%40thread.v2/messages", body: { text: "On it." } },
+    { path: "/api/teams/chats/19%3Acapstone%40thread.v2/messages", body: { text: "On it." } },
+    { path: "/api/teams/messages/19%3Acapstone%40thread.v2%3A1765000000002/message", body: { text: "On it." } },
+  ]);
+});
+
+test("teams.send needs exactly one of chat or id, and a chat shaped like one", async () => {
+  const source = await teams(200, { ok: true });
+  const either = "Give exactly one of chat (a chat id from teams.chats) or id (a message id).";
+
+  assert.deepEqual(await source.run("teams.send", { text: "Hi" }), { ok: false, text: either });
+  assert.deepEqual(await source.run("teams.send", { chat: "19:a@thread.v2", id: "19:a@thread.v2:1", text: "Hi" }), { ok: false, text: either });
+  assert.match((await source.run("teams.send", { chat: "C0123ABC", text: "Hi" })).text, /^chat must be a Teams chat id/);
+  assert.deepEqual(asked(source.seen), []);
+});
+
+test("teams.send says plainly when Teams refused, and when the message may or may not have been sent", async () => {
+  assert.deepEqual(await (await teams(403, { error: "Teams refused to send this message (HTTP 403): Not a member." })).run("teams.send", { chat: "19:a@thread.v2", text: "Hi" }), { ok: false, text: "Teams refused to send this message (HTTP 403): Not a member." });
+  assert.deepEqual(await (await teams(502, { error: "Teams could not send this message (HTTP 500). Please try again." })).run("teams.send", { chat: "19:a@thread.v2", text: "Hi" }), {
+    ok: null,
+    text: "Whether the Teams message was sent is unknown: check Teams. Teams could not send this message (HTTP 500). Please try again.",
+  });
+});
