@@ -1,4 +1,4 @@
-import { call, chatLine, count, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, timeIn, when, withLink, youAre } from "./shared.ts";
+import { apiTool, call, chatLine, count, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, timeIn, when, withLink, youAre } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const SLACK_ID = /^[A-Z0-9]{2,20}:\d{1,12}\.\d{1,8}$/;
@@ -139,6 +139,12 @@ export const SLACK_TOOLS: Tool[] = [
       ];
       return entries(people, personLine, `Slack people matching ${snip(name, 100)}`, args.skip, notes);
     },
+  }),
+  apiTool({
+    source: "slack",
+    api: "Web API (read methods only)",
+    small: "limit=",
+    examples: ["/conversations.history?channel=C0123ABC&latest=1712345678.000100&inclusive=true&limit=1", "/users.info?user=U0123ABC"],
   }),
   {
     name: "slack.send",

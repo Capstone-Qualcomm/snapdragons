@@ -176,3 +176,20 @@ test("slack.send passes on Slack's refusal, and says a send with no clear answer
   const unclear = await run("slack.send", { id: "C1:1796000000.000300", text: "hi", thread: true }, 502, { error: "Slack failed (internal_error)." });
   assert.deepEqual({ ok: unclear.ok, text: unclear.text }, { ok: null, text: "Whether the Slack message was sent is unknown: check Slack. Slack failed (internal_error)." });
 });
+
+test("slack.api shows who reacted to a message, without the message's rich-text copy", async () => {
+  const history = { ok: true, messages: [{ user: "U2", text: "Shipping today", ts: "1712345678.000100", blocks: [{ type: "rich_text", elements: [] }], reactions: [{ name: "tada", users: ["U3", "U4"], count: 2 }] }], has_more: false, response_metadata: { next_cursor: "" } };
+  const path = "/conversations.history?channel=C0123ABC&latest=1712345678.000100&inclusive=true&limit=1";
+  const result = await run("slack.api", { path }, 200, { answer: history });
+  assert.deepEqual(result.seen.map((seen) => seen.path), [`/api/slack/api?${new URLSearchParams({ path })}`]);
+  assert.equal(result.text, "ok: true\nmessages:\n  - user: U2\n    text: Shipping today\n    ts: 1712345678.000100\n    reactions:\n      - name: tada\n        users: U3, U4\n        count: 2\nhas_more: false");
+});
+
+test("slack.api gives back the refusal of a method that is not a read, in the backend's words", async () => {
+  const said = "\"chat.postMessage\" is not one of the Slack reads allowed here. Only these methods can be called: auth.test. A change to Slack goes through slack.send, with the person's approval.";
+  const refused = await run("slack.api", { path: "/chat.postMessage?channel=C1&text=hi" }, 400, { error: said });
+  assert.deepEqual({ ok: refused.ok, text: refused.text }, { ok: false, text: said });
+  assert.equal((await run("slack.api", { path: "/users.list?limit=5" }, 200, { answer: { ok: true, members: [] } })).text, "ok: true");
+  const bad = await run("slack.api", { path: "chat.postMessage" }, 200, {});
+  assert.deepEqual({ ok: bad.ok, seen: bad.seen.length }, { ok: false, seen: 0 });
+});

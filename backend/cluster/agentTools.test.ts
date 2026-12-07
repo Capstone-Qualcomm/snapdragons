@@ -141,6 +141,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "1 Slack people matching priya:\nU2 | Priya Raman, shown as Priya, @priya | direct message D2",
   },
   {
+    tool: "slack.api",
+    args: { path: "/users.info?user=U0123ABC" },
+    path: "/api/slack/api?path=%2Fusers.info%3Fuser%3DU0123ABC",
+    answer: { answer: { ok: true, user: { id: "U0123ABC", real_name: "Priya Raman", tz: "Asia/Kolkata", profile: { title: "", image_48: "https://a/48", avatar_hash: "g1" } } } },
+    text: "ok: true\nuser:\n  id: U0123ABC\n  real_name: Priya Raman\n  tz: Asia/Kolkata",
+  },
+  {
     tool: "outlook.messages",
     args: {},
     path: "/api/outlook/messages",
@@ -588,6 +595,7 @@ const TEXTS: Array<{ tool: string; args: Record<string, Json>; answer: unknown; 
   })(),
   apiLong("jira.api", "/rest/api/3/issue/APP-12/changelog"),
   apiLong("github.api", "/repos/acme/api/pulls/42/commits"),
+  apiLong("slack.api", "/conversations.history?channel=C0123ABC&limit=200"),
 ];
 
 test("every read whose result can be long takes skip, and is in a paging test below", () => {
