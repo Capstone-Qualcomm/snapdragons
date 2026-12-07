@@ -84,6 +84,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "acme/api#12 [issue, closed as not_planned] Webhooks drop\nhttps://github.com/acme/api/issues/12\nBy dana, created 2026-11-27 08:00 UTC, updated 2026-11-28 08:00 UTC, closed 2026-11-28 08:00 UTC\nAssigned to nobody | labels bug | milestone December\n\nDescription:\nThey drop\nunder load.\n\n1 comments:\nsam, 2026-11-28 07:00 UTC: Seen it too.",
   },
   {
+    tool: "github.repos",
+    args: {},
+    path: "/api/github/repositories",
+    answer: { login: "dana", total: 1, repositories: [{ fullName: "acme/api", private: true, archived: false, description: "The API", defaultBranch: "main", pushedAt: "2026-11-28T08:00:00Z", url: "https://github.com/acme/api" }] },
+    text: "1 GitHub repositories this app can reach (you are dana on GitHub):\nacme/api [private] default branch main | pushed 2026-11-28 08:00 UTC | https://github.com/acme/api\n  The API",
+  },
+  {
     tool: "slack.messages",
     args: {},
     path: "/api/slack/messages",
@@ -359,6 +366,7 @@ const LISTS: Array<{ tool: string; args: Record<string, Json>; key: string; item
   { tool: "jira.search", args: { jql: "project = APP" }, key: "issues", item: (index) => ({ key: `APP-${index + 1}`, summary: `Issue ${index + 1}`, status: "To Do", issueType: "Task", updated: SENT, url: `https://x.atlassian.net/browse/APP-${index + 1}`, sprints: [], labels: [pad(index)], storyPointEstimate: null, reporter: "Dana", assignee: null }) },
   { tool: "github.my_issues", args: {}, key: "issues", item: (index) => ({ kind: "issue", repository: `acme/r${index}`, number: index + 1, title: `Title ${index}`, updatedAt: SENT, url: `https://github.com/acme/r${index}/issues/${index + 1}${pad(index)}` }) },
   { tool: "github.search", args: { query: "is:issue" }, key: "results", item: (index) => ({ repository: `acme/r${index}`, number: index + 1, kind: "issue", title: `Title ${index}`, state: "open", draft: false, author: "dana", assignees: [], labels: [], comments: index, updatedAt: SENT, url: `https://github.com/acme/r${index}/issues/${index + 1}${pad(index)}` }) },
+  { tool: "github.repos", args: {}, key: "repositories", item: (index) => ({ fullName: `acme/r${index}`, private: false, archived: false, description: `Repository ${index}`, defaultBranch: "main", pushedAt: SENT, url: `https://github.com/acme/r${index}${pad(index)}` }) },
   { tool: "slack.messages", args: {}, key: "messages", item: (index) => ({ id: `C1:${index}.1`, kind: "mention", from: `Person ${index}`, where: `#c${pad(index)}`, text: `hello ${index}`, sentAt: SENT }) },
   { tool: "outlook.messages", args: {}, key: "messages", item: (index) => ({ id: `M${index}`, from: `Sender ${index}${pad(index)}`, subject: `Subject ${index}`, receivedAt: SENT }) },
   { tool: "teams.messages", args: {}, key: "messages", item: (index) => ({ id: `19:a@b:${index}`, kind: "dm", from: `Person ${index}`, where: `Chat ${pad(index)}`, text: `hi ${index}`, sentAt: SENT }) },
