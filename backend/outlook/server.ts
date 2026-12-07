@@ -3,8 +3,8 @@ import { pathToFileURL } from "node:url";
 import { createSourceActivity } from "../source-activity.mts";
 import { createSessions } from "../sessions.mts";
 import { createSourceServer, readJson, send } from "../source-server.mts";
-import { LISTED_FOLDERS, OutlookError, createOutlookApi } from "./outlook-api.ts";
-import type { ListedFolder } from "./outlook-api.ts";
+import { LISTED_FOLDERS, MOVE_FOLDERS, OutlookError, createOutlookApi } from "./outlook-api.ts";
+import type { ListedFolder, MoveFolder } from "./outlook-api.ts";
 import { createOutlookAuth } from "./outlook-auth.ts";
 import type { OutlookConnection } from "./outlook-auth.ts";
 
@@ -118,7 +118,7 @@ export function createOutlookServer(options: ServerOptions = {}) {
         return true;
       }
 
-      const messageRoute = url.pathname.match(/^\/api\/outlook\/messages\/([^/]+)\/(thread|delete|reply|forward|mark)$/);
+      const messageRoute = url.pathname.match(/^\/api\/outlook\/messages\/([^/]+)\/(thread|delete|reply|forward|mark|move)$/);
       if (!messageRoute || (req.method === "GET") !== (messageRoute[2] === "thread")) return false;
       let messageId: string;
       try {
@@ -171,15 +171,23 @@ export function createOutlookServer(options: ServerOptions = {}) {
         });
         return true;
       }
-      const { read, flagged } = body;
-      if ((read !== undefined && typeof read !== "boolean") || (flagged !== undefined && typeof flagged !== "boolean") || (read === undefined && flagged === undefined)) {
-        send(res, 400, { error: "Give read, flagged or both, each true or false." });
+      if (action === "mark") {
+        const { read, flagged } = body;
+        if ((read !== undefined && typeof read !== "boolean") || (flagged !== undefined && typeof flagged !== "boolean") || (read === undefined && flagged === undefined)) {
+          send(res, 400, { error: "Give read, flagged or both, each true or false." });
+          return true;
+        }
+        await answer(res, async () => {
+          await outlookApi.markMessage(messageId, { read, flagged });
+          return { ok: true };
+        });
         return true;
       }
-      await answer(res, async () => {
-        await outlookApi.markMessage(messageId, { read, flagged });
-        return { ok: true };
-      });
+      if (!(MOVE_FOLDERS as readonly unknown[]).includes(body.folder)) {
+        send(res, 400, { error: `The folder must be one of: ${MOVE_FOLDERS.join(", ")}.` });
+        return true;
+      }
+      await answer(res, async () => ({ ok: true, ...await outlookApi.moveMessage(messageId, body.folder as MoveFolder) }));
       return true;
     },
   });

@@ -33,6 +33,9 @@ export type OutlookThreadMessage = {
 // The folders a person can list by name. Graph's well-known names, so no folder id is needed.
 export const LISTED_FOLDERS = ["inbox", "sentitems", "archive", "deleteditems", "junkemail"] as const;
 export type ListedFolder = typeof LISTED_FOLDERS[number];
+// Where a message can be moved: out of the inbox, or back into it.
+export const MOVE_FOLDERS = ["archive", "inbox"] as const;
+export type MoveFolder = typeof MOVE_FOLDERS[number];
 
 type GraphAddress = { emailAddress?: { name?: unknown; address?: unknown } };
 
@@ -218,7 +221,17 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     await graph(`/v1.0/me/messages/${messagePath(messageId)}`, "update this message", "change", { method: "PATCH", json: changes });
   }
 
-  return { getUnreadMessages, searchMessages, getFolderMessages, getConversation, deleteMessage, replyToMessage, forwardMessage, sendMail, markMessage };
+  // A moved message gets a new id in its new folder, so the new id and link are returned.
+  async function moveMessage(messageId: string, folder: MoveFolder): Promise<{ id: string; url: string }> {
+    const response = await graph(`/v1.0/me/messages/${messagePath(messageId)}/move`, "move this message", "change", { method: "POST", json: { destinationId: folder } });
+    const moved = await response.json().catch(() => null) as GraphMessage | null;
+    return {
+      id: typeof moved?.id === "string" ? moved.id : "",
+      url: typeof moved?.webLink === "string" ? moved.webLink : "",
+    };
+  }
+
+  return { getUnreadMessages, searchMessages, getFolderMessages, getConversation, deleteMessage, replyToMessage, forwardMessage, sendMail, markMessage, moveMessage };
 }
 
 function messagePath(messageId: string): string {
