@@ -273,13 +273,27 @@ export function valueWords(tool: string, arg: string, value: Json): string {
   return JSON.stringify(value, null, 2);
 }
 
-// The argument holding what a write says, so a change in the report can show it.
-const SAID: Record<string, string> = { "jira.create_issue": "summary", "github.comment": "body", "slack.send": "text", "outlook.reply": "comment", "teams.send": "text" };
+// The arguments holding what a write says, so a change in the report can show it. A change that only
+// moves, marks or sets fields says nothing; its outcome names what changed.
+const SAID: Record<string, string[]> = {
+  "jira.create_issue": ["summary"],
+  "jira.comment": ["body"],
+  "github.comment": ["body"],
+  "github.create_issue": ["title"],
+  "slack.send": ["text"],
+  "outlook.reply": ["comment"],
+  "outlook.send": ["subject", "body"],
+  "outlook.forward": ["comment"],
+  "teams.send": ["text"],
+  "notion.create_page": ["title"],
+  "notion.append": ["text"],
+  "notion.comment": ["text"],
+};
 
 // A change as the report lists it: what it was, where it stands, and what it said.
 export function changeWords(action: Action): string {
-  const said = action.args[SAID[action.tool]];
-  return `${toolWords(action.tool)}: ${actionWords(action).text}${typeof said === "string" ? ` ${argWords(action.tool, SAID[action.tool])}: “${said}”` : ""}`;
+  const said = (SAID[action.tool] ?? []).flatMap((arg) => (typeof action.args[arg] === "string" ? [` ${argWords(action.tool, arg)}: “${action.args[arg]}”`] : []));
+  return `${toolWords(action.tool)}: ${actionWords(action).text}${said.join("")}`;
 }
 
 // The model replies {"thought": "...", "action": {...}}. Its thought is the line a person reads;

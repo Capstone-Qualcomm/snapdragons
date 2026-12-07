@@ -932,6 +932,19 @@ describe("Assistant: agent jobs", () => {
     expect(within(screen.getByRole("list", { name: "Turns of Jira" })).getByText("Thought 2")).toBeTruthy();
   });
 
+  it("lists a new email under Changes with its subject and what it said", async () => {
+    const steps = [agentStep("T-1", { status: "done", runs: [run("Q-02", { start: now - 9000, end: now - 2000, to: 1, outcome: "done" })] })];
+    const finished = agentJob({ result: "Sent Lee the date.", turns: 2 }, { doneAt: now - 1000, nodes: 1 });
+    const email = { to: ["lee@example.com"], cc: [], subject: "Demo date", body: "Thursday at 2." };
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    detail = { job: finished, steps, actions: [proposal({ tool: "outlook.send", args: email, status: "done", outcome: "Sent the email \"Demo date\" to lee@example.com." })] };
+    open();
+    await screen.findByRole("region", { name: "Cluster" });
+    state = agentCluster([finished], steps);
+    fireEvent.click(await screen.findByRole("tab", { name: "Changes" }));
+    expect(within(screen.getByRole("tabpanel")).getByRole("listitem").textContent).toBe("Send a new email: Done: Sent the email \"Demo date\" to lee@example.com. Subject: “Demo date” Message: “Thursday at 2.”");
+  });
+
   it("leads with more than a bare \"Done.\", and says 1 board, not 1 boards", async () => {
     state = agentCluster([agentJob()], [agentStep("T-1")]);
     open();
