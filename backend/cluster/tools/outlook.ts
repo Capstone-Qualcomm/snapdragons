@@ -2,7 +2,11 @@ import { call, entries, listed, listIn, oneLine, paged, part, pathId, send, snip
 import type { Json, Tool } from "./shared.ts";
 
 const OUTLOOK_ID = /^[A-Za-z0-9+/=_-]{1,400}$/;
+const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/;
 const MAX_QUERY = 500;
+
+// The folders outlook.recent lists, by the names Outlook gives them.
+const FOLDERS: Record<string, string> = { inbox: "Inbox", sentitems: "Sent Items", archive: "Archive", deleteditems: "Deleted Items", junkemail: "Junk Email" };
 
 type Me = { name: string | null; email: string | null };
 type OutlookMessage = {
@@ -36,7 +40,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     name: "outlook.messages",
     source: "outlook",
     write: false,
-    description: "Your unread Outlook Inbox emails from the last three days, newest first: id, sender, when, subject and the start of the text. Use an id with outlook.thread to read it or outlook.reply to answer it. For other mail use outlook.search.",
+    description: "Your unread Outlook Inbox emails from the last three days, newest first: id, sender, when, subject and the start of the text. Use an id with outlook.thread to read it or outlook.reply to answer it. For other mail use outlook.search or outlook.recent.",
     params: {},
     required: [],
     async run(args, ctx) {
@@ -51,7 +55,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     name: "outlook.search",
     source: "outlook",
     write: false,
-    description: "Search all of your Outlook mail, every folder, read or not, any date, with Outlook's own search language. Words alone match the sender, subject and text; narrow with from:, to:, cc:, subject:, body:, attachment:, hasAttachments:true, received>=2026-11-01, and AND / OR. Examples: from:lee deadline | subject:\"project update\" | hasAttachments:true from:dana | invoice OR receipt. Gives the newest 50 matches by when they were sent, each with id, sender, recipients, when, read or not, attachments, subject, link and the start of its text. Use an id with outlook.thread to read the whole conversation. It cannot see calendar events or contacts.",
+    description: "Search all of your Outlook mail, every folder, read or not, any date, with Outlook's own search language. Words alone match the sender, subject and text; narrow with from:, to:, cc:, subject:, body:, attachment:, hasAttachments:true, received>=2026-11-01, and AND / OR. Examples: from:lee deadline | subject:\"project update\" | hasAttachments:true from:dana | invoice OR receipt. Gives the newest 50 matches by when they were sent, each with id, sender, recipients, when, read or not, attachments, subject, link and the start of its text. Use an id with outlook.thread to read the whole conversation. It cannot see calendar events or contacts. For the newest mail in one folder by date, use outlook.recent.",
     params: { query: { type: "string", description: "What to search for, in Outlook's search language, like from:lee subject:\"q3 plan\"." } },
     required: ["query"],
     async run(args, ctx) {
@@ -59,6 +63,24 @@ export const OUTLOOK_TOOLS: Tool[] = [
       if (!query || query.length > MAX_QUERY || /[\u0000-\u001f]/.test(query)) throw new Error(`query must be 1 to ${MAX_QUERY} characters on one line.`);
       const data = await call(ctx, "outlook", `/api/outlook/search?q=${encodeURIComponent(query)}`);
       return entries(listIn<OutlookMessage>(data, "messages", "outlook"), messageLine, `emails matching ${snip(query, 100)}${mailbox(data.me as Me | undefined)}`, args.skip);
+    },
+  }),
+  paged("items", {
+    name: "outlook.recent",
+    source: "outlook",
+    write: false,
+    description: "The newest 50 emails in one Outlook folder, newest first, optionally only those received since a date or time: for questions like \"what came in this week\" or \"what did I send yesterday\". Each has id, sender, recipients, when, read or not, attachments, subject, link and the start of its text. Use an id with outlook.thread to read the whole conversation. To find mail by who or what, use outlook.search.",
+    params: {
+      folder: { type: "string", description: "inbox, sentitems (Sent Items), archive, deleteditems (Deleted Items) or junkemail (Junk Email).", enum: Object.keys(FOLDERS) },
+      since: { type: "string", description: "Only mail received since then: a date like 2026-12-01 (from midnight UTC) or a time like 2026-12-01T09:00:00Z. Leave out for the newest mail." },
+    },
+    required: ["folder"],
+    async run(args, ctx) {
+      if (args.since !== undefined && !DATE.test(String(args.since))) throw new Error("since must be a date like 2026-12-01 or a time like 2026-12-01T09:00:00Z.");
+      const since = args.since === undefined ? "" : `?since=${encodeURIComponent(String(args.since))}`;
+      const data = await call(ctx, "outlook", `/api/outlook/folders/${args.folder}/messages${since}`);
+      const noun = `emails in ${FOLDERS[String(args.folder)]}${args.since === undefined ? "" : ` since ${args.since}`}${mailbox(data.me as Me | undefined)}`;
+      return entries(listIn<OutlookMessage>(data, "messages", "outlook"), messageLine, noun, args.skip);
     },
   }),
   paged("characters", {

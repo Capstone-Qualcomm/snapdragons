@@ -42,6 +42,14 @@ test("a long search is given a part at a time, and skip reads on from the same r
   assert.equal(new Set(source.seen.map((request) => request.path)).size, 1);
 });
 
+test("outlook.recent lists one folder since a date, and names the folder", async () => {
+  const source = await fakeSource(200, { messages: [found], me });
+  const result = await runTool("outlook.recent", { folder: "sentitems", since: "2026-12-01" }, source.ctx);
+  assert.match(result.text, /^1 emails in Sent Items since 2026-12-01 \(the mailbox of Sam Tester <sam@example.com>\):\nAAMkAGI2= \| from Lee Chen/);
+  await runTool("outlook.recent", { folder: "inbox" }, source.ctx);
+  assert.deepEqual(source.seen.map((request) => request.path), ["/api/outlook/folders/sentitems/messages?since=2026-12-01", "/api/outlook/folders/inbox/messages"]);
+});
+
 test("outlook.messages shows the sender's address and the start of the text", async () => {
   assert.equal((await run("outlook.messages", {}, 200, { messages: [found] })).text, "1 unread emails:\nAAMkAGI2= | from Lee Chen <lee@example.com> | 2026-12-01 09:00 UTC | Q3 plan\n  Here is the plan");
 });
@@ -52,6 +60,8 @@ test("bad arguments are refused before Outlook is asked", async () => {
     ["outlook.search", { query: "  " }, /query must be 1 to 500 characters on one line/],
     ["outlook.search", { query: "from:lee\nsubject:x" }, /on one line/],
     ["outlook.search", { query: "x".repeat(501) }, /1 to 500/],
+    ["outlook.recent", { folder: "drafts" }, /folder must be one of: inbox, sentitems, archive, deleteditems, junkemail/],
+    ["outlook.recent", { folder: "inbox", since: "yesterday" }, /since must be a date/],
   ];
   for (const [name, args, error] of cases) {
     const result = await runTool(name, args, source.ctx);

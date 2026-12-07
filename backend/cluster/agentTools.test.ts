@@ -140,6 +140,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "1 emails matching from:lee budget (the mailbox of You <you@example.com>):\nAAMkAGI2= | from Lee Chen <lee@example.com> to you@example.com | 2026-11-29 07:00 UTC | Budget for Q1 | https://outlook.office.com/x\n  Can you send the numbers?",
   },
   {
+    tool: "outlook.recent",
+    args: { folder: "inbox", since: "2026-11-28" },
+    path: "/api/outlook/folders/inbox/messages?since=2026-11-28",
+    answer: { messages: [{ id: "AAMkAGI2=", from: "Lee Chen", fromAddress: "lee@example.com", to: [], toCount: 0, subject: "Budget for Q1", receivedAt: "2026-11-29T07:00:00Z", isRead: false, hasAttachments: true, preview: "", url: "" }], me: { name: "You", email: "you@example.com" } },
+    text: "1 emails in Inbox since 2026-11-28 (the mailbox of You <you@example.com>):\nAAMkAGI2= | from Lee Chen <lee@example.com> | 2026-11-29 07:00 UTC | unread, has attachments | Budget for Q1",
+  },
+  {
     tool: "outlook.thread",
     args: { id: "AAMk/AGI2=" },
     path: "/api/outlook/messages/AAMk%2FAGI2%3D/thread",
@@ -417,6 +424,7 @@ const LISTS: Array<{ tool: string; args: Record<string, Json>; key: string; item
   { tool: "slack.people", args: { name: "person" }, key: "people", item: (index) => ({ id: `U${index}`, handle: `person${index}`, realName: `Person ${pad(index)}`, displayName: "", title: "", dm: null }) },
   { tool: "outlook.messages", args: {}, key: "messages", item: (index) => ({ id: `M${index}`, from: `Sender ${index}${pad(index)}`, subject: `Subject ${index}`, receivedAt: SENT }) },
   { tool: "outlook.search", args: { query: "budget" }, key: "messages", item: (index) => ({ id: `M${index}`, from: `Sender ${index}${pad(index)}`, subject: `Subject ${index}`, receivedAt: SENT, preview: `Text ${index}` }) },
+  { tool: "outlook.recent", args: { folder: "sentitems" }, key: "messages", item: (index) => ({ id: `M${index}`, from: `You${pad(index)}`, to: [`person${index}@example.com`], subject: `Subject ${index}`, receivedAt: SENT }) },
   { tool: "teams.messages", args: {}, key: "messages", item: (index) => ({ id: `19:a@b:${index}`, kind: "dm", from: `Person ${index}`, where: `Chat ${pad(index)}`, text: `hi ${index}`, sentAt: SENT }) },
   { tool: "notion.pages", args: {}, key: "pages", item: (index) => ({ id: `page-${index}${pad(index)}`, title: `Page ${index}`, updatedAt: SENT }) },
 ];
