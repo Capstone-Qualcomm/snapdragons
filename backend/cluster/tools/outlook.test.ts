@@ -50,6 +50,19 @@ test("outlook.recent lists one folder since a date, and names the folder", async
   assert.deepEqual(source.seen.map((request) => request.path), ["/api/outlook/folders/sentitems/messages?since=2026-12-01", "/api/outlook/folders/inbox/messages"]);
 });
 
+test("outlook.thread opens an email from its Outlook link and shows recipients and attachments", async () => {
+  const result = await run("outlook.thread", { id: "https://outlook.office365.com/owa/?ItemID=AAMk%2Fx%2By%3D&exvsurl=1&viewmodel=ReadMessageItem" }, 200, { me, messages: [
+    { id: "AAMk-x_y=", from: "Lee Chen", fromAddress: "lee@example.com", subject: "Q3", receivedAt: "2026-12-01T09:00:00Z", content: "Plan\nattached", to: ["Sam Tester <sam@example.com>"], toCount: 1, cc: ["Ops <ops@example.com>"], ccCount: 1, attachments: ["plan.pdf"], url: "https://outlook.office365.com/owa/?ItemID=x" },
+  ] });
+  assert.deepEqual(requests(result.seen), [{ method: "GET", path: "/api/outlook/messages/AAMk-x_y%3D/thread" }]);
+  assert.equal(result.text, [
+    "1 emails in that conversation (the mailbox of Sam Tester <sam@example.com>):",
+    'AAMk-x_y= | from Lee Chen <lee@example.com>, 2026-12-01 09:00 UTC, "Q3" | https://outlook.office365.com/owa/?ItemID=x:',
+    "  to Sam Tester <sam@example.com>; cc Ops <ops@example.com>; attachments: plan.pdf",
+    "  Plan attached",
+  ].join("\n"));
+});
+
 test("outlook.messages shows the sender's address and the start of the text", async () => {
   assert.equal((await run("outlook.messages", {}, 200, { messages: [found] })).text, "1 unread emails:\nAAMkAGI2= | from Lee Chen <lee@example.com> | 2026-12-01 09:00 UTC | Q3 plan\n  Here is the plan");
 });
@@ -62,6 +75,8 @@ test("bad arguments are refused before Outlook is asked", async () => {
     ["outlook.search", { query: "x".repeat(501) }, /1 to 500/],
     ["outlook.recent", { folder: "drafts" }, /folder must be one of: inbox, sentitems, archive, deleteditems, junkemail/],
     ["outlook.recent", { folder: "inbox", since: "yesterday" }, /since must be a date/],
+    ["outlook.thread", { id: "https://evil.example/owa/?ItemID=AAMk" }, /Outlook email link/],
+    ["outlook.thread", { id: "https://outlook.office365.com/owa/?ItemID=..%2F..%2Fsend" }, /email id/],
   ];
   for (const [name, args, error] of cases) {
     const result = await runTool(name, args, source.ctx);

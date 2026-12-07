@@ -2,6 +2,8 @@ import { call, entries, listed, listIn, oneLine, paged, part, pathId, send, snip
 import type { Json, Tool } from "./shared.ts";
 
 const OUTLOOK_ID = /^[A-Za-z0-9+/=_-]{1,400}$/;
+// The hosts Outlook on the web serves an email's link from.
+const OUTLOOK_HOSTS = ["outlook.office365.com", "outlook.office.com", "outlook.live.com"];
 const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/;
 const MAX_QUERY = 500;
 
@@ -13,6 +15,26 @@ type OutlookMessage = {
   id: string; from: string; fromAddress?: string; to?: string[]; toCount?: number; cc?: string[]; ccCount?: number;
   subject: string; receivedAt: string; isRead?: boolean; hasAttachments?: boolean; preview?: string; content?: string; attachments?: string[]; url?: string;
 };
+
+const ID_HELP = "An email id from outlook.messages, outlook.search, outlook.recent or outlook.thread, or the email's Outlook link.";
+
+// An email id for a path, from an id or from the link Outlook gives an email. The link carries the
+// id the way Outlook on the web writes it, with / and + where Graph's id has - and _.
+function emailId(value: Json): string {
+  const what = "id must be an email id from outlook.messages, outlook.search, outlook.recent or outlook.thread, or an Outlook email link.";
+  if (typeof value === "string" && value.startsWith("https://")) {
+    let link: URL;
+    try {
+      link = new URL(value);
+    } catch {
+      throw new Error(what);
+    }
+    const itemId = OUTLOOK_HOSTS.includes(link.hostname) ? link.searchParams.get("ItemID") : null;
+    if (!itemId) throw new Error(what);
+    return pathId(itemId.replace(/\//g, "-").replace(/\+/g, "_"), OUTLOOK_ID, what);
+  }
+  return pathId(value, OUTLOOK_ID, what);
+}
 
 // "Name <address>" when the address adds something to the name.
 const person = (name: string, address?: string) => (address && address !== name ? `${name} <${address}>` : name);
@@ -87,28 +109,36 @@ export const OUTLOOK_TOOLS: Tool[] = [
     name: "outlook.thread",
     source: "outlook",
     write: false,
-    description: "The email conversation a message belongs to, oldest first, with each email's id, sender, time, subject and text. id is an email id from outlook.messages. Use an email's id from here with outlook.reply to answer that one.",
-    params: { id: { type: "string", description: "An email id from outlook.messages." } },
+    description: "The whole email conversation a message belongs to, oldest first, from any folder: each email's id, sender, time, subject, who it went to and was copied to, the names of its attachments, its link and its text. id is an email id from another Outlook tool, or the email's Outlook link. Use an email's id from here with outlook.reply to answer that one. It cannot open the attachments themselves.",
+    params: { id: { type: "string", description: ID_HELP } },
     required: ["id"],
     async run(args, ctx) {
-      const id = pathId(args.id, OUTLOOK_ID, "id must be an email id from outlook.messages.");
-      const messages = listIn<OutlookMessage>(await call(ctx, "outlook", `/api/outlook/messages/${id}/thread`), "messages", "outlook");
-      return part(listed(messages, (message) => `${message.id} | from ${message.from}, ${when(message.receivedAt)}, "${snip(message.subject, 200)}":\n  ${oneLine(message.content)}`, "emails in that conversation"), args.skip);
+      const data = await call(ctx, "outlook", `/api/outlook/messages/${emailId(args.id)}/thread`);
+      const messages = listIn<OutlookMessage>(data, "messages", "outlook");
+      return part(listed(messages, (message) => {
+        const sent = [
+          message.to?.length ? `to ${people(message.to, message.toCount)}` : "",
+          message.cc?.length ? `cc ${people(message.cc, message.ccCount)}` : "",
+          message.attachments?.length ? `attachments: ${message.attachments.map((name) => snip(name, 100)).join(", ")}` : "",
+        ].filter(Boolean).join("; ");
+        const link = message.url ? ` | ${message.url}` : "";
+        return `${message.id} | from ${person(message.from, message.fromAddress)}, ${when(message.receivedAt)}, "${snip(message.subject, 200)}"${link}:${sent ? `\n  ${sent}` : ""}\n  ${oneLine(message.content)}`;
+      }, `emails in that conversation${mailbox(data.me as Me | undefined)}`), args.skip);
     },
   }),
   {
     name: "outlook.reply",
     source: "outlook",
     write: true,
-    description: "Reply to the sender of an email, and mark it read. id is an email id from outlook.messages or outlook.thread.",
+    description: "Reply to the sender of an email, and mark it read. id is an email id from another Outlook tool, or the email's Outlook link.",
     params: {
-      id: { type: "string", description: "An email id from outlook.messages or outlook.thread." },
+      id: { type: "string", description: ID_HELP },
       comment: { type: "string", description: "The reply's text." },
     },
     required: ["id", "comment"],
     check: textWithin("comment"),
     async run(args, ctx) {
-      const id = pathId(args.id, OUTLOOK_ID, "id must be an email id from outlook.messages or outlook.thread.");
+      const id = emailId(args.id);
       const result = await send(ctx, "outlook", `/api/outlook/messages/${id}/reply`, { comment: args.comment }, "Whether the reply was sent is unknown");
       return result.markedRead === false ? "Sent the reply, but the email could not be marked read." : "Sent the reply.";
     },
