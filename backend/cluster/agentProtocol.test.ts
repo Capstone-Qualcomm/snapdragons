@@ -141,15 +141,45 @@ test("a </data> inside a tool result or an answer cannot close the wrapper", () 
   assert.equal(messages[3].content, `<data tool="jira.my_issues">\n${neutralised}\n</data>\n\nReply with your next action as one JSON object.`);
 });
 
-test("older observations are cut to 600 characters and the last three turns stay whole", () => {
+// How much of each earlier text a prompt shows, in prompt order: the length of each run of one letter.
+const runs = (texts: string[], letter: string) => texts.flatMap((text) => text.match(new RegExp(`${letter}{10,}`, "g")) ?? []).map((run) => run.length);
+const OLD = 600 - "… [cut]".length;
+
+test("a short history is shown whole: earlier steps' results and this step's older results alike", () => {
   const long = "x".repeat(MAX_OBSERVATION);
-  const turns = [1, 2, 3, 4, 5].map((n) => turn(n, { observation: long }));
-  const results = buildMessages(context({ history: [{ task: "T-1", turns: [turn(1, { observation: long })] }] }), turns, MANIFEST, { lastTurn: false }).filter((message, index) => message.role === "user" && index > 1);
-  const lengths = results.map((message) => message.content.match(/x{10,}/)![0].length);
-  assert.deepEqual(lengths, [593, 593, MAX_OBSERVATION, MAX_OBSERVATION, MAX_OBSERVATION]);
-  assert.ok(results[0].content.includes("x… [cut]"), "a cut is marked");
-  const brief = buildMessages(context({ history: [{ task: "T-1", turns: [turn(1, { observation: long })] }] }), [], MANIFEST, { lastTurn: false })[1].content;
-  assert.equal(brief.match(/x{10,}/)![0].length, 593, "earlier steps' results are cut as old");
+  const history = [{ task: "T-1", turns: [1, 2, 3].map((n) => turn(n, { observation: long })) }];
+  const messages = buildMessages(context({ history }), [1, 2, 3, 4, 5].map((n) => turn(n, { observation: long })), MANIFEST, { lastTurn: false });
+  assert.deepEqual(runs([messages[1].content], "x"), [MAX_OBSERVATION, MAX_OBSERVATION, MAX_OBSERVATION], "earlier steps");
+  assert.deepEqual(runs(messages.slice(2).map((message) => message.content), "x"), Array(5).fill(MAX_OBSERVATION), "this step");
+  assert.ok(!messages.some((message) => message.content.includes("[cut]")));
+});
+
+test("a long history is cut oldest first, down to 600 characters, until it fits the budget, and the newest stay whole", () => {
+  const history = [{ task: "T-1", turns: Array.from({ length: 12 }, (_, index) => turn(index + 1, { reply: "r".repeat(MAX_REPLY), observation: "x".repeat(MAX_OBSERVATION) })) }];
+  const own = Array.from({ length: 12 }, (_, index) => turn(index + 1, { observation: "y".repeat(MAX_OBSERVATION) }));
+  const messages = buildMessages(context({ history }), own, MANIFEST, { lastTurn: false });
+  // 120,000 characters in all: every earlier step's reply and result is cut, then this step's four oldest results.
+  assert.deepEqual(runs([messages[1].content], "r"), Array(12).fill(OLD));
+  assert.deepEqual(runs([messages[1].content], "x"), Array(12).fill(OLD));
+  const mine = runs(messages.slice(2).map((message) => message.content), "y");
+  assert.deepEqual(mine, [...Array(4).fill(OLD), ...Array(8).fill(MAX_OBSERVATION)]);
+  assert.ok(messages[3].content.includes("y… [cut]"), "a cut is marked");
+  const shown = [...runs([messages[1].content], "[rx]"), ...mine].reduce((sum, length) => sum + length, 0);
+  assert.ok(shown <= 50_000, `${shown} characters`);
+
+  // However long, the last three results are whole.
+  const more = Array.from({ length: 3 }, (_, index) => ({ task: `T-${index}`, turns: history[0].turns }));
+  assert.deepEqual(runs(buildMessages(context({ history: more }), own, MANIFEST, { lastTurn: false }).slice(2).map((message) => message.content), "y").slice(-3), Array(3).fill(MAX_OBSERVATION));
+});
+
+test("the list read in the step before a write is still whole in the step after the decision", () => {
+  const list = Array.from({ length: 60 }, (_, index) => `SPRINT-${index + 1}: In progress, assigned to you`).join("\n");
+  assert.ok(list.length > 1500);
+  const history: AgentContext["history"] = [{ task: "Work it out", turns: [turn(1, { observation: list }), turn(2, { kind: "propose", tool: "slack.send", ok: undefined, observation: undefined, reply: '{"action":{"type":"propose"}}' })] }];
+  const decision = { tool: "slack.send", args: { id: "C1:2", text: "On it" }, approved: true, outcome: "Done: sent." };
+  const brief = buildMessages(context({ history, decision }), [], MANIFEST, { lastTurn: false })[1].content;
+  assert.ok(brief.includes(`Result: <data tool="jira.my_issues">\n${list}\n</data>`));
+  assert.ok(!brief.includes("[cut]"));
 });
 
 const RELATIVE = '"Today", "this week" and "yesterday" in the request mean relative to that.';
@@ -328,6 +358,17 @@ test("the prompt stays a bounded size however long the job ran, and a long helpe
   assert.ok(split < 90_000, `${split} characters`);
   const brief = buildMessages(context({ children }), [], MANIFEST, { lastTurn: false })[1].content;
   assert.equal(brief.match(/a{10,}/)![0].length, 3000 - "… [cut]".length);
+  // A part is told to keep its answer to what the step after it is shown.
+  assert.match(buildMessages(child(), [], MANIFEST, { lastTurn: false })[1].content, /"final": your answer for your part: .* under about 3,000 characters\./);
+});
+
+test("the parts' answers a step waited on count against the history budget, and are never cut for it", () => {
+  const children = Array.from({ length: 6 }, (_, index) => ({ label: `Part ${index}`, goal: "g", answer: "a".repeat(3000) }));
+  const own = Array.from({ length: 12 }, (_, index) => turn(index + 1, { observation: "y".repeat(MAX_OBSERVATION) }));
+  const messages = buildMessages(context({ children }), own, MANIFEST, { lastTurn: false });
+  assert.deepEqual(runs([messages[1].content], "a"), Array(6).fill(3000));
+  // 18,000 for the parts leaves 32,000: of 48,000 in results, the five oldest are cut.
+  assert.deepEqual(runs(messages.slice(2).map((message) => message.content), "y"), [...Array(5).fill(OLD), ...Array(7).fill(MAX_OBSERVATION)]);
 });
 
 // A made-up write tool with list arguments: no real tool takes one yet.
