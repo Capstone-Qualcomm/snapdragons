@@ -41,9 +41,13 @@ export function createTeamsServer(options: ServerOptions = {}) {
     }),
     items: "messages",
     loadItems: ({ teamsApi }) => teamsApi.getMessages(),
-    async routes(req, res, url, { auth, teamsApi }) {
+    async routes(req, res, url, { auth, connection, teamsApi }) {
       if (req.method === "GET" && url.pathname === "/auth/teams/start") { auth.startAuthorization(res); return true; }
       if (req.method === "GET" && url.pathname === "/auth/teams/callback") { await auth.handleCallback(url, res); return true; }
+      if (req.method === "GET" && url.pathname === "/api/teams/chats") {
+        await answer(res, async () => ({ me: connection.user?.name ?? null, chats: await teamsApi.listChats(url.searchParams.get("query") ?? "") }));
+        return true;
+      }
       const messagePath = req.method === "POST" && url.pathname.match(/^\/api\/teams\/messages\/([^/]+)\/message$/);
       if (messagePath) {
         await answer(res, async () => {

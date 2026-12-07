@@ -10,7 +10,26 @@ export type TeamsMessage = {
   url: string;
 };
 
-type GraphChat = { id?: unknown; chatType?: unknown; topic?: unknown; lastMessagePreview?: { createdDateTime?: unknown } };
+// One of the person's chats: the other people in it by name, and a preview of its last message.
+export type TeamsChat = {
+  id: string;
+  kind: string;
+  topic: string | null;
+  members: string[];
+  lastActivity: string | null;
+  preview: { from: string; text: string } | null;
+  url: string;
+};
+
+type GraphChat = {
+  id?: unknown;
+  chatType?: unknown;
+  topic?: unknown;
+  webUrl?: unknown;
+  lastUpdatedDateTime?: unknown;
+  members?: Array<{ userId?: unknown; displayName?: unknown }>;
+  lastMessagePreview?: { createdDateTime?: unknown; messageType?: unknown; isDeleted?: unknown; from?: GraphChatMessage["from"]; body?: { content?: unknown } };
+};
 type GraphChatMessage = {
   id?: unknown;
   createdDateTime?: unknown;
@@ -35,6 +54,9 @@ export class TeamsError extends Error {
 }
 const lookbackMs = 7 * 24 * 60 * 60 * 1000;
 const maxChats = 40;
+// Graph gives at most 50 chats a page; two pages are the 100 most recently active.
+const maxListedChats = 100;
+const maxQuery = 200;
 
 export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, getAccessToken }: TeamsApiOptions) {
   // Every call to Microsoft Graph. doing names the call in the error, like "send this message".
@@ -122,7 +144,7 @@ export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, 
             where: typeof chat.topic === "string" && chat.topic ? chat.topic : isDirect ? "Direct chat" : "Group chat",
             text: cleanMessage(typeof message.body?.content === "string" ? message.body.content : ""),
             sentAt,
-            url: `https://teams.microsoft.com/l/chat/${encodeURIComponent(chatId)}/0`,
+            url: chatUrl(chatId),
           };
         });
       }));
@@ -141,7 +163,53 @@ export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, 
     return typeof sent.id === "string" ? `${chatId}:${sent.id}` : "";
   }
 
-  return { getMessages, sendMessage };
+  // The person's 100 most recently active chats, newest first. Graph cannot filter chats by topic or
+  // member, so query is matched here: every word must be in the topic or a member's name.
+  async function listChats(query = ""): Promise<TeamsChat[]> {
+    if (query.length > maxQuery) throw new TeamsError(`query must be at most ${maxQuery} characters.`, 400);
+    const first = new URL(`${graphOrigin}/v1.0/me/chats`);
+    first.searchParams.set("$top", "50");
+    first.searchParams.set("$expand", "members,lastMessagePreview");
+    first.searchParams.set("$orderby", "lastMessagePreview/createdDateTime desc");
+    const chats: TeamsChat[] = [];
+    let next: URL | undefined = first;
+    while (next && chats.length < maxListedChats) {
+      const page = await graph(next, "load your chats");
+      if (!Array.isArray(page.value)) throw new TeamsError("Microsoft Graph returned an unexpected Teams chat list.", 502);
+      chats.push(...(page.value as GraphChat[]).filter((chat) => typeof chat.id === "string").map(toChat));
+      next = typeof page["@odata.nextLink"] === "string" ? new URL(page["@odata.nextLink"]) : undefined;
+    }
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    return chats.slice(0, maxListedChats).filter((chat) => {
+      const names = `${chat.topic ?? ""} ${chat.members.join(" ")}`.toLowerCase();
+      return words.every((word) => names.includes(word));
+    });
+  }
+
+  function toChat(chat: GraphChat): TeamsChat {
+    const id = chat.id as string;
+    const preview = chat.lastMessagePreview;
+    return {
+      id,
+      kind: typeof chat.chatType === "string" ? chat.chatType : "unknown",
+      topic: typeof chat.topic === "string" && chat.topic ? chat.topic : null,
+      members: (chat.members ?? [])
+        .filter((member) => member.userId !== teamsConnection.user?.id && typeof member.displayName === "string" && member.displayName)
+        .map((member) => member.displayName as string),
+      lastActivity: typeof preview?.createdDateTime === "string" ? preview.createdDateTime : typeof chat.lastUpdatedDateTime === "string" ? chat.lastUpdatedDateTime : null,
+      preview: preview?.messageType === "message" && preview.isDeleted !== true
+        ? { from: typeof preview.from?.user?.displayName === "string" ? preview.from.user.displayName : "Someone", text: cleanMessage(typeof preview.body?.content === "string" ? preview.body.content : "") }
+        : null,
+      url: chatUrl(id, chat.webUrl),
+    };
+  }
+
+  return { getMessages, sendMessage, listChats };
+}
+
+// The chat's link in Teams: the one Graph gave, or the documented deep link for the chat.
+function chatUrl(chatId: string, webUrl?: unknown): string {
+  return typeof webUrl === "string" && webUrl.startsWith("https://teams.microsoft.com/") ? webUrl : `https://teams.microsoft.com/l/chat/${encodeURIComponent(chatId)}/0`;
 }
 
 function cleanMessage(value: string): string {

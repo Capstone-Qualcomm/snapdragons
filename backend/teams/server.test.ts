@@ -274,3 +274,107 @@ test("refuses a send to something that is not a Teams chat id without calling Mi
   assert.equal(response.status, 400);
   assert.deepEqual(await response.json(), { error: "Teams chat could not be identified." });
 });
+
+const sam = { userId: "u1", displayName: "Sam Tester" };
+const graphChats = [
+  {
+    id: "19:u1_u2@unq.gbl.spaces",
+    chatType: "oneOnOne",
+    topic: null,
+    webUrl: "https://teams.microsoft.com/l/chat/19%3Au1_u2%40unq.gbl.spaces/0?tenantId=t1",
+    members: [sam, { userId: "u2", displayName: "Maya Patel" }],
+    lastMessagePreview: { createdDateTime: "2026-12-06T10:00:00Z", messageType: "message", from: { user: { id: "u2", displayName: "Maya Patel" } }, body: { content: "<p>See you at&nbsp;3</p>" } },
+  },
+  {
+    id: "19:capstone@thread.v2",
+    chatType: "group",
+    topic: "Capstone team",
+    members: [sam, { userId: "u2", displayName: "Maya Patel" }, { userId: "u3", displayName: "Jordan Lee" }],
+    lastUpdatedDateTime: "2026-12-01T09:00:00Z",
+    lastMessagePreview: { createdDateTime: "2026-12-05T09:00:00Z", messageType: "systemEventMessage", body: { content: "<systemEventMessage/>" } },
+  },
+];
+
+async function getJson(path: string) {
+  const response = await fetch(path);
+  return [response.status, await response.json()] as const;
+}
+
+test("lists the person's chats with the other members' names and the last message", async () => {
+  let request: URL | undefined;
+  const { fetchImpl } = fakeMicrosoft((url) => {
+    if (url.pathname !== "/v1.0/me/chats") return undefined;
+    request = url;
+    return Response.json({ value: graphChats });
+  });
+  const base = await startServer(fetchImpl);
+  await connectTeams(base);
+
+  const [status, body] = await getJson(base + "/api/teams/chats");
+
+  assert.equal(status, 200);
+  assert.equal(request?.searchParams.get("$top"), "50");
+  assert.equal(request?.searchParams.get("$expand"), "members,lastMessagePreview");
+  assert.equal(request?.searchParams.get("$orderby"), "lastMessagePreview/createdDateTime desc");
+  assert.deepEqual(body, {
+    me: "Sam Tester",
+    chats: [
+      {
+        id: "19:u1_u2@unq.gbl.spaces", kind: "oneOnOne", topic: null, members: ["Maya Patel"], lastActivity: "2026-12-06T10:00:00Z",
+        preview: { from: "Maya Patel", text: "See you at 3" }, url: "https://teams.microsoft.com/l/chat/19%3Au1_u2%40unq.gbl.spaces/0?tenantId=t1",
+      },
+      {
+        id: "19:capstone@thread.v2", kind: "group", topic: "Capstone team", members: ["Maya Patel", "Jordan Lee"], lastActivity: "2026-12-05T09:00:00Z",
+        preview: null, url: "https://teams.microsoft.com/l/chat/19%3Acapstone%40thread.v2/0",
+      },
+    ],
+  });
+});
+
+test("finds chats by every word of the query in the topic or a member's name", async () => {
+  const { fetchImpl } = fakeMicrosoft((url) => (url.pathname === "/v1.0/me/chats" ? Response.json({ value: graphChats }) : undefined));
+  const base = await startServer(fetchImpl);
+  await connectTeams(base);
+  const ids = async (query: string) => ((await getJson(base + `/api/teams/chats?query=${encodeURIComponent(query)}`))[1] as { chats: Array<{ id: string }> }).chats.map((chat) => chat.id);
+
+  assert.deepEqual(await ids("maya"), ["19:u1_u2@unq.gbl.spaces", "19:capstone@thread.v2"]);
+  assert.deepEqual(await ids("CAPSTONE jordan"), ["19:capstone@thread.v2"]);
+  assert.deepEqual(await ids("sam"), [], "the person's own name matches no chat");
+});
+
+test("reads at most two pages of chats, only from Microsoft Graph", async () => {
+  const pages: string[] = [];
+  const page = (n: number, next?: string) => Response.json({
+    value: Array.from({ length: 50 }, (_, index) => ({ id: `19:p${n}c${index}@thread.v2`, chatType: "group", members: [] })),
+    "@odata.nextLink": next,
+  });
+  const { fetchImpl } = fakeMicrosoft((url) => {
+    if (url.pathname !== "/v1.0/me/chats") return undefined;
+    const n = url.searchParams.get("page") ?? "1";
+    pages.push(n);
+    return n === "1" ? page(1, "https://graph.microsoft.com/v1.0/me/chats?page=2") : page(2, "https://graph.microsoft.com/v1.0/me/chats?page=3");
+  });
+  const base = await startServer(fetchImpl);
+  await connectTeams(base);
+
+  const [, body] = await getJson(base + "/api/teams/chats");
+  assert.equal((body as { chats: unknown[] }).chats.length, 100);
+  assert.deepEqual(pages, ["1", "2"]);
+
+  const elsewhere = fakeMicrosoft((url) => (url.pathname === "/v1.0/me/chats" ? Response.json({ value: [], "@odata.nextLink": "https://example.com/steal" }) : undefined));
+  const otherBase = await startServer(elsewhere.fetchImpl);
+  await connectTeams(otherBase);
+  assert.deepEqual(await getJson(otherBase + "/api/teams/chats"), [502, { error: "Microsoft Graph returned an unexpected page URL." }]);
+});
+
+test("passes on a chat list Teams refused, and a failure as 502", async () => {
+  let answer = new Response(null, { status: 500 });
+  const { fetchImpl } = fakeMicrosoft((url) => (url.pathname === "/v1.0/me/chats" ? answer : undefined));
+  const base = await startServer(fetchImpl);
+  await connectTeams(base);
+
+  assert.deepEqual(await getJson(base + "/api/teams/chats"), [502, { error: "Teams could not load your chats (HTTP 500). Please try again." }]);
+  answer = Response.json({ error: { message: "Insufficient privileges." } }, { status: 403 });
+  assert.deepEqual(await getJson(base + "/api/teams/chats"), [403, { error: "Teams refused to load your chats (HTTP 403): Insufficient privileges." }]);
+  assert.deepEqual(await getJson(base + `/api/teams/chats?query=${"a".repeat(201)}`), [400, { error: "query must be at most 200 characters." }]);
+});
