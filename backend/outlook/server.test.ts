@@ -180,7 +180,7 @@ test("rejects mail changes from other sites", async () => {
   await connectOutlook(base);
   const before = calls.length;
 
-  for (const path of ["/api/outlook/messages/m1/delete", "/api/outlook/messages/m1/reply"]) {
+  for (const path of ["/api/outlook/messages/m1/delete", "/api/outlook/messages/m1/reply", "/api/outlook/send"]) {
     assert.equal((await post(base, path, { comment: "hi" }, "https://attacker.example")).status, 403, path);
   }
   assert.equal(calls.length, before);
@@ -312,6 +312,43 @@ test("reads a conversation with its recipients and attachment names, oldest firs
   const { params } = calls.find((call) => call.path === "/v1.0/me/messages")!;
   assert.equal(params.get("$filter"), "conversationId eq 'c''1'");
   assert.equal(params.get("$expand"), "attachments($select=name,isInline)");
+});
+
+test("sends a new email as escaped HTML to and cc the addresses given", async () => {
+  const { fetchImpl, calls } = fakeMicrosoft((call) => call.path === "/v1.0/me/sendMail" ? new Response(null, { status: 202 }) : undefined);
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+
+  const response = await post(base, "/api/outlook/send", { to: ["lee@example.com"], cc: ["ops@example.com"], subject: "Q3", body: "Plan <v2>\n\nSam" });
+  assert.deepEqual(await response.json(), { ok: true });
+  const sent = calls.find((call) => call.path === "/v1.0/me/sendMail")!;
+  assert.equal(sent.method, "POST");
+  assert.deepEqual(JSON.parse(sent.body!), {
+    message: {
+      subject: "Q3",
+      body: { contentType: "HTML", content: "<p>Plan &lt;v2&gt;</p><p>Sam</p>" },
+      toRecipients: [{ emailAddress: { address: "lee@example.com" } }],
+      ccRecipients: [{ emailAddress: { address: "ops@example.com" } }],
+    },
+    saveToSentItems: true,
+  });
+});
+
+test("refuses an email with a bad address, no subject or no text, without sending", async () => {
+  const { fetchImpl, calls } = fakeMicrosoft();
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+  const before = calls.length;
+  const email = { to: ["lee@example.com"], subject: "Q3", body: "Hi" };
+
+  for (const bad of [
+    { ...email, to: undefined }, { ...email, to: [] }, { ...email, to: "lee@example.com" }, { ...email, to: ["Lee <lee@example.com>"] },
+    { ...email, to: ["lee@example.com, ops@example.com"] }, { ...email, to: Array(51).fill("lee@example.com") }, { ...email, cc: ["ops"] },
+    { ...email, subject: " " }, { ...email, subject: "s".repeat(256) }, { ...email, body: "" },
+  ]) {
+    assert.equal((await post(base, "/api/outlook/send", bad)).status, 400, JSON.stringify(bad).slice(0, 80));
+  }
+  assert.equal(calls.length, before);
 });
 
 test("keeps an Outlook connection after the server restarts", async () => {

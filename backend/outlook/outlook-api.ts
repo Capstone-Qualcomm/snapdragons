@@ -198,11 +198,17 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     }
   }
 
+  // Graph answers 202 with no id: the message is accepted for delivery and saved in Sent Items.
+  async function sendMail({ to, cc, subject, body }: { to: string[]; cc: string[]; subject: string; body: string }): Promise<void> {
+    const message = { subject, body: htmlBody(body), toRecipients: recipients(to), ccRecipients: recipients(cc) };
+    await graph("/v1.0/me/sendMail", "send this email", "send", { method: "POST", json: { message, saveToSentItems: true } });
+  }
+
   async function markRead(messageId: string): Promise<void> {
     await graph(`/v1.0/me/messages/${messagePath(messageId)}`, "mark this message as read", "change", { method: "PATCH", json: { isRead: true } });
   }
 
-  return { getUnreadMessages, searchMessages, getFolderMessages, getConversation, deleteMessage, replyToMessage };
+  return { getUnreadMessages, searchMessages, getFolderMessages, getConversation, deleteMessage, replyToMessage, sendMail };
 }
 
 function messagePath(messageId: string): string {
@@ -215,6 +221,8 @@ async function graphError(response: Response): Promise<string> {
   const body = await response.json().catch(() => null) as { error?: { message?: unknown } } | null;
   return typeof body?.error?.message === "string" ? body.error.message : "";
 }
+
+const recipients = (addresses: string[]) => addresses.map((address) => ({ emailAddress: { address } }));
 
 function htmlBody(text: string) {
   const escapeHtml = (value: string) => value

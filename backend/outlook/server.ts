@@ -19,6 +19,11 @@ type ServerOptions = {
 };
 
 const maxQuery = 500;
+const maxSubject = 255;
+const maxText = 65_536;
+const maxRecipients = 50;
+// One address, no display name: something@domain.tld without spaces or the characters that separate addresses.
+const ADDRESS = /^[^\s@<>()[\],;:"\\]+@[^\s@<>()[\],;:"\\]+\.[^\s@<>()[\],;:"\\]+$/;
 const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/;
 
 export function createOutlookServer(options: ServerOptions = {}) {
@@ -92,6 +97,27 @@ export function createOutlookServer(options: ServerOptions = {}) {
         return true;
       }
 
+      if (req.method === "POST" && url.pathname === "/api/outlook/send") {
+        const body = await jsonBody(req, res);
+        if (!body) return true;
+        const to = addresses(body.to, "to", true);
+        const cc = addresses(body.cc, "cc", false);
+        const problem = typeof to === "string" ? to
+          : typeof cc === "string" ? cc
+            : typeof body.subject !== "string" || !body.subject.trim() || body.subject.length > maxSubject ? `Give a subject of 1 to ${maxSubject} characters.`
+              : typeof body.body !== "string" || !body.body.trim() || body.body.length > maxText ? `Write the email: 1 to ${maxText.toLocaleString("en-US")} characters.`
+                : null;
+        if (problem) {
+          send(res, 400, { error: problem });
+          return true;
+        }
+        await answer(res, async () => {
+          await outlookApi.sendMail({ to: to as string[], cc: cc as string[], subject: body.subject as string, body: body.body as string });
+          return { ok: true };
+        });
+        return true;
+      }
+
       const messageRoute = url.pathname.match(/^\/api\/outlook\/messages\/([^/]+)\/(thread|delete|reply)$/);
       if (!messageRoute || (req.method === "GET") !== (messageRoute[2] === "thread")) return false;
       let messageId: string;
@@ -158,6 +184,16 @@ function readDate(value: string): Date | null {
   const calendar = new Date(Date.UTC(year, month - 1, day));
   const date = new Date(value);
   return calendar.getUTCMonth() === month - 1 && calendar.getUTCDate() === day && !Number.isNaN(date.getTime()) ? date : null;
+}
+
+// A list of email addresses, or why it is not one.
+function addresses(value: unknown, field: string, required: boolean): string[] | string {
+  if (value === undefined && !required) return [];
+  if (!Array.isArray(value) || (required && !value.length) || value.length > maxRecipients) {
+    return `${field} must be a list of ${required ? 1 : 0} to ${maxRecipients} email addresses.`;
+  }
+  const bad = value.find((address) => typeof address !== "string" || address.length > 254 || !ADDRESS.test(address));
+  return bad === undefined ? value as string[] : `${field} has something that is not an email address: ${String(bad).slice(0, 100)}`;
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
