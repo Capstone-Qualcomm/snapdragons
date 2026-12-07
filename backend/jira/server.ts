@@ -104,6 +104,11 @@ export function createJiraServer(options: ServerOptions = {}) {
         return true;
       }
 
+      if (req.method === "GET" && url.pathname === "/api/jira/api") {
+        await respond(res, () => jiraApi.read(url.searchParams.get("path")));
+        return true;
+      }
+
       if (req.method === "GET" && url.pathname === "/api/jira/people") {
         await respond(res, () => jiraApi.findPeople(url.searchParams.get("query") ?? ""));
         return true;

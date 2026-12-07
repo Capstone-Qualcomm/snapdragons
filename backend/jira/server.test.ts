@@ -858,3 +858,74 @@ test("answers 401 with the reconnect words when Jira refuses to refresh the sign
   }
   assert.deepEqual(sentToJira, []);
 });
+
+const apiRead = (path: string) => `/api/jira/api?${new URLSearchParams({ path })}`;
+
+test("reads a path in Jira's API as the person, with a GET, and passes Jira's JSON back", async () => {
+  const seen: Array<{ url: URL; init: RequestInit }> = [];
+  const changelog = { values: [{ id: "1", author: { displayName: "Dana" }, items: [{ field: "status", fromString: "To Do", toString: "Done" }] }], isLast: true };
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: (request) => {
+      if (!request.url.pathname.endsWith("/changelog")) return undefined;
+      seen.push(request);
+      return Response.json(changelog);
+    },
+  }) });
+  await connectJira(baseUrl);
+  const { response, body } = await request(baseUrl, apiRead("/rest/api/3/issue/SD-7/changelog?maxResults=20"));
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(body, { answer: changelog });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url.href, "https://api.atlassian.com/ex/jira/cloud-1/rest/api/3/issue/SD-7/changelog?maxResults=20");
+  assert.equal(seen[0].init.method ?? "GET", "GET");
+  assert.equal(seen[0].init.body, undefined);
+  assert.equal((seen[0].init.headers as Record<string, string>).Authorization, "Bearer test-access");
+});
+
+test("refuses a path outside Jira's API, or one that records a view, without asking Jira", async () => {
+  let asked = 0;
+  const baseUrl = await startServer({ fetch: createJiraFetch({ onRequest: ({ url }) => { if (url.pathname.startsWith("/ex/jira/")) asked += 1; } }) });
+  await connectJira(baseUrl);
+  asked = 0;
+  const refused: Array<[string, RegExp]> = [
+    ["https://evil.example/rest/api/3/myself", /not a full address/],
+    ["/rest/api/3/../../wiki/api", /must not contain \.\./],
+    ["/rest/api/3/%2e%2e/%2e%2e/wiki", /must not contain \.\./],
+    ["/wiki/rest/api/space", /Only paths under \/rest\/api\/3\/ or \/rest\/agile\/1\.0\//],
+    ["/rest/api/2/myself", /Only paths under/],
+    ["/rest/api/3/issue/SD-7?updateHistory=true", /updateHistory/],
+    ["/rest/api/3/issue/SD-7?UpdateHistory=true", /updateHistory/],
+  ];
+  for (const [path, error] of refused) {
+    const { response, body } = await request(baseUrl, apiRead(path));
+    assert.equal(response.status, 400, path);
+    assert.match(body.error, error, path);
+  }
+  assert.equal((await request(baseUrl, "/api/jira/api")).response.status, 400);
+  assert.equal(asked, 0);
+});
+
+test("a read Jira refuses comes back in Jira's words; an expired sign-in is 401 and a failure 502", async () => {
+  let answer = jiraError(404, "Issue does not exist or you do not have permission to see it.");
+  const baseUrl = await startServer({ fetch: createJiraFetch({ answer: ({ url }) => (url.pathname.endsWith("/rest/agile/1.0/board") ? answer : undefined) }) });
+  await connectJira(baseUrl);
+  const read = () => request(baseUrl, apiRead("/rest/agile/1.0/board"));
+
+  assert.deepEqual(await read().then(({ response, body }) => [response.status, body.error]), [404, "Issue does not exist or you do not have permission to see it."]);
+  answer = jiraError(401, "Unauthorized");
+  assert.equal((await read()).response.status, 401);
+  answer = jiraError(500, "Jira broke");
+  assert.equal((await read()).response.status, 502);
+});
+
+test("a read whose answer is not JSON, or is over 1 MB, is not passed on", async () => {
+  let answer = new Response("<html>", { headers: { "content-type": "text/html" } });
+  const baseUrl = await startServer({ fetch: createJiraFetch({ answer: ({ url }) => (url.pathname.endsWith("/rest/api/3/attachment/content/1") ? answer : undefined) }) });
+  await connectJira(baseUrl);
+  const read = () => request(baseUrl, apiRead("/rest/api/3/attachment/content/1"));
+
+  assert.deepEqual(await read().then(({ response, body }) => [response.status, body.error]), [502, "Jira answered with something other than JSON (text/html), which cannot be passed on: ask for a JSON resource."]);
+  answer = Response.json({ big: "x".repeat(1024 * 1024) });
+  assert.deepEqual(await read().then(({ response, body }) => [response.status, body.error]), [502, "Jira's answer is over 1 MB, too large to pass on: ask for fewer fields or a smaller page."]);
+});

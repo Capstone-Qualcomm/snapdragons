@@ -1,4 +1,6 @@
 import type { JiraConnection } from "./jira-auth.ts";
+import { apiAnswer, apiPath } from "../source-server.mts";
+import type { ApiRule } from "../source-server.mts";
 
 type JiraApiOptions = {
   jiraConnection: JiraConnection;
@@ -11,6 +13,14 @@ export class InputError extends Error {}
 
 // Jira's refusal or failure in its own words, with the status the route answers with.
 export type Failure = { status: number; error: string };
+
+// What an agent's last-resort read may ask Jira for: Jira's REST API and its agile API, where every GET
+// is a read. updateHistory is refused: on an issue it adds the project to the person's recently viewed.
+const readable: ApiRule = (path, query) => {
+  if (!path.startsWith("/rest/api/3/") && !path.startsWith("/rest/agile/1.0/")) return "Only paths under /rest/api/3/ or /rest/agile/1.0/ can be read.";
+  if ([...query.keys()].some((name) => name.toLowerCase() === "updatehistory")) return "updateHistory changes what Jira shows as recently viewed, so it is not used here: leave it out.";
+  return null;
+};
 
 const ISSUE_KEY = /^[A-Za-z][A-Za-z0-9_]{1,19}-\d{1,9}$/;
 
@@ -442,5 +452,17 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return { key: result.key, url: issueUrl(result.key) };
   }
 
-  return { getAssignedIssues, search, getIssue, findPeople, getProjects, getTransitions, updateIssue, addComment, createIssue };
+  // Anything else in Jira the person can read: a GET of one path in Jira's API, checked first, and
+  // Jira's JSON answer as it is, or its refusal in its own words.
+  async function read(path: unknown): Promise<Failure | { answer: unknown }> {
+    if (!jiraConnection.connected || !jiraConnection.cloudId) throw new Error("Jira is not connected. Connect Jira.");
+    const checked = apiPath(path, `https://api.atlassian.com/ex/jira/${encodeURIComponent(jiraConnection.cloudId)}`, readable);
+    if ("error" in checked) throw new InputError(checked.error);
+    const response = await jiraRequest(checked.path);
+    if (!response.ok) return failure(response);
+    const answer = await apiAnswer(response, "Jira");
+    return "error" in answer ? answer : { answer: answer.data };
+  }
+
+  return { read, getAssignedIssues, search, getIssue, findPeople, getProjects, getTransitions, updateIssue, addComment, createIssue };
 }
