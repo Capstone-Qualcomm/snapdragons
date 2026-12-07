@@ -247,7 +247,31 @@ const CLEARED: Record<string, Record<string, string>> = {
   "jira.update_issue": { assignee: "Nobody: it will be unassigned", dueDate: "The due date will be removed", storyPointEstimate: "The estimate will be removed" },
 };
 
-export const clearedWords = (tool: string, arg: string) => CLEARED[tool]?.[arg] ?? "Nothing: it will be cleared";
+// What a value means for an argument where the value alone does not say it: a yes or no, a choice, or
+// an empty list. Keyed by the value as text: "true", "closed", "[]".
+const ALL_REMOVED = "None: all will be removed";
+const MEANS: Record<string, Record<string, Record<string, string>>> = {
+  "jira.update_issue": { labels: { "[]": ALL_REMOVED } },
+  "github.update_issue": { state: { open: "Reopen it", closed: "Close it" }, labels: { "[]": ALL_REMOVED }, assignees: { "[]": ALL_REMOVED } },
+  "slack.send": { thread: { true: "As a reply in the thread", false: "In the conversation, not a thread" } },
+  "outlook.reply": { replyAll: { true: "Everyone on the email", false: "The sender only" } },
+  "outlook.send": { cc: { "[]": "Nobody" } },
+  "outlook.mark": { read: { true: "Mark as read", false: "Mark as unread" }, flagged: { true: "Flag for follow-up", false: "Clear the flag" } },
+  "outlook.move": { folder: { archive: "Archive", inbox: "Inbox" } },
+  "notion.create_page": { parentKind: { page: "Page", database: "Database, as a new row" } },
+};
+
+// An argument as the approval card shows it: text as written, null as what it removes, a value with a
+// meaning above as that meaning, a list one item per line, a yes or no in words, anything else as JSON.
+export function valueWords(tool: string, arg: string, value: Json): string {
+  if (value === null) return CLEARED[tool]?.[arg] ?? "Nothing: it will be cleared";
+  const meant = MEANS[tool]?.[arg]?.[typeof value === "string" ? value : JSON.stringify(value)];
+  if (meant) return meant;
+  if (typeof value === "string") return value;
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (Array.isArray(value)) return value.length ? value.map((item) => (typeof item === "string" ? item : JSON.stringify(item))).join("\n") : "None";
+  return JSON.stringify(value, null, 2);
+}
 
 // The argument holding what a write says, so a change in the report can show it.
 const SAID: Record<string, string> = { "jira.create_issue": "summary", "github.comment": "body", "slack.send": "text", "outlook.reply": "comment", "teams.send": "text" };

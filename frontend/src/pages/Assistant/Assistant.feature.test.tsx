@@ -740,21 +740,29 @@ describe("Assistant: agent jobs", () => {
     expect(decisions()).toHaveLength(1);
   });
 
-  // One change for each app, with every argument labelled in words.
+  // One change for each app: every argument labelled in words, a list one item per line, and a yes,
+  // a no, a choice or an empty list as what it means there.
   it.each([
-    ["jira.update_issue", "Change a Jira issue", { key: "https://acme.atlassian.net/browse/APP-12", priority: "High", dueDate: "2026-12-18" }, ["Jira issue", "Priority", "Due date"]],
-    ["github.create_issue", "Create a GitHub issue", { repository: "team/app", title: "Login fails on Safari", body: "Steps below.", assignees: ["octocat"] }, ["Repository", "Title", "Description", "Assign to (GitHub logins)"]],
-    ["slack.send", "Send a Slack message", { id: "https://acme.slack.com/archives/C0123ABC/p1712345678000100", text: "On it." }, ["Where to post (a Slack conversation or message, by id or link)", "Message"]],
-    ["outlook.forward", "Forward an email", { id: "AAMkAD=", to: ["lee@example.com"], comment: "FYI" }, ["Email to forward (id or link)", "Forward to", "Note above the forwarded email"]],
-    ["teams.send", "Send a Teams message", { chat: "19:abc@thread.v2", text: "Running late." }, ["Teams chat (id or link)", "Message"]],
-    ["notion.create_page", "Create a Notion page", { parent: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", parentKind: "page", title: "Ship v2" }, ["Notion page or database it goes in (id or link)", "Under a", "Title"]],
-  ])("labels every argument of %s in words", async (tool, title, args, labels) => {
+    ["jira.update_issue", "Change a Jira issue", { key: "https://acme.atlassian.net/browse/APP-12", priority: "High", labels: [], dueDate: "2026-12-18" },
+      ["Jira issue", "Priority", "Labels, replacing the old ones", "Due date"], ["https://acme.atlassian.net/browse/APP-12", "High", "None: all will be removed", "2026-12-18"]],
+    ["github.create_issue", "Create a GitHub issue", { repository: "team/app", title: "Login fails on Safari", labels: ["bug", "safari"], assignees: ["octocat"] },
+      ["Repository", "Title", "Labels", "Assign to (GitHub logins)"], ["team/app", "Login fails on Safari", "bug\nsafari", "octocat"]],
+    ["slack.send", "Send a Slack message", { id: "https://acme.slack.com/archives/C0123ABC/p1712345678000100", text: "On it.", thread: true },
+      ["Where to post (a Slack conversation or message, by id or link)", "Message", "Posted"], ["https://acme.slack.com/archives/C0123ABC/p1712345678000100", "On it.", "As a reply in the thread"]],
+    ["outlook.mark", "Mark an email read, unread or flagged", { id: "AAMkAD=", read: false, flagged: true },
+      ["Email (id or link)", "Read or unread", "Flag"], ["AAMkAD=", "Mark as unread", "Flag for follow-up"]],
+    ["teams.send", "Send a Teams message", { chat: "19:abc@thread.v2", text: "Running late." },
+      ["Teams chat (id or link)", "Message"], ["19:abc@thread.v2", "Running late."]],
+    ["notion.create_page", "Create a Notion page", { parent: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", parentKind: "database", title: "Ship v2" },
+      ["Notion page or database it goes in (id or link)", "Under a", "Title"], ["0f1e2d3c4b5a69788796a5b4c3d2e1f0", "Database, as a new row", "Ship v2"]],
+  ])("shows every argument of %s in words", async (tool, title, args, labels, values) => {
     state = waitingState();
     detail = waitingDetail(proposal({ tool, args }));
     open();
     const card = await screen.findByRole("region", { name: title });
     const fields = within(card).getByLabelText("What will be sent");
     expect([...fields.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(labels);
+    expect([...fields.querySelectorAll("dd")].map((dd) => dd.textContent)).toEqual(values);
   });
 
   it("says what a Jira change removes rather than showing null", async () => {
