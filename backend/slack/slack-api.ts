@@ -274,7 +274,11 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
   // The thread a message is in, oldest first, at most 100. A message with no thread comes with the
   // five messages before it instead, so there is something to read it in.
   async function getThread(channel: string, ts: string) {
-    const replies = await slackRequest("conversations.replies", { channel, ts, limit: "100" });
+    let replies = await slackRequest("conversations.replies", { channel, ts, limit: "100" });
+    // Asked with a reply's own ts, Slack gives only that reply, which carries its thread's ts: so the
+    // thread is asked for again by that ts.
+    const asked = records(replies.messages)[0];
+    if (asked?.thread_ts && String(asked.thread_ts) !== String(asked.ts)) replies = await slackRequest("conversations.replies", { channel, ts: String(asked.thread_ts), limit: "100" });
     const thread = records(replies.messages);
     const threaded = thread.some((message) => message.thread_ts);
     const messages = threaded ? thread

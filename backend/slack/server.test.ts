@@ -129,24 +129,26 @@ test("passes on what Slack said, with a status that says whether to reconnect, c
   }
 });
 
-test("reads the whole thread a message is in, oldest first", async () => {
+test("reads the whole thread a message is in, oldest first, from a reply in it", async () => {
+  const thread = [
+    { user: "U2", ts: "1796000000.000100", thread_ts: "1796000000.000100", reply_count: 1, text: "Ship it?" },
+    { user: "U1", ts: "1796000000.000200", thread_ts: "1796000000.000100", text: "Yes &amp; today" },
+    { bot_profile: { name: "Deploy bot" }, ts: "1796000000.000300", thread_ts: "1796000000.000100", text: "Deployed" },
+  ];
   const slack = await startSlack({
-    "conversations.replies": { ok: true, has_more: false, messages: [
-      { user: "U2", ts: "1796000000.000100", thread_ts: "1796000000.000100", reply_count: 1, text: "Ship it?" },
-      { user: "U1", ts: "1796000000.000200", thread_ts: "1796000000.000100", text: "Yes &amp; today" },
-      { bot_profile: { name: "Deploy bot" }, ts: "1796000000.000300", thread_ts: "1796000000.000100", text: "Deployed" },
-    ] },
+    // As real Slack does: asked with a reply's ts, it gives only that reply.
+    "conversations.replies": ({ ts }) => ({ ok: true, has_more: false, messages: ts === thread[0].ts ? thread : thread.filter((message) => message.ts === ts) }),
     "users.info": usersInfo,
     "chat.getPermalink": permalinks,
   });
 
   const response = await fetch(slack.base + "/api/slack/messages/" + encodeURIComponent("C1:1796000000.000200") + "/thread");
   assert.equal(response.status, 200);
-  assert.deepEqual(slack.called("conversations.replies")[0].params, { channel: "C1", ts: "1796000000.000200", limit: "100" });
-  const thread = await response.json();
-  assert.equal(thread.threaded, true);
-  assert.equal(thread.url, "https://team.slack.com/archives/C1/p1796000000000100");
-  assert.deepEqual(thread.messages.map((message: { id: string; from: string; text: string; replies: number }) => [message.id, message.from, message.text, message.replies]), [
+  assert.deepEqual(slack.called("conversations.replies").map((call) => call.params.ts), ["1796000000.000200", "1796000000.000100"]);
+  const read = await response.json();
+  assert.equal(read.threaded, true);
+  assert.equal(read.url, "https://team.slack.com/archives/C1/p1796000000000100");
+  assert.deepEqual(read.messages.map((message: { id: string; from: string; text: string; replies: number }) => [message.id, message.from, message.text, message.replies]), [
     ["C1:1796000000.000100", "Maya", "Ship it?", 1],
     ["C1:1796000000.000200", "you", "Yes & today", 0],
     ["C1:1796000000.000300", "Deploy bot", "Deployed", 0],
