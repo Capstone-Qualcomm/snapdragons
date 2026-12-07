@@ -1,43 +1,15 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { MAX_LIST, MAX_OBSERVATION } from "./agent.ts";
 import type { ToolSpec } from "./agent.ts";
 import { argsError, fetchAs, runTool, specsFor, TOOLS } from "./agentTools.ts";
 import { parseAction } from "./agentProtocol.ts";
 import type { Json } from "./plan.ts";
+import { APP, fakeSource, run, servers, SID } from "./tools/testing.ts";
 
-// Each tool runs for real against a stand-in source backend that records what it was sent and
-// answers as the real one does. Only the source backends are fake.
-
-const SID = "ab".repeat(32);
-const APP = "http://app.test";
-
-type Seen = { method: string; path: string; cookie?: string; origin?: string; type?: string; body: string };
-const servers: Array<ReturnType<typeof createServer>> = [];
-after(() => servers.forEach((server) => server.close()));
-
-// A source backend that answers every request with status and body (a string is sent as it is, not as JSON).
-async function fakeSource(status: number, body: unknown) {
-  const seen: Seen[] = [];
-  const server = createServer(async (req, res) => {
-    let text = "";
-    for await (const chunk of req) text += chunk;
-    seen.push({ method: req.method!, path: req.url!, cookie: req.headers.cookie, origin: req.headers.origin, type: req.headers["content-type"], body: text });
-    res.writeHead(status, { "Content-Type": typeof body === "string" ? "text/html" : "application/json" });
-    res.end(typeof body === "string" ? body : JSON.stringify(body));
-  });
-  servers.push(server);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { seen, ctx: { fetchSource: fetchAs(SID, () => url, APP) } };
-}
-
-async function run(name: string, args: Record<string, Json>, status: number, body: unknown) {
-  const source = await fakeSource(status, body);
-  return { ...(await runTool(name, args, source.ctx)), seen: source.seen };
-}
+// Each tool runs for real against a stand-in source backend (tools/testing.ts).
 
 // What each read tool asks for and what the model is shown of a realistic answer.
 const READS: Array<{ tool: string; args: Record<string, Json>; path: string; answer: unknown; text: string }> = [
