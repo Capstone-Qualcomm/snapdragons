@@ -85,6 +85,11 @@ test("an issue's repository and number, or its link, never point a GitHub tool a
     ["github.item", { repository: "acme/api?x=1", number: 7 }, /owner\/name/],
     ["github.item", { repository: "acme/api", number: 0 }, /number must be/],
     ["github.comment", { url: "https://github.com/acme/api/issues/7/../../../../connection/disconnect", body: "x" }, /owner\/name|link/],
+    ["github.create_issue", { repository: "acme", title: "x" }, /owner\/name/],
+    ["github.create_issue", { repository: "acme/api", title: "x".repeat(257) }, /title must be 1 to 256/],
+    ["github.create_issue", { repository: "acme/api", title: "x", assignees: ["sam", "a b"] }, /GitHub logins/],
+    ["github.create_issue", { repository: "acme/api", title: "x", labels: ["x".repeat(51)] }, /labels must be/],
+    ["github.create_issue", { repository: "acme/api", title: "x", labels: "bug" }, /labels must be a list of strings/],
   ];
   for (const [name, args, error] of cases) {
     const outcome = await runTool(name, args as never, source.ctx);
@@ -108,4 +113,10 @@ test("github.comment takes an item's link, and gives back the new comment's link
   const outcome = await run("github.comment", { url: "https://github.com/acme/api/pull/7", body: "Looks good." }, 200, { ok: true, url: "https://github.com/acme/api/pull/7#issuecomment-9" });
   assert.equal(outcome.seen[0].path, "/api/github/repos/acme/api/issues/7/comments");
   assert.equal(outcome.text, "Commented on acme/api#7: https://github.com/acme/api/pull/7#issuecomment-9");
+});
+
+test("github.create_issue says which labels and assignees GitHub did not set", async () => {
+  const created = result("acme/api", 12, { labels: ["Bug"], assignees: [] });
+  const { text } = await run("github.create_issue", { repository: "acme/api", title: "Webhooks drop", labels: ["bug", "docs"], assignees: ["sam"] }, 200, created);
+  assert.equal(text, "Created acme/api#12: https://github.com/acme/api/issues/12 GitHub did not set labels docs or assignees sam: you may not be allowed to set them there, or they do not exist.");
 });

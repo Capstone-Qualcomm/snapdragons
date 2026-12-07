@@ -184,6 +184,14 @@ const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; bo
     text: "Commented on acme/api.v2#7.",
   },
   {
+    tool: "github.create_issue",
+    args: { repository: "acme/api", title: "Webhooks drop", body: "Under load.", labels: ["bug"] },
+    path: "/api/github/repos/acme/api/issues",
+    body: { title: "Webhooks drop", body: "Under load.", labels: ["bug"] },
+    answer: { repository: "acme/api", number: 12, kind: "issue", state: "open", labels: ["bug"], assignees: [], url: "https://github.com/acme/api/issues/12" },
+    text: "Created acme/api#12: https://github.com/acme/api/issues/12",
+  },
+  {
     tool: "slack.send",
     args: { id: "C0123ABC:1712345678.000100", text: "Checked it." },
     path: "/api/slack/messages/C0123ABC%3A1712345678.000100/message",

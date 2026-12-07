@@ -69,6 +69,35 @@ function item(args: Record<string, Json>): { path: string; name: string } {
   return found;
 }
 
+// Why issue fields are not ones GitHub takes, or null. Labels and assignees given replace the old ones.
+function fieldsProblem(args: Record<string, Json>): string | null {
+  const { title, labels, assignees } = args;
+  if (title !== undefined && (!String(title).trim() || String(title).length > 256)) return "title must be 1 to 256 characters.";
+  if (Array.isArray(labels) && (labels.length > 100 || labels.some((label) => String(label).length > 50))) return "labels must be at most 100 names, each at most 50 characters.";
+  if (Array.isArray(assignees) && (assignees.length > 10 || assignees.some((login) => !OWNER.test(String(login))))) return "assignees must be at most 10 GitHub logins, like octocat.";
+  return textWithin("body")(args);
+}
+
+// The labels and assignees asked for that GitHub did not set. GitHub drops them without an error
+// when the person may not set them (they need push access), or when the label or person is unknown.
+function notSet(args: Record<string, Json>, result: Summary): string {
+  const missing = (asked: Json | undefined, got: string[]) => (Array.isArray(asked) ? asked.map(String).filter((name) => !got.some((have) => have.toLowerCase() === name.toLowerCase())) : []);
+  const labels = missing(args.labels, result.labels);
+  const assignees = missing(args.assignees, result.assignees);
+  const dropped = [...(labels.length ? [`labels ${labels.join(", ")}`] : []), ...(assignees.length ? [`assignees ${assignees.join(", ")}`] : [])];
+  return dropped.length ? ` GitHub did not set ${dropped.join(" or ")}: you may not be allowed to set them there, or they do not exist.` : "";
+}
+
+// Only the arguments given, so an absent field is left as it is.
+const given = (args: Record<string, Json>, names: string[]): Record<string, Json> => Object.fromEntries(names.filter((name) => args[name] !== undefined).map((name) => [name, args[name]]));
+
+const issueFieldParams = {
+  title: { type: "string", description: "The title, up to 256 characters." },
+  body: { type: "string", description: "The description, in Markdown." },
+  labels: { type: "strings", description: "Label names, like [\"bug\"]. When changing an issue they replace its labels, and [] removes them all." },
+  assignees: { type: "strings", description: "GitHub logins, like [\"octocat\"], up to 10. When changing an issue they replace its assignees, and [] removes them all." },
+} as const;
+
 const kindOf = (item: { kind: string }) => (item.kind === "pull_request" ? "pull request" : "issue");
 const who = (login: string | null) => login ?? "a deleted account";
 const people = (logins: string[]) => (logins.length ? logins.join(", ") : "nobody");
@@ -192,6 +221,24 @@ export const GITHUB_TOOLS: Tool[] = [
       const { path, name } = item(args);
       const posted = await send(ctx, "github", `${path}/comments`, { body: args.body }, `Whether the comment was posted on ${name} is unknown`);
       return typeof posted.url === "string" ? `Commented on ${name}: ${posted.url}` : `Commented on ${name}.`;
+    },
+  },
+  {
+    name: "github.create_issue",
+    source: "github",
+    write: true,
+    description: "Create an issue in a GitHub repository, from github.repos. GitHub sets labels and assignees only for someone allowed to (push access); the outcome says if any were not set.",
+    params: { repository: { type: "string", description: "The repository as owner/name, from github.repos." }, ...issueFieldParams },
+    required: ["repository", "title"],
+    check: (args) => {
+      const [owner, repo, ...rest] = String(args.repository).split("/");
+      return rest.length || !OWNER.test(owner) || !REPO.test(repo ?? "") ? "repository must be owner/name, like acme/api." : fieldsProblem(args);
+    },
+    async run(args, ctx) {
+      const [owner, repo] = String(args.repository).split("/");
+      const fields = given(args, ["title", "body", "labels", "assignees"]);
+      const created = (await send(ctx, "github", `/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`, fields, `Whether the issue was created in ${args.repository} is unknown`)) as unknown as Summary;
+      return `Created ${args.repository}#${created.number}: ${created.url}${notSet(args, created)}`;
     },
   },
 
