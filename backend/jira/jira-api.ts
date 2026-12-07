@@ -25,19 +25,36 @@ type JiraIssue = { key: string; fields?: Record<string, unknown> };
 type JiraSearchResult = { issues?: JiraIssue[]; nextPageToken?: string; isLast?: boolean };
 type JiraTransition = { id: string; name: string; to?: { name?: string } };
 type JiraProject = { id: string; key: string; name: string };
-type IssueSummary = {
+type Person = { accountId: string; displayName: string };
+type CustomFieldIds = { sprintId: string | null; storyPointsId: string | null };
+export type IssueSummary = {
   key: string;
   summary: string;
   status: string;
   issueType: string;
   updated: string | null;
+  created: string | null;
   url: string;
-  description: string;
   sprints: string[];
   labels: string[];
   storyPointEstimate: number | null;
   reporter: string;
+  assignee: Person | null;
+  priority: string | null;
+  dueDate: string | null;
+  parent: string | null;
 };
+
+// The fields of an issue in a list. Sprint and story points are custom fields, added per site.
+const LIST_FIELDS = ["summary", "status", "issuetype", "updated", "created", "labels", "reporter", "assignee", "priority", "duedate", "parent"];
+
+const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
+const nameOf = (value: unknown): string | null => text((value as { name?: unknown } | null | undefined)?.name);
+
+function person(value: unknown): Person | null {
+  const user = value as { accountId?: unknown; displayName?: unknown } | null | undefined;
+  return typeof user?.accountId === "string" ? { accountId: user.accountId, displayName: text(user.displayName) ?? "Unknown" } : null;
+}
 
 export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: JiraApiOptions) {
   let customFieldCache: { expiresAt: number; sprintId: string | null; storyPointsId: string | null } = {
@@ -121,58 +138,66 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     }).filter(Boolean);
   }
 
-  async function getAssignedIssues(): Promise<IssueSummary[]> {
+  // The fields to ask Jira for to list issues, with this site's sprint and story point fields.
+  async function listFields(): Promise<{ fields: string[]; customFields: CustomFieldIds }> {
+    const customFields = await getCustomFieldIds();
+    const custom = [customFields.sprintId, customFields.storyPointsId].filter((id): id is string => Boolean(id));
+    return { fields: [...LIST_FIELDS, ...custom], customFields };
+  }
+
+  function toSummary({ key, fields = {} }: JiraIssue, customFields: CustomFieldIds): IssueSummary {
+    const parent = fields.parent as { key?: unknown } | undefined;
+    const points = customFields.storyPointsId ? fields[customFields.storyPointsId] : null;
+    return {
+      key,
+      summary: text(fields.summary) ?? "Untitled issue",
+      status: nameOf(fields.status) ?? "Unknown",
+      issueType: nameOf(fields.issuetype) ?? "Issue",
+      updated: text(fields.updated),
+      created: text(fields.created),
+      url: issueUrl(key),
+      sprints: sprintNames(customFields.sprintId ? fields[customFields.sprintId] : null),
+      labels: Array.isArray(fields.labels) ? fields.labels.filter((label): label is string => typeof label === "string") : [],
+      storyPointEstimate: typeof points === "number" ? points : null,
+      reporter: text((fields.reporter as { displayName?: unknown } | undefined)?.displayName) ?? "Unknown",
+      assignee: person(fields.assignee),
+      priority: nameOf(fields.priority),
+      dueDate: text(fields.duedate),
+      parent: text(parent?.key),
+    };
+  }
+
+  // Up to limit issues matching jql, a page of at most 100 at a time, and whether Jira has more.
+  async function searchIssues(jql: string, fields: string[], limit: number): Promise<Failure | { issues: JiraIssue[]; more: boolean }> {
+    const issues: JiraIssue[] = [];
+    let nextPageToken: string | undefined;
+    for (let page = 0; page < 10 && issues.length < limit; page += 1) {
+      const response = await jiraRequest("/rest/api/3/search/jql", {
+        method: "POST",
+        body: JSON.stringify({ jql, fields, maxResults: Math.min(100, limit - issues.length), ...(nextPageToken ? { nextPageToken } : {}) }),
+      });
+      if (!response.ok) return failure(response);
+      const result = await response.json() as JiraSearchResult;
+      issues.push(...(result.issues ?? []));
+      nextPageToken = result.isLast ? undefined : result.nextPageToken;
+      if (!nextPageToken) break;
+    }
+    return { issues: issues.slice(0, limit), more: Boolean(nextPageToken) };
+  }
+
+  async function getAssignedIssues(): Promise<Array<IssueSummary & { description: string }>> {
     if (!jiraConnection.connected || !jiraConnection.cloudId) {
       throw new Error("Jira is not connected. Connect Jira.");
     }
-    const customFields = await getCustomFieldIds();
-    const fieldNames = ["summary", "status", "issuetype", "updated", "description", "labels", "reporter"];
-    if (customFields.sprintId) fieldNames.push(customFields.sprintId);
-    if (customFields.storyPointsId) fieldNames.push(customFields.storyPointsId);
-    const issues = [];
-    let nextPageToken;
-    for (let page = 0; page < 10; page += 1) {
-      const response = await jiraRequest("/rest/api/3/search/jql", {
-        method: "POST",
-        body: JSON.stringify({
-          jql: "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC",
-          fields: fieldNames,
-          maxResults: 100,
-          ...(nextPageToken ? { nextPageToken } : {}),
-        }),
-      });
-      if (!response.ok) {
-        if (response.status === 401) throw new Error("Jira authorization expired. Reconnect Jira.");
-        if (response.status === 403) throw new Error("Jira denied access to assigned issues. Check the app's Jira scopes and your Jira permissions.");
-        if (response.status === 429) throw new Error("Jira is busy. Wait a moment and refresh the report.");
-        throw new Error("Jira could not load assigned issues. Please try again.");
-      }
-      const result = await response.json() as JiraSearchResult;
-      issues.push(...(result.issues ?? []));
-      nextPageToken = result.nextPageToken;
-      if (result.isLast || !nextPageToken) break;
+    const { fields, customFields } = await listFields();
+    const result = await searchIssues("assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC", [...fields, "description"], 1000);
+    if ("error" in result) {
+      if (result.status === 401) throw new Error(result.error);
+      if (result.status === 403) throw new Error("Jira denied access to assigned issues. Check the app's Jira scopes and your Jira permissions.");
+      if (result.status === 429) throw new Error("Jira is busy. Wait a moment and refresh the report.");
+      throw new Error("Jira could not load assigned issues. Please try again.");
     }
-
-    return issues.map(({ key, fields = {} }) => {
-      const status = fields.status as { name?: string } | undefined;
-      const issueType = fields.issuetype as { name?: string } | undefined;
-      const reporter = fields.reporter as { displayName?: string } | undefined;
-      return {
-        key,
-        summary: typeof fields.summary === "string" ? fields.summary : "Untitled issue",
-        status: status?.name ?? "Unknown",
-        issueType: issueType?.name ?? "Issue",
-        updated: typeof fields.updated === "string" ? fields.updated : null,
-        url: issueUrl(key),
-        description: toPlainText(fields.description).trim(),
-        sprints: sprintNames(customFields.sprintId ? fields[customFields.sprintId] : null),
-        labels: Array.isArray(fields.labels) ? fields.labels.filter((label): label is string => typeof label === "string") : [],
-        storyPointEstimate: customFields.storyPointsId && typeof fields[customFields.storyPointsId] === "number"
-          ? fields[customFields.storyPointsId] as number
-          : null,
-        reporter: reporter?.displayName ?? "Unknown",
-      };
-    });
+    return result.issues.map((issue) => ({ ...toSummary(issue, customFields), description: toPlainText(issue.fields?.description).trim() }));
   }
 
   async function getProjects(): Promise<JiraProject[]> {

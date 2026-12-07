@@ -70,7 +70,11 @@ function exampleIssue() {
       issuetype: { name: "Task" },
       description: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Details" }] }] },
       labels: ["backend"],
-      reporter: { displayName: "Riley" },
+      reporter: { accountId: "acc-riley", displayName: "Riley" },
+      assignee: { accountId: "acc-sam", displayName: "Sam" },
+      priority: { name: "High" },
+      duedate: "2026-12-20",
+      parent: { key: "SD-1", fields: { summary: "Epic" } },
       customfield_10016: 3,
       customfield_10020: [{ name: "Sprint 4" }],
     },
@@ -231,7 +235,12 @@ test("connects the first accessible Jira site after OAuth", async () => {
 });
 
 test("maps Jira issue fields into the report response", async () => {
-  const baseUrl = await startServer();
+  let searchBody: { fields: string[] } | undefined;
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    onRequest: ({ url, init }) => {
+      if (url.pathname.endsWith("/search/jql")) searchBody = JSON.parse(String(init.body));
+    },
+  }) });
   await connectJira(baseUrl);
   const { response, body } = await request(baseUrl, "/api/jira/issues");
 
@@ -242,13 +251,22 @@ test("maps Jira issue fields into the report response", async () => {
     status: "To Do",
     issueType: "Task",
     updated: null,
+    created: null,
     url: "https://example.atlassian.net/browse/SD-7",
     description: "Details",
     sprints: ["Sprint 4"],
     labels: ["backend"],
     storyPointEstimate: 3,
     reporter: "Riley",
+    assignee: { accountId: "acc-sam", displayName: "Sam" },
+    priority: "High",
+    dueDate: "2026-12-20",
+    parent: "SD-1",
   });
+  assert.deepEqual(searchBody?.fields.sort(), [
+    "assignee", "created", "customfield_10016", "customfield_10020", "description", "duedate", "issuetype",
+    "labels", "parent", "priority", "reporter", "status", "summary", "updated",
+  ]);
 });
 
 test("returns available Jira status transitions", async () => {
