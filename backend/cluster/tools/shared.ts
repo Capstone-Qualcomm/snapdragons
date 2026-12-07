@@ -240,6 +240,106 @@ export function entries<T>(items: T[], entry: (item: T) => string, noun: string,
 // Every entry under its count, as one text: a conversation is read as a whole, a part at a time.
 export const listed = <T>(items: T[], entry: (item: T) => string, noun: string) => (items.length ? [`${count(items.length)} ${noun}:`, ...items.map(entry)] : [`No ${noun}.`]).join("\n");
 
+// Keys in an app's raw answer that are API plumbing, not facts about the item: links back to the API,
+// expansion hints, ids for other APIs, avatar and icon maps, rich-text duplicates of a message's text.
+const PLUMBING = new Set(["self", "expand", "node_id", "gravatar_id", "avatarUrls", "avatar_hash", "iconUrl", "icons", "blocks", "annotations", "request_id", "client_msg_id", "user_view_type", "cover"]);
+const isPlumbing = (key: string, value: unknown) =>
+  PLUMBING.has(key)
+  || (key.endsWith("_url") && key !== "html_url")
+  || (key.startsWith("@odata.") && key !== "@odata.nextLink")
+  || /^image_(\d+|original)$/.test(key)
+  || (typeof value === "string" && value.startsWith("https://api.github.com/"));
+// The longest single value shown; anything longer is cut, with a mark saying so.
+const API_VALUE_MAX = 300;
+
+function apiValue(value: unknown): string {
+  const text = oneLine(value);
+  return text.length > API_VALUE_MAX ? `${text.slice(0, API_VALUE_MAX)}… (cut from ${count(text.length)} characters)` : text;
+}
+
+// The value with nulls, empty strings, empty lists and empty objects left out, and plumbing keys too,
+// or undefined when nothing is left.
+function apiKept(value: unknown): unknown {
+  if (value === null || value === undefined || value === "") return undefined;
+  if (Array.isArray(value)) {
+    const kept = value.map(apiKept).filter((item) => item !== undefined);
+    return kept.length ? kept : undefined;
+  }
+  if (typeof value === "object") {
+    const kept = Object.entries(value as Record<string, unknown>).flatMap(([key, item]) => {
+      if (isPlumbing(key, item)) return [];
+      const left = apiKept(item);
+      return left === undefined ? [] : [[key, left] as const];
+    });
+    return kept.length ? Object.fromEntries(kept) : undefined;
+  }
+  return value;
+}
+
+const isScalar = (value: unknown) => value === null || typeof value !== "object";
+
+function apiLines(value: unknown, pad: string): string[] {
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => {
+      if (isScalar(item)) return [`${pad}- ${apiValue(item)}`];
+      const lines = apiLines(item, `${pad}  `);
+      return [`${pad}- ${lines[0].slice(pad.length + 2)}`, ...lines.slice(1)];
+    });
+  }
+  if (isScalar(value)) return [`${pad}${apiValue(value)}`];
+  return Object.entries(value as Record<string, unknown>).flatMap(([key, item]) => {
+    if (isScalar(item)) return [`${pad}${key}: ${apiValue(item)}`];
+    // A short list of plain values, like labels, on its key's line.
+    if (Array.isArray(item) && item.every(isScalar)) {
+      const inline = item.map(apiValue).join(", ");
+      if (inline.length <= 200) return [`${pad}${key}: ${inline}`];
+    }
+    return [`${pad}${key}:`, ...apiLines(item, `${pad}  `)];
+  });
+}
+
+// Any JSON an app's API answered, as compact text for the model: nulls, empty values and API plumbing
+// left out, long values cut with a mark, objects as indented "key: value" lines and lists as "- "
+// items. The same answer always gives the same text, so reading on with skip moves through it exactly.
+export function apiText(data: unknown): string {
+  const kept = apiKept(data);
+  return kept === undefined ? "The answer is empty." : apiLines(kept, "").join("\n");
+}
+
+// What a last-resort read tool is made from: the app, what its API is called, how to ask it for few
+// fields and a small page, two real paths it takes, and, for an app whose answers link to their next
+// page by full address, the start of that address (the API's own origin and base) to take off.
+export type ApiReach = { source: string; api: string; small: string; examples: [string, string]; base?: RegExp };
+
+// The path to send: as given, or a full address on the app's own API with its origin and base taken
+// off. null when it is neither, so nothing is sent; the backend checks the rest.
+function apiPathIn(value: Json | undefined, base?: RegExp): string | null {
+  if (typeof value !== "string") return null;
+  const path = base ? value.replace(base, "") : value;
+  return path.startsWith("/") && path.length <= 2000 ? path : null;
+}
+
+// One app's last-resort read: any GET path in its API that the app's backend allows, fetched as the
+// person, the answer trimmed by apiText and given a part at a time.
+export function apiTool({ source, api, small, examples, base }: ApiReach): Tool {
+  const title = TITLES[source];
+  const owns = title.endsWith("s") ? `${title}'` : `${title}'s`;
+  const next = base ? " A next-page link from an answer can be given as it is." : "";
+  return paged("characters", {
+    name: `${source}.api`,
+    source,
+    write: false,
+    description: `Last resort, when no other ${source} tool has it: GET a path in ${owns} ${api}, the answer trimmed to its facts. Only reads. Ask for little (${small}), like "${examples[0]}" or "${examples[1]}".${next} A wrong path gets ${owns} own error.`,
+    params: { path: { type: "string", description: `The path and query in the ${api}, starting with /.` } },
+    required: ["path"],
+    check: (args) => (apiPathIn(args.path, base) ? null : `path must start with / and be at most 2,000 characters${base ? ", or be a next-page link from an answer" : ""}.`),
+    async run(args, ctx) {
+      const data = await call(ctx, source, `/api/${source}/api?${new URLSearchParams({ path: apiPathIn(args.path, base)! })}`);
+      return part(apiText(data.answer), args.skip);
+    },
+  });
+}
+
 // The text from skip characters on, as much as fits in what the model is shown. A part ends at a
 // line break near the cut if there is one, else between words, so no word or id is split, and its
 // last line names exactly the characters shown, so reading on neither skips nor repeats any.
