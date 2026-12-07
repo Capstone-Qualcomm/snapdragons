@@ -727,6 +727,54 @@ test("tells a refused comment from one that may have been posted", async () => {
   assert.equal((await post(baseUrl, "/api/jira/issues/SD-7/comments", { body: "Hi" })).response.status, 502);
 });
 
+function editsSent(edits: unknown[]) {
+  return createJiraFetch({
+    onRequest: ({ url, init }) => {
+      if (url.pathname.endsWith("/rest/api/3/issue/SD-7") && init.method === "PUT") edits.push(JSON.parse(String(init.body)));
+    },
+  });
+}
+
+test("changes an issue's summary, assignee, priority, labels and due date", async () => {
+  const edits: unknown[] = [];
+  const baseUrl = await startServer({ fetch: editsSent(edits) });
+  await connectJira(baseUrl);
+  const { response } = await post(baseUrl, "/api/jira/issues/SD-7", {
+    summary: "  Fix login  ", assignee: "712020:abc-123", priority: "High", labels: ["auth", "urgent"], dueDate: "2026-12-20",
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(edits, [{ fields: {
+    summary: "Fix login", assignee: { accountId: "712020:abc-123" }, priority: { name: "High" }, labels: ["auth", "urgent"], duedate: "2026-12-20",
+  } }]);
+});
+
+test("unassigns an issue, clears its due date and its labels", async () => {
+  const edits: unknown[] = [];
+  const baseUrl = await startServer({ fetch: editsSent(edits) });
+  await connectJira(baseUrl);
+  const { response } = await post(baseUrl, "/api/jira/issues/SD-7", { assignee: null, dueDate: null, labels: [] });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(edits, [{ fields: { assignee: null, duedate: null, labels: [] } }]);
+});
+
+test("does not send Jira an edit with a value it cannot take", async () => {
+  const edits: unknown[] = [];
+  const baseUrl = await startServer({ fetch: editsSent(edits) });
+  await connectJira(baseUrl);
+  const invalid = [
+    { summary: " " }, { summary: "x".repeat(256) }, { assignee: "../myself" }, { assignee: 7 }, { priority: "" },
+    { labels: ["two words"] }, { labels: "auth" }, { dueDate: "2026-02-30" }, { dueDate: "20/12/2026" },
+  ];
+
+  for (const changes of invalid) {
+    const { response } = await post(baseUrl, "/api/jira/issues/SD-7", changes);
+    assert.equal(response.status, 400, JSON.stringify(changes));
+  }
+  assert.deepEqual(edits, []);
+});
+
 test("listens on loopback only", async () => {
   await startServer();
   assert.equal(([...servers][0].address() as { address: string }).address, "127.0.0.1");

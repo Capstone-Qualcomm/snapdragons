@@ -21,6 +21,40 @@ function issuePath(issueKey: string, rest = ""): string {
   return `/rest/api/3/issue/${encodeURIComponent(issueKey)}${rest}`;
 }
 
+// Each field a change may set, as Jira's edit and create calls take it, or an InputError saying
+// what a valid value is.
+function summaryField(value: unknown): string {
+  const summary = typeof value === "string" ? value.trim() : "";
+  if (!summary || summary.length > 255) throw new InputError("A summary must be 1 to 255 characters.");
+  return summary;
+}
+
+function assigneeField(value: unknown): { accountId: string } {
+  if (typeof value !== "string" || !/^[A-Za-z0-9:_-]{1,128}$/.test(value)) throw new InputError("An assignee must be a Jira account id.");
+  return { accountId: value };
+}
+
+function priorityField(value: unknown): { name: string } {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (!name || name.length > 60) throw new InputError("A priority must be the name of one, like High.");
+  return { name };
+}
+
+// Jira labels cannot contain spaces. The list replaces the issue's labels.
+function labelsField(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 100 || !value.every((label) => typeof label === "string" && /^\S{1,255}$/.test(label))) {
+    throw new InputError("Labels must be a list of up to 100 words without spaces.");
+  }
+  return value;
+}
+
+function dueDateField(value: unknown): string {
+  const date = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00Z`) : null;
+  // A date that does not exist, like 2026-02-30, reads as invalid or as another day.
+  if (!date || Number.isNaN(date.getTime()) || !date.toISOString().startsWith(value as string)) throw new InputError("A due date must be a date written YYYY-MM-DD.");
+  return value as string;
+}
+
 type JiraIssue = { key: string; fields?: Record<string, unknown> };
 type JiraSearchResult = { issues?: JiraIssue[]; nextPageToken?: string; isLast?: boolean };
 type JiraTransition = { id: string; name: string; to?: { name?: string } };
@@ -318,6 +352,12 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
   async function updateIssue(issueKey: string, changes: Record<string, unknown>): Promise<Failure | { ok: true }> {
     const path = issuePath(issueKey);
     const fields: Record<string, unknown> = {};
+    if (Object.hasOwn(changes, "summary")) fields.summary = summaryField(changes.summary);
+    // null clears the assignee and the due date, as Jira shows an unassigned issue and no due date.
+    if (Object.hasOwn(changes, "assignee")) fields.assignee = changes.assignee === null ? null : assigneeField(changes.assignee);
+    if (Object.hasOwn(changes, "priority")) fields.priority = priorityField(changes.priority);
+    if (Object.hasOwn(changes, "labels")) fields.labels = labelsField(changes.labels);
+    if (Object.hasOwn(changes, "dueDate")) fields.duedate = changes.dueDate === null ? null : dueDateField(changes.dueDate);
     if (Object.hasOwn(changes, "description")) {
       if (typeof changes.description !== "string") throw new InputError("Description must be text.");
       fields.description = descriptionDocument(changes.description);
