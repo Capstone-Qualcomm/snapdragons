@@ -184,9 +184,10 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     await graph(`/v1.0/me/messages/${messagePath(messageId)}`, "delete this message", "change", { method: "DELETE" });
   }
 
-  async function replyToMessage(messageId: string, comment: string): Promise<boolean> {
+  async function replyToMessage(messageId: string, comment: string, replyAll = false): Promise<boolean> {
     if (!comment.trim()) throw new OutlookError("Write a reply before sending.", 400);
-    await graph(`/v1.0/me/messages/${messagePath(messageId)}/reply`, "send this reply", "send", { method: "POST", json: { message: { body: htmlBody(comment) } } });
+    const path = `/v1.0/me/messages/${messagePath(messageId)}/${replyAll ? "replyAll" : "reply"}`;
+    await graph(path, "send this reply", "send", { method: "POST", json: { message: { body: htmlBody(comment) } } });
 
     // Sending is irreversible, so a subsequent read-state failure must not be
     // reported as a failed reply that could prompt the user to send it twice.

@@ -146,8 +146,12 @@ export function createOutlookServer(options: ServerOptions = {}) {
         send(res, 400, { error: "Write a reply before sending." });
         return true;
       }
+      if (body.replyAll !== undefined && typeof body.replyAll !== "boolean") {
+        send(res, 400, { error: "replyAll must be true or false." });
+        return true;
+      }
       const comment = body.comment;
-      await answer(res, async () => ({ ok: true, markedRead: await outlookApi.replyToMessage(messageId, comment) }));
+      await answer(res, async () => ({ ok: true, markedRead: await outlookApi.replyToMessage(messageId, comment, body.replyAll === true) }));
       return true;
     },
   });

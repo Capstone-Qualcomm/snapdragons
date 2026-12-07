@@ -351,6 +351,20 @@ test("refuses an email with a bad address, no subject or no text, without sendin
   assert.equal(calls.length, before);
 });
 
+test("replies to everyone on an email when asked", async () => {
+  const { fetchImpl, calls } = fakeMicrosoft((call) => {
+    if (call.path === "/v1.0/me/messages/m1/replyAll") return new Response(null, { status: 202 });
+    if (call.method === "PATCH") return Response.json({});
+    return undefined;
+  });
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+
+  assert.deepEqual(await (await post(base, "/api/outlook/messages/m1/reply", { comment: "All set", replyAll: true })).json(), { ok: true, markedRead: true });
+  assert.equal(calls.filter((call) => call.path.endsWith("/replyAll")).length, 1);
+  assert.equal((await post(base, "/api/outlook/messages/m1/reply", { comment: "All set", replyAll: "yes" })).status, 400);
+});
+
 test("keeps an Outlook connection after the server restarts", async () => {
   const { fetchImpl } = fakeMicrosoft((call) => call.path === "/v1.0/me/mailFolders/inbox/messages" ? Response.json({ value: [] }) : undefined);
   await connectOutlook(await startServer(fetchImpl));
