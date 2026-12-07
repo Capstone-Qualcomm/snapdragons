@@ -22,6 +22,7 @@ The first sync searches shared page titles and returns each page's title, last e
 - `GET /api/notion/pages` returns the shared page metadata shown in Documents.
 - `GET /api/notion/pages/{id}/content` reads a shared page on demand for Assistant actions and agent jobs: its parent, its properties as `name: value` lines, and its blocks as text (headings marked with `#`, list items, to-dos with `[x]` or `[ ]`, links with their address, child pages and databases with their ids), up to 50,000 characters and five levels deep. Notion refuses a page that is not shared.
 - `GET /api/notion/search?query=` finds shared pages and databases whose titles match, one page of up to 100 results. Notion's search matches titles, not the text inside pages.
+- `GET /api/notion/databases/{id}/rows?query=` lists the first 100 rows of a database, newest edited first, with their properties; `query` keeps rows whose title contains it. The id may be a data source's or its database's.
 
 See [Notion's authorization guide](https://developers.notion.com/guides/authorization/overview) for OAuth setup and token handling details.
 The sync uses [Notion's Search API](https://developers.notion.com/reference/post-search), with pagination and the `2026-03-11` API version.

@@ -225,3 +225,56 @@ test("search with no words lists the newest edited first, and refuses a long que
   assert.equal(body.error, "query must be at most 200 characters.");
   assert.equal(sent.length, 1);
 });
+
+const schema = { id: SOURCE, url: "https://www.notion.so/tasks", title: [text("Tasks")], properties: { Name: { id: "title", name: "Name", type: "title" }, Status: { id: "s%3D", name: "Status", type: "status" } } };
+const row = (id: string, name: string, status: string) => ({ object: "page", id, url: `https://www.notion.so/${id}`, last_edited_time: "2026-02-01", properties: { ...title(name), Status: { type: "status", status: { name: status } } } });
+
+test("lists a database's rows newest first, filtered on the title", async () => {
+  const { base, sent } = await connected(({ path }) => {
+    if (path === `/v1/data_sources/${SOURCE}`) return Response.json(schema);
+    return Response.json({ results: [row("r1", "Fix login", "Blocked"), row("r2", "Fix logout", "Done")], has_more: true });
+  });
+
+  const { status, body } = await answer(await fetch(base + `/api/notion/databases/${SOURCE}/rows?query=fix`));
+
+  assert.equal(status, 200);
+  assert.deepEqual(sent[1], {
+    method: "POST",
+    path: `/v1/data_sources/${SOURCE}/query`,
+    body: { page_size: 100, sorts: [{ timestamp: "last_edited_time", direction: "descending" }], filter: { property: "title", title: { contains: "fix" } } },
+  });
+  assert.deepEqual(body, {
+    id: SOURCE,
+    title: "Tasks",
+    url: "https://www.notion.so/tasks",
+    rows: [
+      { id: "r1", title: "Fix login", updatedAt: "2026-02-01", url: "https://www.notion.so/r1", properties: ["Status: Blocked"] },
+      { id: "r2", title: "Fix logout", updatedAt: "2026-02-01", url: "https://www.notion.so/r2", properties: ["Status: Done"] },
+    ],
+    hasMore: true,
+    otherSources: [],
+  });
+});
+
+test("lists rows from a database id, as in a notion.so link, through its first data source", async () => {
+  const other = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+  const { base, sent } = await connected(({ path }) => {
+    if (path === `/v1/data_sources/${DATABASE}`) return refusal(404, "object_not_found", "Could not find data source.");
+    if (path === `/v1/databases/${DATABASE}`) return Response.json({ id: DATABASE, data_sources: [{ id: SOURCE, name: "Tasks" }, { id: other, name: "Archive" }] });
+    if (path === `/v1/data_sources/${SOURCE}`) return Response.json(schema);
+    return Response.json({ results: [] });
+  });
+
+  const { body } = await answer(await fetch(base + `/api/notion/databases/${DATABASE}/rows`));
+
+  assert.equal(sent.at(-1)?.path, `/v1/data_sources/${SOURCE}/query`);
+  assert.equal(sent.at(-1)?.body?.filter, undefined);
+  assert.deepEqual(body.otherSources, [{ id: other, name: "Archive" }]);
+});
+
+test("passes on Notion's words when an id is neither a data source nor a database", async () => {
+  const { base } = await connected(({ path }) => refusal(404, "object_not_found", path.startsWith("/v1/data_sources") ? "Could not find data source." : "Could not find database."));
+  const { status, body } = await answer(await fetch(base + `/api/notion/databases/${DATABASE}/rows`));
+  assert.equal(status, 404);
+  assert.equal(body.error, "Notion refused to read this database. Notion said: Could not find data source.");
+});

@@ -25,6 +25,16 @@ export type NotionPage = {
 // parent reads like "page <id>", "database <id>" or "workspace", and is empty when Notion did not say.
 export type NotionPageContent = NotionPage & { parent: string; properties: string[]; content: string };
 export type NotionSearchResult = NotionPage & { kind: "page" | "database"; parent: string };
+export type NotionRow = NotionPage & { properties: string[] };
+export type NotionRows = {
+  id: string;
+  title: string;
+  url: string;
+  rows: NotionRow[];
+  hasMore: boolean;
+  // The database's other data sources, when it has more than the one listed.
+  otherSources: Array<{ id: string; name: string }>;
+};
 
 type RichText = { plain_text?: string; href?: string | null; text?: { content?: string } };
 type Property = { type?: string; has_more?: boolean; [key: string]: unknown };
@@ -333,5 +343,59 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
     };
   }
 
-  return { getPages, search, getPageContent };
+  // The data source behind an id, which may be a data source's id or, as in a notion.so link or a
+  // child database block, its database's. A database's first data source is used.
+  async function dataSource(id: string, action: string): Promise<{ source: DataSourceObject; others: Array<{ id: string; name: string }> }> {
+    try {
+      return { source: await call<DataSourceObject>("GET", `/v1/data_sources/${id}`, { action }), others: [] };
+    } catch (error) {
+      if (!(error instanceof NotionError) || (error.status !== 404 && error.status !== 400)) throw error;
+      const database = await call<{ data_sources?: Array<{ id?: string; name?: string }> }>("GET", `/v1/databases/${id}`, { action }).catch(() => { throw error; });
+      const [first, ...others] = (database.data_sources ?? []).filter((source) => source.id);
+      if (!first) throw error;
+      return {
+        source: await call<DataSourceObject>("GET", `/v1/data_sources/${notionId(first.id)}`, { action }),
+        others: others.map((source) => ({ id: source.id!, name: source.name ?? "" })),
+      };
+    }
+  }
+
+  function titleProperty(source: DataSourceObject): { id?: string; name?: string } {
+    const property = Object.values(source.properties ?? {}).find((candidate) => candidate.type === "title");
+    if (!property) throw new NotionError("That Notion database has no title property.", 502);
+    return property;
+  }
+
+  // The first 100 rows of a database, newest edited first, optionally only those whose title contains query.
+  async function getRows(idValue: unknown, queryValue: unknown): Promise<NotionRows> {
+    const id = notionId(idValue);
+    const query = queryText(queryValue);
+    const action = "read this database";
+    const { source, others } = await dataSource(id, action);
+    const sourceId = notionId(source.id);
+    const result = await call<List<PageObject>>("POST", `/v1/data_sources/${sourceId}/query`, {
+      action,
+      body: {
+        page_size: pageSize,
+        sorts: [{ timestamp: "last_edited_time", direction: "descending" }],
+        ...(query ? { filter: { property: titleProperty(source).id, title: { contains: query } } } : {}),
+      },
+    });
+    return {
+      id: sourceId,
+      title: plain(source.title).trim() || "Untitled",
+      url: source.url ?? "",
+      rows: (result.results ?? []).filter((row) => row.id && !row.in_trash).map((row) => ({
+        id: row.id!,
+        title: pageTitle(row.properties),
+        updatedAt: row.last_edited_time ?? "",
+        url: row.url ?? pageUrl(row.id!),
+        properties: propertyLines(row.properties),
+      })),
+      hasMore: result.has_more === true,
+      otherSources: others,
+    };
+  }
+
+  return { getPages, search, getPageContent, getRows };
 }

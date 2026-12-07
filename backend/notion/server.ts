@@ -89,6 +89,11 @@ export function createNotionServer(options: ServerOptions = {}) {
         await answer(res, 200, () => notionApi.search(url.searchParams.get("query")));
         return true;
       }
+      const rowsPath = req.method === "GET" && url.pathname.match(/^\/api\/notion\/databases\/([^/]+)\/rows$/);
+      if (rowsPath) {
+        await answer(res, 200, () => notionApi.getRows(rowsPath[1], url.searchParams.get("query")));
+        return true;
+      }
       return false;
     },
   });
