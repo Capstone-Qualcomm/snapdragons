@@ -121,3 +121,18 @@ test("jira.issue gives a long issue a part at a time, and passes on Jira's 404",
   const missing = await run("jira.issue", { key: "APP-404" }, 404, { error: "Issue does not exist or you do not have permission to see it." });
   assert.deepEqual({ ok: missing.ok, text: missing.text }, { ok: false, text: "Issue does not exist or you do not have permission to see it." });
 });
+
+const YOU = { accountId: "acc-me", displayName: "Alex Kim" };
+
+test("jira.people gives each match's account id, and says who you are", async () => {
+  const result = await run("jira.people", { name: "Sanyam" }, 200, { you: YOU, people: [{ accountId: "acc-s", displayName: "Sanyam Garg", active: true }, { accountId: "acc-o", displayName: "Sanyam O", active: false }] });
+  assert.deepEqual(result.asked, [{ path: "/api/jira/people?query=Sanyam" }]);
+  assert.equal(result.text, 'You are Alex Kim (accountId acc-me).\n2 Jira people matching "Sanyam":\nacc-s | Sanyam Garg\nacc-o | Sanyam O (inactive)');
+});
+
+test("jira.people without a name says only who you are, and says when no one matches", async () => {
+  const you = await run("jira.people", {}, 200, { you: YOU, people: [] });
+  assert.deepEqual({ asked: you.asked, text: you.text }, { asked: [{ path: "/api/jira/people" }], text: "You are Alex Kim (accountId acc-me)." });
+  assert.equal((await run("jira.people", { name: "Zed" }, 200, { you: YOU, people: [] })).text, 'You are Alex Kim (accountId acc-me).\nNo Jira people matching "Zed".');
+  assert.equal((await run("jira.people", { name: "x".repeat(101) }, 200, {})).text, "name must be at most 100 characters.");
+});

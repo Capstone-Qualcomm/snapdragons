@@ -139,7 +139,7 @@ export const JIRA_TOOLS: Tool[] = [
     write: false,
     description: [
       "Search Jira with JQL, Jira's query language, for any issues you can see, not only yours. Returns the first 100 matches, each with key, status, type, story points, priority, summary, assignee (with account id), reporter, sprint, labels, parent, due date, last update and link.",
-      "Examples: what someone is working on: assignee = \"<accountId>\" AND statusCategory != Done; your own: assignee = currentUser(); a project's open work: project = APP AND statusCategory != Done ORDER BY priority DESC; the current sprint: sprint in openSprints() AND project = APP; by text: text ~ \"login\"; done this week: statusCategory = Done AND resolved >= -7d ORDER BY resolved DESC.",
+      "Examples: what someone is working on: assignee = \"<accountId from jira.people>\" AND statusCategory != Done; your own: assignee = currentUser(); a project's open work: project = APP AND statusCategory != Done ORDER BY priority DESC; the current sprint: sprint in openSprints() AND project = APP; by text: text ~ \"login\"; done this week: statusCategory = Done AND resolved >= -7d ORDER BY resolved DESC.",
       "If Jira cannot run the query, its own error is returned: fix the query and search again. Read one issue whole (description, comments, links) with jira.issue. It cannot see boards or sprint details beyond sprint names.",
     ].join(" "),
     params: { jql: { type: "string", description: "A JQL query, like project = APP AND statusCategory != Done ORDER BY updated DESC." } },
@@ -165,6 +165,23 @@ export const JIRA_TOOLS: Tool[] = [
       return part(issueText(issue), args.skip);
     },
   }),
+  {
+    name: "jira.people",
+    source: "jira",
+    write: false,
+    description: "Who you are in Jira, and the people whose name or email starts with name, up to 20: each with the account id that jira.search takes (assignee = \"<accountId>\"). Leave name out to learn only who you are. It finds no one if your Jira account may not browse users.",
+    params: { name: { type: "string", description: "The start of a person's name or email, like Sanyam." } },
+    required: [],
+    check: (args) => (String(args.name ?? "").length > 100 ? "name must be at most 100 characters." : null),
+    async run(args, ctx) {
+      const name = String(args.name ?? "").trim();
+      const result = await call(ctx, "jira", `/api/jira/people${name ? `?${new URLSearchParams({ query: name })}` : ""}`) as { you?: Person; people?: Array<Person & { active: boolean }> };
+      if (!result.you || !Array.isArray(result.people)) throw new SourceError("Jira answered without the people.", 502);
+      const you = `You are ${person(result.you)}.`;
+      if (!name) return you;
+      return `${you}\n${listed(result.people, (found) => `${found.accountId} | ${found.displayName}${found.active ? "" : " (inactive)"}`, `Jira people matching "${name}"`)}`;
+    },
+  },
   {
     name: "jira.update_issue",
     source: "jira",

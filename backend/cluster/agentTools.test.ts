@@ -52,6 +52,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "APP-12 [In Progress, Bug] Fix login redirect | unassigned | reported by Dana Lee | updated 2026-11-29 10:12 UTC | https://x.atlassian.net/browse/APP-12\ncreated 2026-11-20 09:00 UTC\n\nDescription:\nUsers go back.\n\nNo subtasks.\nNo linked issues.\nNo attachments.\n\n1 comments:\nRiley, 2026-12-01 10:00 UTC:\n  Seen it.",
   },
   {
+    tool: "jira.people",
+    args: { name: "Sam" },
+    path: "/api/jira/people?query=Sam",
+    answer: { you: { accountId: "acc-me", displayName: "Alex Kim" }, people: [{ accountId: "acc-sam", displayName: "Sam Ortiz", active: true }] },
+    text: "You are Alex Kim (accountId acc-me).\n1 Jira people matching \"Sam\":\nacc-sam | Sam Ortiz",
+  },
+  {
     tool: "github.my_issues",
     args: {},
     path: "/api/github/issues",
