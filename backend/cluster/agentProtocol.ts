@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { MAX_ARGS, MAX_OBSERVATION, partsPayable } from "./agent.ts";
+import { MAX_ARGS, MAX_LIST, MAX_OBSERVATION, partsPayable, typeName } from "./agent.ts";
 import type { Action, AgentContext, ToolSpec, TurnRec } from "./agent.ts";
 import { argsLength } from "./agentQueue.ts";
 import { jsonIn } from "./llm.ts";
@@ -88,7 +88,11 @@ function actionsFor(tools: ToolSpec[], child: boolean, room: Room): Array<Action
 // ---- The prompt.
 
 function describeTool(tool: ToolSpec): string {
-  const params = Object.entries(tool.params).map(([name, param]) => `  - ${name} (${param.type}${tool.required.includes(name) ? ", required" : ""}${param.enum ? `, one of: ${param.enum.join(", ")}` : ""}${param.nullable ? ", or null" : ""}): ${param.description}`);
+  const params = Object.entries(tool.params).map(([name, param]) => {
+    const list = param.type === "strings";
+    const type = list ? `list of up to ${MAX_LIST} strings, like ["a", "b"]` : param.type;
+    return `  - ${name} (${type}${tool.required.includes(name) ? ", required" : ""}${param.enum ? `, ${list ? "each " : ""}one of: ${param.enum.join(", ")}` : ""}${param.nullable ? ", or null" : ""}): ${param.description}`;
+  });
   return [`- ${tool.name}: ${tool.description}`, ...(params.length ? params : ["  (no arguments)"])].join("\n");
 }
 
@@ -96,7 +100,8 @@ function describeTool(tool: ToolSpec): string {
 function exampleArgs(tool: ToolSpec): Record<string, Json> {
   return Object.fromEntries(tool.required.map((name) => {
     const param = tool.params[name];
-    return [name, param.enum?.[0] ?? (param.type === "number" ? 1 : param.type === "boolean" ? true : "…")];
+    const one = param.enum?.[0] ?? (param.type === "number" ? 1 : param.type === "boolean" ? true : "…");
+    return [name, param.type === "strings" ? [one] : one];
   }));
 }
 
@@ -309,10 +314,19 @@ function checkArgs(tool: ToolSpec, args: unknown): Record<string, Json> {
     if (!Object.hasOwn(tool.params, name)) invalid(`${tool.name} has no argument "${name}". ${declared.length ? `Its arguments: ${declared.join(", ")}.` : "It takes no arguments."}`);
   }
   // Own keys only, so an argument named "constructor" is not found on every object.
-  for (const name of tool.required) if (!Object.hasOwn(args, name)) invalid(`${tool.name} needs the argument "${name}" (${tool.params[name].type}).`);
+  for (const name of tool.required) if (!Object.hasOwn(args, name)) invalid(`${tool.name} needs the argument "${name}" (${typeName(tool.params[name])}).`);
   for (const [name, value] of Object.entries(args)) {
     const param = tool.params[name];
     if (value === null && param.nullable) continue;
+    if (param.type === "strings") {
+      if (!Array.isArray(value)) invalid(`"${name}" must be a list of strings, like ["a", "b"], not ${kindOf(value)}.`);
+      if (value.length > MAX_LIST) invalid(`"${name}" may hold at most ${MAX_LIST} items, not ${value.length}.`);
+      value.forEach((item, index) => {
+        if (typeof item !== "string" || !item.trim()) invalid(`Item ${index + 1} of "${name}" must be a non-empty string, not ${typeof item === "string" ? "a blank one" : kindOf(item)}.`);
+        if (param.enum && !param.enum.includes(item)) invalid(`Item ${index + 1} of "${name}" must be one of: ${param.enum.join(", ")}.`);
+      });
+      continue;
+    }
     if (typeof value !== param.type) invalid(`"${name}" must be a ${param.type}, not ${kindOf(value)}.`);
     if (param.enum && !param.enum.includes(String(value))) invalid(`"${name}" must be one of: ${param.enum.join(", ")}.`);
   }

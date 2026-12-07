@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_ANSWER, MAX_ARGS, MAX_OBSERVATION, MAX_REPLY } from "./agent.ts";
+import { MAX_ANSWER, MAX_ARGS, MAX_LIST, MAX_OBSERVATION, MAX_REPLY } from "./agent.ts";
 import type { AgentContext, ToolSpec, TurnRec } from "./agent.ts";
 import { buildMessages, cut, parseAction, turnSha } from "./agentProtocol.ts";
 import { argsLength } from "./agentQueue.ts";
@@ -325,4 +325,51 @@ test("the prompt stays a bounded size however long the job ran, and a long helpe
   assert.ok(split < 90_000, `${split} characters`);
   const brief = buildMessages(context({ children }), [], MANIFEST, { lastTurn: false })[1].content;
   assert.equal(brief.match(/a{10,}/)![0].length, 3000 - "… [cut]".length);
+});
+
+// A made-up write tool with list arguments: no real tool takes one yet.
+const LISTS: ToolSpec[] = [
+  { name: "jira.my_issues", source: "jira", write: false, description: "Jira issues.", params: {}, required: [] },
+  {
+    name: "mail.send",
+    source: "outlook",
+    write: true,
+    description: "Send an email.",
+    params: {
+      to: { type: "strings", description: "Who it goes to." },
+      labels: { type: "strings", description: "Labels to set, or null to clear them.", nullable: true },
+      flags: { type: "strings", description: "Flags.", enum: ["urgent", "private"] },
+    },
+    required: ["to"],
+  },
+];
+const proposeList = (args: unknown) => parseAction(JSON.stringify({ thought: "t", action: { type: "propose", tool: "mail.send", args, why: "Asked to." } }), { manifest: LISTS, child: false, toolsAllowed: ["jira.my_issues", "mail.send"], stepsLeft: 7, turnsSpare: 40 });
+
+test("the model is told a list argument is a list, how to write one, and how many it may hold", () => {
+  const brief = buildMessages(context({ tools: ["jira.my_issues", "mail.send"] }), [], LISTS, { lastTurn: false })[1].content;
+  assert.match(brief, /\n {2}- to \(list of up to 50 strings, like \["a", "b"\], required\): Who it goes to\./);
+  assert.match(brief, /\n {2}- labels \(list of up to 50 strings, like \["a", "b"\], or null\): /);
+  assert.match(brief, /\n {2}- flags \(list of up to 50 strings, like \["a", "b"\], each one of: urgent, private\): /);
+  // The propose example gives a list too.
+  assert.ok(brief.includes(`{"type":"propose","tool":"mail.send","args":{"to":["…"]}`), "the example writes a list");
+});
+
+test("a board takes a list of non-empty strings, and refuses anything else with what to fix", () => {
+  const accepted = proposeList({ to: ["ana@x.test", "lee@x.test"], labels: null, flags: ["urgent"] });
+  assert.equal(accepted.ok, true);
+  assert.deepEqual(accepted.ok && accepted.action.type === "propose" ? accepted.action.args : null, { to: ["ana@x.test", "lee@x.test"], labels: null, flags: ["urgent"] });
+  assert.equal(proposeList({ to: Array.from({ length: MAX_LIST }, (_, index) => `p${index}`) }).ok, true);
+  assert.equal(error(proposeList({ to: "ana@x.test" })), '"to" must be a list of strings, like ["a", "b"], not a string.');
+  assert.equal(error(proposeList({ to: null })), '"to" must be a list of strings, like ["a", "b"], not null.');
+  assert.equal(error(proposeList({ to: ["ana@x.test", 7] })), 'Item 2 of "to" must be a non-empty string, not a number.');
+  assert.equal(error(proposeList({ to: ["ana@x.test", ""] })), 'Item 2 of "to" must be a non-empty string, not a blank one.');
+  assert.equal(error(proposeList({ to: ["  "] })), 'Item 1 of "to" must be a non-empty string, not a blank one.');
+  assert.equal(error(proposeList({ to: Array.from({ length: MAX_LIST + 1 }, (_, index) => `p${index}`) })), '"to" may hold at most 50 items, not 51.');
+  assert.equal(error(proposeList({ to: ["a"], flags: ["urgent", "loud"] })), 'Item 2 of "flags" must be one of: urgent, private.');
+  assert.equal(error(proposeList({ to: ["a"], flags: null })), '"flags" must be a list of strings, like ["a", "b"], not null.');
+  assert.equal(error(proposeList({ labels: ["x"] })), 'mail.send needs the argument "to" (list of strings).');
+  // A list counts toward how much the person must read, as the queue measures it.
+  const long = Array.from({ length: MAX_LIST }, () => "x".repeat(200));
+  assert.ok(argsLength({ to: long }) > MAX_ARGS);
+  assert.match(error(proposeList({ to: long })), /too long for the person to review/);
 });

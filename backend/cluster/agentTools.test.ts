@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, test } from "node:test";
-import { MAX_OBSERVATION } from "./agent.ts";
-import { fetchAs, runTool, specsFor, TOOLS } from "./agentTools.ts";
+import { MAX_LIST, MAX_OBSERVATION } from "./agent.ts";
+import type { ToolSpec } from "./agent.ts";
+import { argsError, fetchAs, runTool, specsFor, TOOLS } from "./agentTools.ts";
 import { parseAction } from "./agentProtocol.ts";
 import type { Json } from "./plan.ts";
 
@@ -586,4 +587,34 @@ test("jira.update_issue removes an estimate with null, as the Today page's edito
   // Only story points may be cleared this way.
   assert.match((await runTool("jira.update_issue", { key: "APP-12", description: null }, source.ctx)).text, /description must be a string/);
   assert.deepEqual(source.seen, []);
+});
+
+test("the gateway takes a list of non-empty strings, and refuses anything else, as the board does", () => {
+  const tool: ToolSpec = {
+    name: "mail.send",
+    source: "outlook",
+    write: true,
+    description: "Send an email.",
+    params: {
+      to: { type: "strings", description: "Who it goes to." },
+      labels: { type: "strings", description: "Labels, or null to clear them.", nullable: true },
+      flags: { type: "strings", description: "Flags.", enum: ["urgent", "private"] },
+    },
+    required: ["to"],
+  };
+  assert.equal(argsError(tool, { to: ["ana@x.test", "lee@x.test"], labels: null, flags: ["private"] }), null);
+  assert.equal(argsError(tool, { to: [] }), null);
+  assert.equal(argsError(tool, { to: Array.from({ length: MAX_LIST }, (_, index) => `p${index}`) }), null);
+  const cases: Array<[Record<string, Json>, string]> = [
+    [{ to: "ana@x.test" }, "to must be a list of strings."],
+    [{ to: null }, "to must be a list of strings."],
+    [{ to: { 0: "ana@x.test" } }, "to must be a list of strings."],
+    [{ to: ["ana@x.test", 7] }, "to must hold only non-empty strings."],
+    [{ to: ["ana@x.test", ""] }, "to must hold only non-empty strings."],
+    [{ to: [" "] }, "to must hold only non-empty strings."],
+    [{ to: Array.from({ length: MAX_LIST + 1 }, (_, index) => `p${index}`) }, "to must hold at most 50 items."],
+    [{ to: ["a"], flags: ["urgent", "loud"] }, "each item of flags must be one of: urgent, private."],
+    [{ labels: ["x"] }, "mail.send needs to."],
+  ];
+  for (const [args, text] of cases) assert.equal(argsError(tool, args), text, JSON.stringify(args));
 });

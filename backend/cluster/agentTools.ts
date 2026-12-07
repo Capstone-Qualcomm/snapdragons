@@ -1,4 +1,4 @@
-import { MAX_OBSERVATION } from "./agent.ts";
+import { MAX_LIST, MAX_OBSERVATION } from "./agent.ts";
 import type { ToolSpec } from "./agent.ts";
 import type { Json } from "./plan.ts";
 import { GITHUB_TOOLS } from "./tools/github.ts";
@@ -47,12 +47,19 @@ export function specsFor(names: string[]): ToolSpec[] {
 
 // The arguments as declared: no others, the required ones there, each of its type. Checked here as
 // well as by the board's parser, since what reaches a source must not depend on a board being right.
-function argsError(tool: Tool, args: unknown): string | null {
+export function argsError(tool: ToolSpec, args: unknown): string | null {
   if (!args || typeof args !== "object" || Array.isArray(args)) return "args must be an object.";
   for (const [name, value] of Object.entries(args)) {
     const param = Object.hasOwn(tool.params, name) ? tool.params[name] : undefined;
     if (!param) return `${tool.name} takes no argument ${name}.`;
     if (value === null && param.nullable) continue;
+    if (param.type === "strings") {
+      if (!Array.isArray(value)) return `${name} must be a list of strings.`;
+      if (value.length > MAX_LIST) return `${name} must hold at most ${MAX_LIST} items.`;
+      if (!value.every((item) => typeof item === "string" && item.trim())) return `${name} must hold only non-empty strings.`;
+      if (param.enum && !value.every((item) => param.enum!.includes(item as string))) return `each item of ${name} must be one of: ${param.enum.join(", ")}.`;
+      continue;
+    }
     if (typeof value !== param.type || (param.type === "number" && !Number.isFinite(value))) return `${name} must be a ${param.type}.`;
     if (param.enum && !param.enum.includes(String(value))) return `${name} must be one of: ${param.enum.join(", ")}.`;
   }

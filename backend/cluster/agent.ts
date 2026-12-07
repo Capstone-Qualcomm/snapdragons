@@ -66,8 +66,12 @@ export type Limits = { turns: number; stepTurns: number; steps: number; fanout: 
 export const DEFAULT_LIMITS: Limits = { turns: 40, stepTurns: 12, steps: 8, fanout: 6, deadlineMs: 15 * 60_000 };
 
 // A tool as the model is told about it. The gateway holds what runs it.
+// "strings" is a list of up to MAX_LIST non-empty strings; with enum, each item must be one of them.
 // nullable: null is also allowed, and means clear the field.
-export type Param = { type: "string" | "number" | "boolean"; description: string; enum?: string[]; nullable?: boolean };
+export type Param = { type: "string" | "number" | "boolean" | "strings"; description: string; enum?: string[]; nullable?: boolean };
+export const MAX_LIST = 50;
+// A parameter's type in words, for messages to the model.
+export const typeName = (param: Param) => (param.type === "strings" ? "list of strings" : param.type);
 export type ToolSpec = { name: string; source: string; write: boolean; description: string; params: Record<string, Param>; required: string[] };
 
 // What the job itself carries in the queue. owner is the gateway's tag for the browser that

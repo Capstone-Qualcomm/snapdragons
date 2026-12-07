@@ -112,7 +112,7 @@ type Rng = ReturnType<typeof prng>;
 // ---- The model and the person's apps.
 
 function argsFor(r: Rng, tool: ToolSpec) {
-  const value = (name: string) => { const p = tool.params[name]; return p.enum ? r.pick(p.enum) : p.type === "number" ? r.int(20) : p.type === "boolean" ? r.chance(0.5) : r.text(5 + r.int(30)); };
+  const value = (name: string) => { const p = tool.params[name]; const one = p.enum ? r.pick(p.enum) : p.type === "number" ? r.int(20) : p.type === "boolean" ? r.chance(0.5) : r.text(5 + r.int(30)); return p.type === "strings" ? [one] : one; };
   return Object.fromEntries(Object.keys(tool.params).filter((name) => tool.required.includes(name) || r.chance(0.3)).map((name) => [name, value(name)]));
 }
 
