@@ -17,6 +17,10 @@ export type SlackMessage = {
 
 export type SlackContextMessage = { id: string; from: string; sentAt: string; text: string };
 
+// A message as the agent's reads give it: id is channel:ts, the id the other routes take.
+export type SlackPost = { id: string; from: string; sentAt: string; text: string; replies: number };
+export type SlackFound = SlackPost & { channelId: string; where: string; url: string; threadId: string | null };
+
 // Slack's answer when it is not ok, with the HTTP status a route passes on: 401 to reconnect,
 // a 4xx when Slack refused (nothing was done), 502 when Slack failed or could not be reached.
 export class SlackError extends Error {
@@ -44,6 +48,8 @@ const refusals: Record<string, [number, string]> = {
 
 type Raw = Record<string, unknown>;
 const record = (value: unknown): Raw => (value && typeof value === "object" ? value as Raw : {});
+const records = (value: unknown): Raw[] => (Array.isArray(value) ? value.map(record) : []);
+const isoTime = (ts: unknown) => new Date(Number(ts ?? 0) * 1000).toISOString();
 
 const lookback = 3 * 24 * 60 * 60;
 
@@ -74,6 +80,39 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
       throw new SlackError(words, status);
     }
     return result;
+  }
+
+  function displayName(user: Raw): string {
+    const profile = record(user.profile);
+    return String(profile.display_name || profile.real_name || user.real_name || user.name || "someone");
+  }
+
+  // The names of these users, each asked of Slack once. One Slack will not give is left out.
+  async function namesOf(ids: string[]): Promise<Record<string, string>> {
+    const me = slackConnection.userId ?? "";
+    const names: Record<string, string> = { [me]: "you" };
+    await Promise.all([...new Set(ids)].filter((id) => id && id !== me).map(async (id) => {
+      try {
+        names[id] = displayName(record((await slackRequest("users.info", { user: id })).user));
+      } catch (error) {
+        if (error instanceof SlackError && error.status === 401) throw error;
+      }
+    }));
+    return names;
+  }
+
+  // The author and everyone mentioned in a message.
+  const usersIn = (message: Raw) => [String(message.user ?? ""), ...[...String(message.text ?? "").matchAll(/<@(\w+)/g)].map((match) => match[1])];
+
+  function toPost(channel: string, message: Raw, names: Record<string, string>): SlackPost {
+    const user = String(message.user ?? "");
+    return {
+      id: `${channel}:${message.ts}`,
+      from: names[user] ?? String(message.username || record(message.bot_profile).name || "someone"),
+      sentAt: isoTime(message.ts),
+      text: cleanText(String(message.text ?? ""), names),
+      replies: Number(message.reply_count ?? 0),
+    };
   }
 
   // The permalink, or "" when Slack will not give one: a link is never worth failing for.
@@ -186,6 +225,27 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     return { ok: true, ts, channel, url: await permalink(channel, ts) };
   }
 
+  // Messages matching a Slack search query, newest first, at most 100.
+  async function search(query: string): Promise<{ total: number; messages: SlackFound[] }> {
+    const found = record((await slackRequest("search.messages", { query, sort: "timestamp", sort_dir: "desc", count: "100" })).messages);
+    const matches = records(found.matches);
+    const isDm = (channel: Raw) => Boolean(channel.is_im) || String(channel.id ?? "").startsWith("D");
+    // In a direct message's match, the channel's name is the other person's user id.
+    const names = await namesOf(matches.flatMap((match) => [...usersIn(match), ...(isDm(record(match.channel)) ? [String(record(match.channel).name ?? "")] : [])]));
+    const messages = matches.map((match) => {
+      const channel = record(match.channel);
+      const channelId = String(channel.id ?? "");
+      const url = String(match.permalink ?? "");
+      const where = isDm(channel) ? `direct message with ${names[String(channel.name)] ?? "someone"}`
+        : channel.is_mpim ? "group direct message"
+        : `#${channel.name ?? "channel"}`;
+      // A reply's permalink names the thread it is in.
+      const threadTs = URL.canParse(url) ? new URL(url).searchParams.get("thread_ts") : null;
+      return { ...toPost(channelId, match, names), channelId, where, url, threadId: threadTs && threadTs !== match.ts ? `${channelId}:${threadTs}` : null };
+    });
+    return { total: Number(record(found.paging).total ?? messages.length), messages };
+  }
+
   async function getContext(channel: string): Promise<SlackContextMessage[]> {
     const info = await slackRequest("conversations.info", { channel }) as { channel?: Record<string, unknown> };
     const lastRead = String(info.channel?.last_read ?? "0");
@@ -221,5 +281,5 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     }));
   }
 
-  return { getMessages, getContext, sendMessage, cleanText, needsReply, toItem };
+  return { getMessages, getContext, sendMessage, search, cleanText, needsReply, toItem };
 }

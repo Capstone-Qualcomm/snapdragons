@@ -68,9 +68,46 @@ async function startSlack(replies: Record<string, SlackReply>) {
   return { base, calls, called: (method: string) => calls.filter((call) => call.method === method) };
 }
 
+const people: Record<string, string> = { U1: "Pranav", U2: "Maya", U3: "Sam" };
+const usersInfo: SlackReply = ({ user }) => (people[user] ? { ok: true, user: { id: user, profile: { display_name: people[user] } } } : { ok: false, error: "user_not_found" });
 async function post(base: string, path: string, body: unknown) {
   return fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
+
+test("searches Slack and names each match's author, conversation and thread", async () => {
+  const slack = await startSlack({
+    "search.messages": { ok: true, messages: { paging: { total: 240 }, matches: [
+      { user: "U2", username: "maya", ts: "1796000000.000200", text: "deploy is done <@U1>", channel: { id: "C1", name: "dev" }, permalink: "https://team.slack.com/archives/C1/p1796000000000200?thread_ts=1796000000.000100&cid=C1" },
+      { user: "U3", username: "sam", ts: "1796000000.000100", text: "deploy?", channel: { id: "D9", name: "U3" }, permalink: "https://team.slack.com/archives/D9/p1796000000000100" },
+      { user: "U7", username: "old.account", ts: "1796000000.000050", text: "hi", channel: { id: "G5", name: "mpdm-maya--sam-1", is_mpim: true }, permalink: "" },
+    ] } },
+    "users.info": usersInfo,
+  });
+
+  const response = await fetch(slack.base + "/api/slack/search?query=" + encodeURIComponent("in:#dev deploy"));
+  assert.equal(response.status, 200);
+  assert.deepEqual(slack.called("search.messages")[0].params, { query: "in:#dev deploy", sort: "timestamp", sort_dir: "desc", count: "100" });
+  const { total, messages } = await response.json();
+  assert.equal(total, 240);
+  assert.deepEqual(messages[0], {
+    id: "C1:1796000000.000200", from: "Maya", sentAt: "2026-11-30T00:53:20.000Z", text: "deploy is done @you", replies: 0,
+    channelId: "C1", where: "#dev", url: "https://team.slack.com/archives/C1/p1796000000000200?thread_ts=1796000000.000100&cid=C1", threadId: "C1:1796000000.000100",
+  });
+  assert.equal(messages[1].where, "direct message with Sam");
+  assert.equal(messages[1].threadId, null);
+  assert.deepEqual([messages[2].where, messages[2].from], ["group direct message", "old.account"]);
+  assert.equal(slack.called("users.info").length, 3, "each person is looked up once");
+});
+
+test("refuses a Slack search without a query, before asking Slack", async () => {
+  const slack = await startSlack({});
+  for (const query of ["", "   ", "x".repeat(1001)]) {
+    const response = await fetch(slack.base + "/api/slack/search?query=" + encodeURIComponent(query));
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /query must be/);
+  }
+  assert.equal(slack.calls.length, 0);
+});
 
 test("passes on what Slack said, with a status that says whether to reconnect, change the request or retry", async () => {
   const cases: Array<[Record<string, unknown> | "unreachable", number, RegExp]> = [

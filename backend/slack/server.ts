@@ -81,6 +81,16 @@ export function createSlackServer(options: ServerOptions = {}) {
         }
         return true;
       }
+      if (req.method === "GET" && url.pathname === "/api/slack/search") {
+        try {
+          const query = (url.searchParams.get("query") ?? "").trim();
+          if (!query || query.length > 1000) throw new Error("query must be a Slack search of 1 to 1,000 characters.");
+          send(res, 200, await slackApi.search(query));
+        } catch (error) {
+          fail(res, error, "Could not search Slack.");
+        }
+        return true;
+      }
       return false;
     },
   });
