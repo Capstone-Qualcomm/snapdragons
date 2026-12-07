@@ -1,4 +1,4 @@
-import { call, count, entries, linkIn, listed, listIn, moreThan, NARROW, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
+import { call, count, entries, linkIn, listed, listIn, moreThan, NARROW, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when, youAre } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // What a drafted change may be, the same whether the Assistant's prepare route drafted it or the agent
@@ -199,7 +199,7 @@ export const JIRA_TOOLS: Tool[] = [
       const name = queryIn(args, "name", "name");
       const result = await call(ctx, "jira", `/api/jira/people${name ? `?${new URLSearchParams({ query: name })}` : ""}`) as { you?: Person; people?: Array<Person & { active: boolean }> };
       if (!result.you || !Array.isArray(result.people)) throw new SourceError("Jira answered without the people.", 502);
-      const you = `You are ${person(result.you)}.`;
+      const you = youAre(result.you.displayName, "accountId", result.you.accountId);
       if (!name) return you;
       return `${you}\n${listed(result.people, (found) => `${found.accountId} | ${found.displayName}${found.active ? "" : " (inactive)"}`, `Jira people matching "${name}"`)}`;
     },

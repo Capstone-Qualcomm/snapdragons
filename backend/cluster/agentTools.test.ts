@@ -88,7 +88,7 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     args: {},
     path: "/api/github/repositories",
     answer: { login: "dana", total: 1, repositories: [{ fullName: "acme/api", private: true, archived: false, description: "The API", defaultBranch: "main", pushedAt: "2026-11-28T08:00:00Z", url: "https://github.com/acme/api" }] },
-    text: "1 GitHub repositories this app can reach (you are dana on GitHub):\nacme/api [private] default branch main | pushed 2026-11-28 08:00 UTC | https://github.com/acme/api\n  The API",
+    text: "1 GitHub repositories this app can reach:\nacme/api [private] default branch main | pushed 2026-11-28 08:00 UTC | https://github.com/acme/api\n  The API",
   },
   {
     tool: "slack.messages",
@@ -137,14 +137,14 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     args: { query: "from:lee budget" },
     path: "/api/outlook/search?q=from%3Alee%20budget",
     answer: { messages: [{ id: "AAMkAGI2=", from: "Lee Chen", fromAddress: "lee@example.com", to: ["you@example.com"], toCount: 1, subject: "Budget for Q1", receivedAt: "2026-11-29T07:00:00Z", isRead: true, hasAttachments: false, preview: "Can you send the numbers?", url: "https://outlook.office.com/x" }], me: { name: "You", email: "you@example.com" } },
-    text: "1 emails matching from:lee budget (the mailbox of You <you@example.com>):\nAAMkAGI2= | from Lee Chen <lee@example.com> to you@example.com | 2026-11-29 07:00 UTC | Budget for Q1 | https://outlook.office.com/x\n  Can you send the numbers?",
+    text: "1 emails matching from:lee budget:\nAAMkAGI2= | from Lee Chen <lee@example.com> to you@example.com | 2026-11-29 07:00 UTC | Budget for Q1 | https://outlook.office.com/x\n  Can you send the numbers?",
   },
   {
     tool: "outlook.recent",
     args: { folder: "inbox", since: "2026-11-28" },
     path: "/api/outlook/folders/inbox/messages?since=2026-11-28",
     answer: { messages: [{ id: "AAMkAGI2=", from: "Lee Chen", fromAddress: "lee@example.com", to: [], toCount: 0, subject: "Budget for Q1", receivedAt: "2026-11-29T07:00:00Z", isRead: false, hasAttachments: true, preview: "", url: "" }], me: { name: "You", email: "you@example.com" } },
-    text: "1 emails in Inbox since 2026-11-28 (the mailbox of You <you@example.com>):\nAAMkAGI2= | from Lee Chen <lee@example.com> | 2026-11-29 07:00 UTC | unread, has attachments | Budget for Q1",
+    text: "1 emails in Inbox since 2026-11-28:\nAAMkAGI2= | from Lee Chen <lee@example.com> | 2026-11-29 07:00 UTC | unread, has attachments | Budget for Q1",
   },
   {
     tool: "outlook.thread",
@@ -165,7 +165,7 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     args: { query: "ana" },
     path: "/api/teams/chats?query=ana",
     answer: { me: "Sam", chats: [{ id: "19:abc_def@unq.gbl.spaces", kind: "oneOnOne", topic: null, members: ["Ana"], lastActivity: "2026-11-29T11:00:00Z", preview: null, url: "https://teams.microsoft.com/x" }] },
-    text: "1 Teams chats matching \"ana\" (you are Sam):\n19:abc_def@unq.gbl.spaces | chat with Ana | last active 2026-11-29 11:00 UTC | https://teams.microsoft.com/x",
+    text: "1 Teams chats matching \"ana\":\n19:abc_def@unq.gbl.spaces | chat with Ana | last active 2026-11-29 11:00 UTC | https://teams.microsoft.com/x",
   },
   {
     tool: "teams.chat",

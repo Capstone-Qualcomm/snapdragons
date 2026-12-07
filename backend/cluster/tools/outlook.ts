@@ -13,7 +13,6 @@ const ADDRESS = /^[^\s@<>()[\],;:"\\]+@[^\s@<>()[\],;:"\\]+\.[^\s@<>()[\],;:"\\]
 const FOLDERS: Record<string, string> = { inbox: "Inbox", sentitems: "Sent Items", archive: "Archive", deleteditems: "Deleted Items", junkemail: "Junk Email" };
 const MOVE_TO = ["archive", "inbox"];
 
-type Me = { name: string | null; email: string | null };
 type OutlookMessage = {
   id: string; from: string; fromAddress?: string; to?: string[]; toCount?: number; cc?: string[]; ccCount?: number;
   subject: string; receivedAt: string; isRead?: boolean; hasAttachments?: boolean; preview?: string; content?: string; attachments?: string[]; url?: string;
@@ -32,8 +31,6 @@ function emailId(value: Json): string {
 // "Name <address>" when the address adds something to the name.
 const person = (name: string, address?: string) => (address && address !== name ? `${name} <${address}>` : name);
 
-// Who the mailbox belongs to, after a list's count, so the model can tell mail from them from mail to them.
-const mailbox = (me: Me | undefined) => (me?.email ? ` (the mailbox of ${person(me.name ?? me.email, me.email)})` : "");
 
 const people = (names: string[] | undefined, total: number | undefined) => {
   const shown = names ?? [];
@@ -90,7 +87,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     async run(args, ctx) {
       const query = queryIn(args, "query", "search");
       const data = await call(ctx, "outlook", `/api/outlook/search?q=${encodeURIComponent(query)}`);
-      return entries(listIn<OutlookMessage>(data, "messages", "outlook"), messageLine, `emails matching ${snip(query, 100)}${mailbox(data.me as Me | undefined)}`, args.skip, data.more === true ? [moreThan(listIn<OutlookMessage>(data, "messages", "outlook").length, null, NARROW, "newest")] : []);
+      return entries(listIn<OutlookMessage>(data, "messages", "outlook"), messageLine, `emails matching ${snip(query, 100)}`, args.skip, data.more === true ? [moreThan(listIn<OutlookMessage>(data, "messages", "outlook").length, null, NARROW, "newest")] : []);
     },
   }),
   paged("items", {
@@ -107,7 +104,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
       if (args.since !== undefined && !DATE.test(String(args.since))) throw new Error("since must be a date like 2026-12-01 or a time like 2026-12-01T09:00:00Z.");
       const since = args.since === undefined ? "" : `?since=${encodeURIComponent(String(args.since))}`;
       const data = await call(ctx, "outlook", `/api/outlook/folders/${args.folder}/messages${since}`);
-      const noun = `emails in ${FOLDERS[String(args.folder)]}${args.since === undefined ? "" : ` since ${args.since}`}${mailbox(data.me as Me | undefined)}`;
+      const noun = `emails in ${FOLDERS[String(args.folder)]}${args.since === undefined ? "" : ` since ${args.since}`}`;
       return entries(listIn<OutlookMessage>(data, "messages", "outlook"), messageLine, noun, args.skip, data.more === true ? [moreThan(listIn<OutlookMessage>(data, "messages", "outlook").length, null, "give a later since, or find older mail with outlook.search", "newest")] : []);
     },
   }),
@@ -129,7 +126,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
         ].filter(Boolean).join("; ");
         const link = message.url ? ` | ${message.url}` : "";
         return `${message.id} | from ${person(message.from, message.fromAddress)}, ${when(message.receivedAt)}, "${snip(message.subject, 200)}"${link}:${sent ? `\n  ${sent}` : ""}\n  ${oneLine(message.content)}`;
-      }, `emails in that conversation${mailbox(data.me as Me | undefined)}`), args.skip);
+      }, "emails in that conversation"), args.skip);
     },
   }),
   {

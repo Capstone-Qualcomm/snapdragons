@@ -192,19 +192,18 @@ export const GITHUB_TOOLS: Tool[] = [
     name: "github.repos",
     source: "github",
     write: false,
-    description: "The GitHub repositories this app can reach, most recently pushed first, and your own GitHub login: each as owner/name with whether it is private or archived, its default branch, last push, link and description. Use owner/name with github.search (repo:owner/name), github.item or github.comment. Repositories the app is not installed on are not listed and cannot be read.",
+    description: "The GitHub repositories this app can reach, most recently pushed first: each as owner/name with whether it is private or archived, its default branch, last push, link and description. Use owner/name with github.search (repo:owner/name), github.item or github.comment. Repositories the app is not installed on are not listed and cannot be read.",
     params: {},
     required: [],
     async run(args, ctx) {
       const found = await call(ctx, "github", "/api/github/repositories");
       const repositories = listIn<Repository>(found, "repositories", "github");
       const total = Number(found.total) || repositories.length;
-      const login = typeof found.login === "string" ? `you are ${found.login} on GitHub` : "your GitHub login is not known";
       return entries(repositories, (repository) => {
         const flags = [repository.private ? "private" : "public", ...(repository.archived ? ["archived"] : [])].join(", ");
         const description = repository.description ? `\n  ${snip(repository.description, 200)}` : "";
         return `${repository.fullName} [${flags}] default branch ${repository.defaultBranch} | ${repository.pushedAt ? `pushed ${when(repository.pushedAt)}` : "never pushed"} | ${repository.url}${description}`;
-      }, `GitHub repositories this app can reach (${login})`, args.skip, total > repositories.length ? [moreThan(repositories.length, total, "name another with repo:owner/name in github.search", "most recently pushed")] : []);
+      }, "GitHub repositories this app can reach", args.skip, total > repositories.length ? [moreThan(repositories.length, total, "name another with repo:owner/name in github.search", "most recently pushed")] : []);
     },
   }),
   {

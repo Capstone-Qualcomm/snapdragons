@@ -126,8 +126,8 @@ test("slack.people shows who you are, each match with your direct message if any
   const result = await source.run("slack.people", { name: "@Maya Patel" });
   assert.deepEqual(source.seen.map((seen) => seen.path), ["/api/slack/people?name=Maya%20Patel"]);
   assert.deepEqual(result, { ok: true, text: [
-    "You are U1 | Pranav Karthik, shown as Pranav, @pranav.",
     "2 Slack people matching Maya Patel:",
+    "You are Pranav Karthik, @pranav (user id U1).",
     "These are only the first 2 of 57: give more of the name to narrow it.",
     "The workspace is large, so only its first 2,000 accounts were searched.",
     "U2 | Maya Patel, shown as Maya, @maya | Designer | direct message D2",

@@ -101,14 +101,14 @@ test("an issue's repository and number, or its link, never point a GitHub tool a
   assert.deepEqual(source.seen, []);
 });
 
-test("github.repos says when the login is not known, and when a repository was never pushed", async () => {
+test("github.repos says when a repository was never pushed, and when the list is cut", async () => {
   const repository = { fullName: "dana/notes", private: false, archived: true, description: "", defaultBranch: "trunk", pushedAt: null, url: "https://github.com/dana/notes" };
   const { text } = await run("github.repos", {}, 200, { login: null, total: 3, repositories: [repository] });
-  assert.equal(text, "1 GitHub repositories this app can reach (your GitHub login is not known):\nThese are only the most recently pushed 1 of 3: name another with repo:owner/name in github.search.\ndana/notes [public, archived] default branch trunk | never pushed | https://github.com/dana/notes");
+  assert.equal(text, "1 GitHub repositories this app can reach:\nThese are only the most recently pushed 1 of 3: name another with repo:owner/name in github.search.\ndana/notes [public, archived] default branch trunk | never pushed | https://github.com/dana/notes");
 });
 
 test("github.repos with no repositories says so", async () => {
-  assert.equal((await run("github.repos", {}, 200, { login: "dana", total: 0, repositories: [] })).text, "No GitHub repositories this app can reach (you are dana on GitHub).");
+  assert.equal((await run("github.repos", {}, 200, { login: "dana", total: 0, repositories: [] })).text, "No GitHub repositories this app can reach.");
 });
 
 test("github.comment takes an item's link, and gives back the new comment's link", async () => {

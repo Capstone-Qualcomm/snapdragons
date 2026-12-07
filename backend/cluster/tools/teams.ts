@@ -62,12 +62,10 @@ export const TEAMS_TOOLS: Tool[] = [
       const query = queryIn(args, "query", "words");
       const data = await call(ctx, "teams", `/api/teams/chats${query ? `?query=${encodeURIComponent(query)}` : ""}`);
       const chats = listIn<TeamsChat>(data, "chats", "teams");
-      // The person's own name is left out of each chat's people, so say once who they are.
-      const you = typeof data.me === "string" ? ` (you are ${snip(data.me, 80)})` : "";
       return entries(chats, (chat) => {
         const preview = chat.preview ? `\n  last: ${snip(chat.preview.from, 60)}: ${snip(chat.preview.text, 200)}` : "";
         return `${chat.id} | ${chatName(chat)} | last active ${when(chat.lastActivity)} | ${chat.url}${preview}`;
-      }, `Teams chats${query ? ` matching "${snip(query, 60)}"` : ""}${you}`, args.skip);
+      }, `Teams chats${query ? ` matching "${snip(query, 60)}"` : ""}`, args.skip);
     },
   }),
   paged("characters", {

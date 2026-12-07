@@ -98,6 +98,10 @@ export function linkIn(value: Json | undefined, hosts: string[]): URL | null {
   return url.protocol === "https:" && allowed ? url : null;
 }
 
+// Who the person is in an app, for a tool whose queries need their id there. The prompt's "About the
+// person" block already names them in each app, but not by these ids.
+export const youAre = (name: string, idName: string, id: string) => `You are ${name} (${idName} ${id}).`;
+
 // Whitespace folded, for text shown on one line.
 export const oneLine = (value: unknown) => String(value ?? "").replace(/\s+/g, " ").trim();
 

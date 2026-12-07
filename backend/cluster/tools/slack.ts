@@ -1,4 +1,4 @@
-import { call, chatLine, count, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
+import { call, chatLine, count, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when, youAre } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const SLACK_ID = /^[A-Z0-9]{2,20}:\d{1,12}\.\d{1,8}$/;
@@ -138,10 +138,11 @@ export const SLACK_TOOLS: Tool[] = [
       const people = listIn<SlackPerson>(data, "people", "slack");
       const me = data.me as SlackPerson | undefined;
       const notes = [
+        ...(me ? [youAre(`${me.realName || me.displayName}, @${me.handle}`, "user id", me.id)] : []),
         ...(Number(data.found) > people.length ? [moreThan(people.length, Number(data.found), "give more of the name to narrow it")] : []),
         ...(data.complete === false ? ["The workspace is large, so only its first 2,000 accounts were searched."] : []),
       ];
-      return [...(me ? [`You are ${personLine(me)}.`] : []), entries(people, personLine, `Slack people matching ${snip(name, 100)}`, args.skip, notes)].join("\n");
+      return entries(people, personLine, `Slack people matching ${snip(name, 100)}`, args.skip, notes);
     },
   }),
   {
