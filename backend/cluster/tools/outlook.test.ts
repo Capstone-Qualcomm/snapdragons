@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MAX_OBSERVATION } from "../agent.ts";
 import { runTool } from "../agentTools.ts";
+import { OUTLOOK_TOOLS } from "./outlook.ts";
 import type { Json } from "./shared.ts";
 import { fakeSource, run } from "./testing.ts";
 import type { Seen } from "./testing.ts";
@@ -24,6 +25,12 @@ test("outlook.search asks with the query as given and shows each email with who 
     "  Here is the plan",
     "AAMkAGI3= | from Lee Chen <lee@example.com> | 2026-12-01 09:00 UTC | Q3 plan",
   ].join("\n") });
+});
+
+// Microsoft's page names the property hasAttachment but its own example sends hasAttachments, so
+// neither is offered to the model.
+test("outlook.search does not offer a way to find mail with attachments that Microsoft documents two ways", () => {
+  assert.doesNotMatch(OUTLOOK_TOOLS.find((tool) => tool.name === "outlook.search")!.description, /hasAttachment/);
 });
 
 test("outlook.search says when nothing matched", async () => {

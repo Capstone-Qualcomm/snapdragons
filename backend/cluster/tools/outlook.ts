@@ -78,7 +78,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     name: "outlook.search",
     source: "outlook",
     write: false,
-    description: "Search all your Outlook mail, every folder and date, with Outlook's search language. Words match the sender, subject and text; narrow with from:, to:, cc:, subject:, body:, attachment:, hasAttachments:true, received>=2026-11-01, AND, OR. Examples: from:lee deadline | subject:\"project update\" | invoice OR receipt. Gives the newest 50 matches. Read one's conversation with outlook.thread. No calendar events or contacts. For a folder's newest mail by date, use outlook.recent.",
+    description: "Search all your Outlook mail, every folder and date, with Outlook's search language. Words match the sender, subject and text; narrow with from:, to:, cc:, subject:, body:, attachment:, received>=2026-11-01, AND, OR. Examples: from:lee deadline | subject:\"project update\" | invoice OR receipt. Gives the newest 50 matches. Read one's conversation with outlook.thread. No calendar events or contacts. For a folder's newest mail by date, use outlook.recent.",
     params: { query: { type: "string", description: "What to search for, in Outlook's search language, like from:lee subject:\"q3 plan\"." } },
     required: ["query"],
     check: queryWithin("query", "search"),
