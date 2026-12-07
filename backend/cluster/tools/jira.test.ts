@@ -136,3 +136,18 @@ test("jira.people without a name says only who you are, and says when no one mat
   assert.equal((await run("jira.people", { name: "Zed" }, 200, { you: YOU, people: [] })).text, 'You are Alex Kim (accountId acc-me).\nNo Jira people matching "Zed".');
   assert.equal((await run("jira.people", { name: "x".repeat(101) }, 200, {})).text, "name must be at most 100 characters.");
 });
+
+test("jira.comment posts the text on the issue and gives the comment's link", async () => {
+  const result = await run("jira.comment", { key: "https://x.atlassian.net/browse/APP-12", body: "Fixed in #41." }, 201, { id: "10500", url: "https://x.atlassian.net/browse/APP-12?focusedCommentId=10500" });
+  assert.deepEqual(result.asked, [{ path: "/api/jira/issues/APP-12/comments", body: { body: "Fixed in #41." } }]);
+  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "Commented on APP-12: https://x.atlassian.net/browse/APP-12?focusedCommentId=10500" });
+});
+
+test("jira.comment tells a refused comment from one that may have been posted", async () => {
+  const refused = await run("jira.comment", { key: "APP-12", body: "Hi" }, 403, { error: "You do not have permission to add comments." });
+  assert.deepEqual({ ok: refused.ok, text: refused.text }, { ok: false, text: "You do not have permission to add comments." });
+  const unsure = await run("jira.comment", { key: "APP-12", body: "Hi" }, 502, { error: "Jira could not be reached or gave an answer that could not be read." });
+  assert.deepEqual({ ok: unsure.ok, text: unsure.text }, { ok: null, text: "Whether the comment was posted on APP-12 is unknown: check Jira. Jira could not be reached or gave an answer that could not be read." });
+  const empty = await run("jira.comment", { key: "APP-12", body: "  " }, 201, {});
+  assert.deepEqual({ ok: empty.ok, text: empty.text, asked: empty.asked }, { ok: false, text: "body must not be empty.", asked: [] });
+});

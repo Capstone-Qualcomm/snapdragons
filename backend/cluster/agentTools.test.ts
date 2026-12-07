@@ -143,6 +143,14 @@ const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; bo
     text: "Created APP-13: https://x.atlassian.net/browse/APP-13",
   },
   {
+    tool: "jira.comment",
+    args: { key: "APP-12", body: "Fixed." },
+    path: "/api/jira/issues/APP-12/comments",
+    body: { body: "Fixed." },
+    answer: { id: "10500", url: "https://x.atlassian.net/browse/APP-12?focusedCommentId=10500" },
+    text: "Commented on APP-12: https://x.atlassian.net/browse/APP-12?focusedCommentId=10500",
+  },
+  {
     tool: "github.comment",
     args: { repository: "acme/api.v2", number: 7, body: "Looks good." },
     path: "/api/github/repos/acme/api.v2/issues/7/comments",

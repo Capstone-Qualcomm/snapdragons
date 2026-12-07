@@ -245,4 +245,21 @@ export const JIRA_TOOLS: Tool[] = [
       return `Created ${created.key}: ${created.url}`;
     },
   },
+  {
+    name: "jira.comment",
+    source: "jira",
+    write: true,
+    description: "Comment on a Jira issue, as plain text; each line becomes a paragraph. key is an issue key from jira.search or jira.my_issues, or the issue's link.",
+    params: {
+      key: { type: "string", description: KEY_OR_URL },
+      body: { type: "string", description: "The comment, as plain text." },
+    },
+    required: ["key", "body"],
+    check: (args) => (!String(args.body).trim() ? "body must not be empty." : textWithin("body")(args)),
+    async run(args, ctx) {
+      const key = issueKey(args.key);
+      const posted = await send(ctx, "jira", `/api/jira/issues/${key}/comments`, { body: args.body }, `Whether the comment was posted on ${key} is unknown`);
+      return `Commented on ${key}: ${posted.url}`;
+    },
+  },
 ];
