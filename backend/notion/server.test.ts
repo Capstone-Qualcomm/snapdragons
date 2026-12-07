@@ -358,3 +358,20 @@ test("adds text to the end of a page", async () => {
   assert.deepEqual(await answer(await post(base + `/api/notion/pages/${PAGE}/append`, { text: "\n\n" })), { status: 400, body: { error: "text must not be empty." } });
   assert.equal(sent.length, 1);
 });
+
+test("comments on a page, and says when comments are not allowed", async () => {
+  let allowed = true;
+  const { base, sent } = await connected(() => allowed ? Response.json({ object: "comment", id: "comment-1" }) : refusal(403, "restricted_resource", "Insufficient permissions."));
+
+  assert.deepEqual(await answer(await post(base + `/api/notion/pages/${PAGE}/comments`, { text: "Looks good" })), {
+    status: 201,
+    body: { id: "comment-1", url: "https://www.notion.so/11111111222233334444555555555555" },
+  });
+  assert.deepEqual(sent[0], { method: "POST", path: "/v1/comments", body: { parent: { page_id: PAGE }, rich_text: [{ type: "text", text: { content: "Looks good" } }] } });
+
+  allowed = false;
+  const { status, body } = await answer(await post(base + `/api/notion/pages/${PAGE}/comments`, { text: "Looks good" }));
+  assert.equal(status, 403);
+  assert.match(String(body.error), /not allowed to comment on this page: Notion has not given it the "insert comments" capability\. Nothing was changed\./);
+  assert.deepEqual(await answer(await post(base + `/api/notion/pages/${PAGE}/comments`, { text: "" })), { status: 400, body: { error: "text must be 1 to 65,536 characters." } });
+});

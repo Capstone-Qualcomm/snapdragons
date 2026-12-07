@@ -111,6 +111,11 @@ export function createNotionServer(options: ServerOptions = {}) {
         await answer(res, 200, async () => notionApi.appendToPage(appendPath[1], (await body(req)).text));
         return true;
       }
+      const commentPath = req.method === "POST" && url.pathname.match(/^\/api\/notion\/pages\/([^/]+)\/comments$/);
+      if (commentPath) {
+        await answer(res, 201, async () => notionApi.addComment(commentPath[1], (await body(req)).text));
+        return true;
+      }
       return false;
     },
   });

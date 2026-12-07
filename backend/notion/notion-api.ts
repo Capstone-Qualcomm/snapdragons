@@ -489,5 +489,16 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
     return { id, url: pageUrl(id), added: children.length };
   }
 
-  return { getPages, search, getPageContent, getRows, createPage, appendToPage };
+  async function addComment(idValue: unknown, text: unknown): Promise<NotionChange> {
+    const id = notionId(idValue);
+    if (typeof text !== "string" || !text.trim() || text.length > maxText) throw new NotionError(`text must be 1 to ${maxText.toLocaleString("en-US")} characters.`, 400);
+    const comment = await call<{ id?: string }>("POST", "/v1/comments", {
+      action: "comment on this page",
+      capability: "insert comments",
+      body: { parent: { page_id: id }, rich_text: richText(text) },
+    });
+    return { id: comment.id ?? "", url: pageUrl(id) };
+  }
+
+  return { getPages, search, getPageContent, getRows, createPage, appendToPage, addComment };
 }
