@@ -21,7 +21,7 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
       { key: "APP-12", summary: "Fix login redirect", status: "In Progress", issueType: "Bug", updated: "2026-11-29T10:12:00.000+0000", url: "https://x.atlassian.net/browse/APP-12", description: "Users land on /home after sign in.\n\nThey should go back.", sprints: ["Sprint 14"], labels: ["auth"], storyPointEstimate: 3, reporter: "Dana Lee" },
       { key: "APP-9", summary: "Write the runbook", status: "To Do", issueType: "Task", updated: null, url: "https://x.atlassian.net/browse/APP-9", description: "", sprints: [], labels: [], storyPointEstimate: null, reporter: "Sam Ortiz" },
     ] },
-    text: "2 open Jira issues:\nAPP-12 [In Progress, Bug, 3 points] Fix login redirect | sprint Sprint 14 | labels auth | updated 2026-11-29 10:12 UTC, reported by Dana Lee\n  Users land on /home after sign in. They should go back.\nAPP-9 [To Do, Task] Write the runbook | updated unknown time, reported by Sam Ortiz",
+    text: "2 open Jira issues:\nAPP-12 [In Progress, Bug, 3 points] Fix login redirect | reported by Dana Lee | sprint Sprint 14 | labels auth | updated 2026-11-29 10:12 UTC | https://x.atlassian.net/browse/APP-12\n  Users land on /home after sign in. They should go back.\nAPP-9 [To Do, Task] Write the runbook | reported by Sam Ortiz | updated unknown time | https://x.atlassian.net/browse/APP-9",
   },
   {
     tool: "jira.projects",

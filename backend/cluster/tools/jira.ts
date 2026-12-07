@@ -18,25 +18,47 @@ export function ticketProblem(ticket: unknown): string | null {
   return null;
 }
 
-type JiraIssue = { key: string; summary: string; status: string; issueType: string; updated: string | null; description: string; sprints: string[]; labels: string[]; storyPointEstimate: number | null; reporter: string };
+type Person = { accountId: string; displayName: string };
+// An issue as the Jira backend lists one; assignee, priority, due date and parent may be absent.
+type JiraIssue = {
+  key: string; summary: string; status: string; issueType: string; updated: string | null; url: string;
+  sprints: string[]; labels: string[]; storyPointEstimate: number | null; reporter: string;
+  assignee?: Person | null; priority?: string | null; dueDate?: string | null; parent?: string | null;
+};
+
+const person = (who: Person) => `${who.displayName} (accountId ${who.accountId})`;
+
+// One issue on one line, starting with its key and ending with its link.
+function issueLine(issue: JiraIssue): string {
+  const tags = [
+    issue.status, issue.issueType,
+    ...(issue.storyPointEstimate === null ? [] : [`${issue.storyPointEstimate} points`]),
+    ...(issue.priority ? [`${issue.priority} priority`] : []),
+  ];
+  return [
+    `${issue.key} [${tags.join(", ")}] ${snip(issue.summary, 150)}`,
+    ...(issue.assignee !== undefined ? [issue.assignee ? `assigned to ${person(issue.assignee)}` : "unassigned"] : []),
+    `reported by ${issue.reporter}`,
+    ...(issue.sprints.length ? [`sprint ${issue.sprints.join(", ")}`] : []),
+    ...(issue.labels.length ? [`labels ${issue.labels.join(", ")}`] : []),
+    ...(issue.parent ? [`parent ${issue.parent}`] : []),
+    ...(issue.dueDate ? [`due ${issue.dueDate}`] : []),
+    `updated ${when(issue.updated)}`,
+    issue.url,
+  ].join(" | ");
+}
 
 export const JIRA_TOOLS: Tool[] = [
   paged("items", {
     name: "jira.my_issues",
     source: "jira",
     write: false,
-    description: "Your open Jira issues (assigned to you, not done), most recently updated first: key, status, type, story points, summary, sprint, labels, last update, reporter and the start of the description. Use a key (like APP-12) with jira.transitions or jira.update_issue.",
+    description: "Your open Jira issues (assigned to you, not done), most recently updated first: key, status, type, story points, priority, summary, assignee, reporter, sprint, labels, parent, due date, last update, link and the start of the description. Use a key (like APP-12) with jira.transitions or jira.update_issue.",
     params: {},
     required: [],
     async run(args, ctx) {
-      const issues = listIn<JiraIssue>(await call(ctx, "jira", "/api/jira/issues"), "issues", "jira");
-      return entries(issues, (issue) => {
-        const points = issue.storyPointEstimate === null ? "" : `, ${issue.storyPointEstimate} points`;
-        const sprint = issue.sprints.length ? ` | sprint ${issue.sprints.join(", ")}` : "";
-        const labels = issue.labels.length ? ` | labels ${issue.labels.join(", ")}` : "";
-        const description = issue.description ? `\n  ${snip(issue.description, 200)}` : "";
-        return `${issue.key} [${issue.status}, ${issue.issueType}${points}] ${snip(issue.summary, 150)}${sprint}${labels} | updated ${when(issue.updated)}, reported by ${issue.reporter}${description}`;
-      }, "open Jira issues", args.skip);
+      const issues = listIn<JiraIssue & { description: string }>(await call(ctx, "jira", "/api/jira/issues"), "issues", "jira");
+      return entries(issues, (issue) => `${issueLine(issue)}${issue.description ? `\n  ${snip(issue.description, 200)}` : ""}`, "open Jira issues", args.skip);
     },
   }),
   paged("items", {
