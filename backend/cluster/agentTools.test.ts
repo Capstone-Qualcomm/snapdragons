@@ -189,6 +189,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "1 Notion pages:\n1f2e3d4c-5b6a-4789-8abc-def012345678 | Roadmap | edited 2026-11-20 12:00 UTC | https://notion.so/x",
   },
   {
+    tool: "notion.search",
+    args: { query: "roadmap" },
+    path: "/api/notion/search?query=roadmap",
+    answer: { results: [{ id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", kind: "database", title: "Roadmap", updatedAt: "2026-11-20T12:00:00.000Z", url: "https://notion.so/d", parent: "workspace" }], hasMore: false },
+    text: "1 Notion pages and databases with \"roadmap\" in the title:\naaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee | database | Roadmap | edited 2026-11-20 12:00 UTC | in workspace | https://notion.so/d",
+  },
+  {
     tool: "notion.page",
     args: { id: "1f2e3d4c-5b6a-4789-8abc-def012345678" },
     path: "/api/notion/pages/1f2e3d4c-5b6a-4789-8abc-def012345678/content",
@@ -490,6 +497,7 @@ const LISTS: Array<{ tool: string; args: Record<string, Json>; key: string; item
   { tool: "teams.chats", args: {}, key: "chats", item: (index) => ({ id: `19:c${index}@thread.v2`, kind: "group", topic: `Topic ${index}`, members: [`Person ${index}`], lastActivity: SENT, preview: null, url: `https://teams.microsoft.com/c${index}${pad(index)}` }) },
   { tool: "teams.search", args: { query: "hi" }, key: "messages", item: (index) => ({ id: `19:a@b:${index}${pad(index)}`, chatId: "19:a@b", from: `Person ${index}`, sentAt: SENT, text: `hi ${index}` }) },
   { tool: "notion.pages", args: {}, key: "pages", item: (index) => ({ id: `page-${index}${pad(index)}`, title: `Page ${index}`, updatedAt: SENT }) },
+  { tool: "notion.search", args: {}, key: "results", item: (index) => ({ id: `${index}`, kind: "page", title: `Page ${index}`, updatedAt: SENT, url: `https://notion.so/${pad(index)}`, parent: "workspace" }) },
 ];
 
 // Lines of varied length, one longer than everything the model can be shown at once.

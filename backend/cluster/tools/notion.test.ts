@@ -23,6 +23,44 @@ test("notion.pages gives each page's link", async () => {
   assert.deepEqual(await source.run("notion.pages", {}), { ok: true, text: `1 Notion pages:\n${PAGE} | Roadmap | edited 2026-12-01 09:30 UTC | https://www.notion.so/Roadmap-1f2e` });
 });
 
+test("notion.search finds pages and databases by title, saying what each is and where", async () => {
+  const source = notion(200, {
+    results: [
+      { id: PAGE, kind: "page", title: "Q3 planning", updatedAt: EDITED, url: "https://www.notion.so/Q3-1f2e", parent: `page ${SOURCE}` },
+      { id: SOURCE, kind: "database", title: "Planning tasks", updatedAt: EDITED, url: "https://www.notion.so/tasks", parent: "workspace" },
+    ],
+    hasMore: false,
+  });
+
+  assert.deepEqual(await source.run("notion.search", { query: " planning & q3 " }), {
+    ok: true,
+    text: [
+      '2 Notion pages and databases with "planning & q3" in the title:',
+      `${PAGE} | page | Q3 planning | edited 2026-12-01 09:30 UTC | in page ${SOURCE} | https://www.notion.so/Q3-1f2e`,
+      `${SOURCE} | database | Planning tasks | edited 2026-12-01 09:30 UTC | in workspace | https://www.notion.so/tasks`,
+    ].join("\n"),
+  });
+  assert.deepEqual(await source.asked(), [{ method: "GET", path: "/api/notion/search?query=planning%20%26%20q3" }]);
+});
+
+test("notion.search says when nothing matched, and when Notion had more than it gave", async () => {
+  assert.deepEqual(await notion(200, { results: [], hasMore: false }).run("notion.search", { query: "zebra" }), { ok: true, text: 'No Notion pages and databases with "zebra" in the title.' });
+  const many = notion(200, { results: [{ id: PAGE, kind: "page", title: "A", updatedAt: EDITED, url: "", parent: "" }], hasMore: true });
+  assert.equal((await many.run("notion.search", {})).text, `1 Notion pages and databases (Notion's first 100; use more words to narrow it):\n${PAGE} | page | A | edited 2026-12-01 09:30 UTC`);
+  assert.deepEqual(await many.asked(), [{ method: "GET", path: "/api/notion/search" }]);
+});
+
+test("notion.search gives a long list a part at a time", async () => {
+  const results = Array.from({ length: 100 }, (_, index) => ({ id: PAGE, kind: "page", title: `Meeting notes ${index}`, updatedAt: EDITED, url: `https://www.notion.so/notes-${index}`, parent: "workspace" }));
+  const source = notion(200, { results, hasMore: false });
+
+  const first = await source.run("notion.search", { query: "meeting" });
+  const shown = Number(/Call again with "skip": (\d+) to read on\.$/.exec(first.text)?.[1]);
+  assert.ok(shown > 0 && shown < 100);
+  const next = await source.run("notion.search", { query: "meeting", skip: shown });
+  assert.match(next.text, new RegExp(`^100 Notion pages and databases with "meeting" in the title, from item ${shown + 1}:\\n${PAGE} \\| page \\| Meeting notes ${shown} `));
+});
+
 test("notion.page shows where the page is, its properties and its marked text", async () => {
   const source = notion(200, {
     id: PAGE,
