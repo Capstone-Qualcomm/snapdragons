@@ -175,6 +175,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "19:abc_def@unq.gbl.spaces | chat with Ana | https://teams.microsoft.com/x\n1 messages, newest first:\n19:abc_def@unq.gbl.spaces:1712345678901 | Ana, 2026-11-29 11:00 UTC: Lunch?\nThese go back to the start of the chat.",
   },
   {
+    tool: "teams.search",
+    args: { query: "lunch" },
+    path: "/api/teams/search?query=lunch",
+    answer: { messages: [{ id: "19:abc_def@unq.gbl.spaces:1712345678901", chatId: "19:abc_def@unq.gbl.spaces", from: "Ana", sentAt: "2026-11-29T11:00:00Z", text: "Lunch?" }], more: false },
+    text: "1 Teams messages matching lunch:\n19:abc_def@unq.gbl.spaces:1712345678901 | from Ana | 2026-11-29 11:00 UTC | Lunch?",
+  },
+  {
     tool: "notion.pages",
     args: {},
     path: "/api/notion/pages",
@@ -481,6 +488,7 @@ const LISTS: Array<{ tool: string; args: Record<string, Json>; key: string; item
   { tool: "outlook.recent", args: { folder: "sentitems" }, key: "messages", item: (index) => ({ id: `M${index}`, from: `You${pad(index)}`, to: [`person${index}@example.com`], subject: `Subject ${index}`, receivedAt: SENT }) },
   { tool: "teams.messages", args: {}, key: "messages", item: (index) => ({ id: `19:a@b:${index}`, kind: "dm", from: `Person ${index}`, where: `Chat ${pad(index)}`, text: `hi ${index}`, sentAt: SENT }) },
   { tool: "teams.chats", args: {}, key: "chats", item: (index) => ({ id: `19:c${index}@thread.v2`, kind: "group", topic: `Topic ${index}`, members: [`Person ${index}`], lastActivity: SENT, preview: null, url: `https://teams.microsoft.com/c${index}${pad(index)}` }) },
+  { tool: "teams.search", args: { query: "hi" }, key: "messages", item: (index) => ({ id: `19:a@b:${index}${pad(index)}`, chatId: "19:a@b", from: `Person ${index}`, sentAt: SENT, text: `hi ${index}` }) },
   { tool: "notion.pages", args: {}, key: "pages", item: (index) => ({ id: `page-${index}${pad(index)}`, title: `Page ${index}`, updatedAt: SENT }) },
 ];
 

@@ -7,6 +7,7 @@ const TEAMS_HOSTS = ["teams.microsoft.com", "teams.cloud.microsoft"];
 
 type TeamsChat = { id: string; kind: string; topic: string | null; members: string[]; lastActivity: string | null; preview: { from: string; text: string } | null; url: string };
 type ChatMessageFull = { id: string; from: string; sentAt: string; text: string; mentionsMe: boolean };
+type SearchHit = { id: string; from: string; sentAt: string | null; text: string };
 
 // A chat id, from a chat id, a message id (its chat part), or a Teams link to a chat or a message:
 // https://teams.microsoft.com/l/chat/19%3A…/0 or https://teams.microsoft.com/l/message/19%3A…/1712345678901.
@@ -27,7 +28,7 @@ function chatOf(value: Json): Json {
   return TEAMS_ID.test(id) ? id.slice(0, id.lastIndexOf(":")) : id;
 }
 
-const chatId = (value: Json, name: string) => pathId(chatOf(value), CHAT_ID, `${name} must be a Teams chat id from teams.chats (like 19:abc@thread.v2), a message id from teams.messages, or a Teams link to either.`);
+const chatId = (value: Json, name: string) => pathId(chatOf(value), CHAT_ID, `${name} must be a Teams chat id from teams.chats (like 19:abc@thread.v2), a message id from teams.messages or teams.search, or a Teams link to either.`);
 
 // What the chat is, for a person: who it is with, and its topic if it has one.
 function chatName(chat: TeamsChat): string {
@@ -72,9 +73,9 @@ export const TEAMS_TOOLS: Tool[] = [
     name: "teams.chat",
     source: "teams",
     write: false,
-    description: "Read one Teams chat: who it is with and its 50 latest messages, newest first, each with its id, author, time and whole text, marked when it mentions you. id is a chat id from teams.chats, a message id from teams.messages (its chat is read), or a Teams link to a chat or message. To read further back, pass the before time the result gives.",
+    description: "Read one Teams chat: who it is with and its 50 latest messages, newest first, each with its id, author, time and whole text, marked when it mentions you. id is a chat id from teams.chats, a message id from teams.messages or teams.search (its chat is read), or a Teams link to a chat or message. To read further back, pass the before time the result gives.",
     params: {
-      id: { type: "string", description: "A chat id from teams.chats, a message id from teams.messages, or a Teams chat or message link." },
+      id: { type: "string", description: "A chat id from teams.chats, a message id from teams.messages or teams.search, or a Teams chat or message link." },
       before: { type: "string", description: "Read the 50 messages sent before this time, like 2026-12-01T09:00:00.000Z, as the last result's \"before\" line gives. Leave out for the latest." },
     },
     required: ["id"],
@@ -93,6 +94,22 @@ export const TEAMS_TOOLS: Tool[] = [
         older,
       ].join("\n");
       return part(text, args.skip);
+    },
+  }),
+  paged("items", {
+    name: "teams.search",
+    source: "teams",
+    write: false,
+    description: "Search the messages in your Teams chats with Microsoft Search, most relevant first: the first 25 matches, each with its message id, who sent it, when, and the matching text. The query is Microsoft Search's: words, \"exact phrases\", from:maya, sent>2026-11-01, IsMentioned:true, hasAttachment:true, combined like `\"release notes\" from:maya sent>2026-11-01`. Use a message id with teams.chat to read its chat. It cannot see team channel messages.",
+    params: { query: { type: "string", description: "A Microsoft Search query, like budget from:maya or IsMentioned:true sent>2026-11-01." } },
+    required: ["query"],
+    async run(args, ctx) {
+      const query = String(args.query).trim();
+      if (!query || query.length > 500) throw new Error("query must be 1 to 500 characters.");
+      const data = await call(ctx, "teams", `/api/teams/search?query=${encodeURIComponent(query)}`);
+      const hits = listIn<SearchHit>(data, "messages", "teams");
+      const more = data.more === true ? ", the first 25 (there are more: narrow the query to find others)" : "";
+      return entries(hits, (hit) => `${hit.id} | from ${snip(hit.from, 80)} | ${when(hit.sentAt)} | ${snip(hit.text, 300)}`, `Teams messages matching ${snip(query, 80)}${more}`, args.skip);
     },
   }),
   {

@@ -120,3 +120,25 @@ test("teams.chat passes on Teams' own reason, and says when the answer has no ch
   assert.deepEqual(await source.run("teams.chat", { id: "19:gone@thread.v2" }), { ok: false, text: "Teams refused to load this chat (HTTP 404): Chat not found." });
   assert.deepEqual(await (await teams(200, { messages: [] })).run("teams.chat", { id: "19:gone@thread.v2" }), { ok: false, text: "Teams answered without its chat." });
 });
+
+test("teams.search lists matches by message id, and says when there are more", async () => {
+  const source = await teams(200, { messages: [{ id: "19:capstone@thread.v2:1765", chatId: "19:capstone@thread.v2", from: "Maya Patel", sentAt: "2026-12-04T15:00:00Z", text: "...the budget is due Friday" }], more: true });
+
+  assert.deepEqual(await source.run("teams.search", { query: "budget from:maya" }), {
+    ok: true,
+    text: "1 Teams messages matching budget from:maya, the first 25 (there are more: narrow the query to find others):\n19:capstone@thread.v2:1765 | from Maya Patel | 2026-12-04 15:00 UTC | ...the budget is due Friday",
+  });
+  assert.deepEqual(asked(source.seen), [{ path: "/api/teams/search?query=budget%20from%3Amaya" }]);
+});
+
+test("teams.search says when nothing matched, pages a long result, and refuses an empty query", async () => {
+  assert.deepEqual(await (await teams(200, { messages: [], more: false })).run("teams.search", { query: "zebra" }), { ok: true, text: "No Teams messages matching zebra." });
+
+  const hits = Array.from({ length: 25 }, (_, index) => ({ id: `19:c@thread.v2:${index}`, chatId: "19:c@thread.v2", from: "Maya Patel", sentAt: "2026-12-04T15:00:00Z", text: "budget ".repeat(60) }));
+  const long = await (await teams(200, { messages: hits, more: false })).run("teams.search", { query: "budget" });
+  assert.match(long.text, /Call again with "skip": \d+ to read on\.$/);
+
+  const blank = await teams(200, { messages: [], more: false });
+  assert.deepEqual(await blank.run("teams.search", { query: "  " }), { ok: false, text: "query must be 1 to 500 characters." });
+  assert.deepEqual(asked(blank.seen), []);
+});
