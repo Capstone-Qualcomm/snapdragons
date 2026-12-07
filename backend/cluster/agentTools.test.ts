@@ -341,6 +341,14 @@ const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; bo
     answer: { id: "9f2e3d4c-5b6a-4789-8abc-def012345678", url: "https://notion.so/retro" },
     text: "Created the Notion page \"Retro\": https://notion.so/retro",
   },
+  {
+    tool: "notion.append",
+    args: { id: "1f2e3d4c-5b6a-4789-8abc-def012345678", text: "More" },
+    path: "/api/notion/pages/1f2e3d4c-5b6a-4789-8abc-def012345678/append",
+    body: { text: "More" },
+    answer: { id: "1f2e3d4c-5b6a-4789-8abc-def012345678", url: "https://notion.so/x", added: 1 },
+    text: "Added the text to the end of the Notion page: https://notion.so/x",
+  },
 ];
 
 for (const write of WRITES) {

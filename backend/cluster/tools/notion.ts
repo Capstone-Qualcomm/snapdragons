@@ -110,4 +110,21 @@ export const NOTION_TOOLS: Tool[] = [
       return `Created the Notion ${where} "${snip(args.title, 100)}": ${created.url}`;
     },
   },
+  {
+    name: "notion.append",
+    source: "notion",
+    write: true,
+    description: "Add text to the end of a Notion page, after what is there. In text, lines starting \"# \" or \"## \" become headings, \"- \" bullets and \"[ ] \" to-dos; other lines, split at blank lines, become paragraphs; at most 100 of them. It cannot change or remove what the page already has. Notion may not allow this app to write: then nothing is added and the answer says so.",
+    params: {
+      id: pageParam,
+      text: { type: "string", description: "The text to add." },
+    },
+    required: ["id", "text"],
+    check: textWithin("text"),
+    async run(args, ctx) {
+      const id = notionId(args.id, PAGE_ID);
+      const added = await send(ctx, "notion", `/api/notion/pages/${id}/append`, { text: args.text }, "Whether the text was added to the Notion page is unknown");
+      return `Added the text to the end of the Notion page: ${added.url}`;
+    },
+  },
 ];
