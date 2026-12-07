@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runTool } from "../agentTools.ts";
-import { fakeSource, run } from "./testing.ts";
+import { fakeSource, fakeSourceWith, run } from "./testing.ts";
 
 // The common cases (what each tool asks for, what a write sends, refusals, unknown outcomes and
 // reading on) are in agentTools.test.ts. These are the GitHub-only ones.
@@ -85,6 +85,8 @@ test("an issue's repository and number, or its link, never point a GitHub tool a
     ["github.item", { repository: "acme/api?x=1", number: 7 }, /owner\/name/],
     ["github.item", { repository: "acme/api", number: 0 }, /number must be/],
     ["github.comment", { url: "https://github.com/acme/api/issues/7/../../../../connection/disconnect", body: "x" }, /owner\/name|link/],
+    ["github.update_issue", { repository: "acme/api", number: 7 }, /at least one change/],
+    ["github.update_issue", { url: "https://github.com/acme/api/issues/7", title: " " }, /title must be 1 to 256 characters/],
     ["github.create_issue", { repository: "acme", title: "x" }, /owner\/name/],
     ["github.create_issue", { repository: "acme/api", title: "x".repeat(257) }, /title must be 1 to 256/],
     ["github.create_issue", { repository: "acme/api", title: "x", assignees: ["sam", "a b"] }, /GitHub logins/],
@@ -119,4 +121,17 @@ test("github.create_issue says which labels and assignees GitHub did not set", a
   const created = result("acme/api", 12, { labels: ["Bug"], assignees: [] });
   const { text } = await run("github.create_issue", { repository: "acme/api", title: "Webhooks drop", labels: ["bug", "docs"], assignees: ["sam"] }, 200, created);
   assert.equal(text, "Created acme/api#12: https://github.com/acme/api/issues/12 GitHub did not set labels docs or assignees sam: you may not be allowed to set them there, or they do not exist.");
+});
+
+test("github.update_issue sends only the changes given, and says what the issue now is", async () => {
+  const source = await fakeSourceWith(() => ({ status: 200, body: result("acme/api", 7, { labels: ["bug"], assignees: ["sam"] }) }));
+  const outcome = await runTool("github.update_issue", { url: "https://github.com/acme/api/issues/7", state: "open", title: "Webhooks drop", body: "", labels: ["bug", "infra"], assignees: ["sam"] }, source.ctx);
+  assert.deepEqual(JSON.parse(source.seen[0].body), { state: "open", title: "Webhooks drop", body: "", labels: ["bug", "infra"], assignees: ["sam"] });
+  assert.equal(outcome.text, "Updated acme/api#7: reopened it, replaced the title, replaced the description, labels now bug, assigned to sam. https://github.com/acme/api/issues/7 GitHub did not set labels infra: you may not be allowed to set them there, or they do not exist.");
+});
+
+test("github.update_issue passes on GitHub refusing to change a pull request, as nothing done", async () => {
+  const error = "This app is not allowed to change the issue there: its GitHub App permissions, or the repositories it is installed on, do not cover it. GitHub said: Resource not accessible by integration";
+  const outcome = await run("github.update_issue", { repository: "acme/api", number: 7, state: "closed" }, 403, { error });
+  assert.deepEqual({ ok: outcome.ok, text: outcome.text }, { ok: false, text: error });
 });

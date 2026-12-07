@@ -90,6 +90,7 @@ function notSet(args: Record<string, Json>, result: Summary): string {
 
 // Only the arguments given, so an absent field is left as it is.
 const given = (args: Record<string, Json>, names: string[]): Record<string, Json> => Object.fromEntries(names.filter((name) => args[name] !== undefined).map((name) => [name, args[name]]));
+const CHANGES = ["state", "title", "body", "labels", "assignees"];
 
 const issueFieldParams = {
   title: { type: "string", description: "The title, up to 256 characters." },
@@ -241,5 +242,31 @@ export const GITHUB_TOOLS: Tool[] = [
       return `Created ${args.repository}#${created.number}: ${created.url}${notSet(args, created)}`;
     },
   },
-
+  {
+    name: "github.update_issue",
+    source: "github",
+    write: true,
+    description: "Change a GitHub issue: close or reopen it, or replace its title, description, labels or assignees. Only what you give changes. Give repository and number (from github.search, github.item or github.my_issues), or the issue's github.com link, and at least one change. GitHub says whether this app may change a pull request this way; it cannot merge one.",
+    params: { ...itemParams, state: { type: "string", description: "open or closed.", enum: ["open", "closed"] }, ...issueFieldParams },
+    required: [],
+    check: (args) => {
+      const found = itemIn(args);
+      if (typeof found === "string") return found;
+      if (!Object.keys(given(args, CHANGES)).length) return "Give at least one change: state, title, body, labels or assignees.";
+      return fieldsProblem(args);
+    },
+    async run(args, ctx) {
+      const { path, name } = item(args);
+      const changes = given(args, CHANGES);
+      const updated = (await send(ctx, "github", path, changes, `Whether ${name} was changed is unknown`)) as unknown as Summary;
+      const done = [
+        ...(changes.state ? [changes.state === "closed" ? "closed it" : "reopened it"] : []),
+        ...(changes.title !== undefined ? ["replaced the title"] : []),
+        ...(changes.body !== undefined ? ["replaced the description"] : []),
+        ...(changes.labels !== undefined ? [`labels now ${updated.labels.length ? updated.labels.join(", ") : "none"}`] : []),
+        ...(changes.assignees !== undefined ? [`assigned to ${people(updated.assignees)}`] : []),
+      ];
+      return `Updated ${name}: ${done.join(", ")}. ${updated.url}${notSet(args, updated)}`;
+    },
+  },
 ];

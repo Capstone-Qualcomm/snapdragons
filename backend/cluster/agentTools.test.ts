@@ -192,6 +192,14 @@ const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; bo
     text: "Created acme/api#12: https://github.com/acme/api/issues/12",
   },
   {
+    tool: "github.update_issue",
+    args: { repository: "acme/api", number: 12, state: "closed", assignees: [] },
+    path: "/api/github/repos/acme/api/issues/12",
+    body: { state: "closed", assignees: [] },
+    answer: { repository: "acme/api", number: 12, kind: "issue", state: "closed", labels: ["bug"], assignees: [], url: "https://github.com/acme/api/issues/12" },
+    text: "Updated acme/api#12: closed it, assigned to nobody. https://github.com/acme/api/issues/12",
+  },
+  {
     tool: "slack.send",
     args: { id: "C0123ABC:1712345678.000100", text: "Checked it." },
     path: "/api/slack/messages/C0123ABC%3A1712345678.000100/message",
