@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import { createSourceActivity } from "../source-activity.mts";
 import { createSessions } from "../sessions.mts";
-import { createSourceServer, readJson, send } from "../source-server.mts";
+import { createSourceServer, mustReconnect, readJson, send } from "../source-server.mts";
 import { createTeamsApi, TeamsError } from "./teams-api.ts";
 import { createTeamsAuth } from "./teams-auth.ts";
 import type { TeamsConnection } from "./teams-auth.ts";
@@ -76,13 +76,15 @@ export function createTeamsServer(options: ServerOptions = {}) {
   });
 }
 
-// The route's answer, or why not with the status the error carries. Anything else that went wrong
-// is 502, since a call may have reached Teams.
+// The route's answer, or why not with the status the error carries: 401 when the sign-in could not be
+// refreshed, before anything was sent. Anything else that went wrong is 502, since a call may have
+// reached Teams.
 async function answer(res: ServerResponse, work: () => Promise<unknown>) {
   try {
     send(res, 200, await work());
   } catch (error) {
-    send(res, error instanceof TeamsError ? error.status : 502, { error: error instanceof Error ? error.message : "Teams could not do that." });
+    const message = error instanceof Error ? error.message : "Teams could not do that.";
+    send(res, error instanceof TeamsError ? error.status : mustReconnect(message, "Teams") ? 401 : 502, { error: message });
   }
 }
 

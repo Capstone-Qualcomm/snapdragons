@@ -5,7 +5,7 @@ import { createNotionAuth } from "./notion-auth.ts";
 import { createNotionApi, NotionError } from "./notion-api.ts";
 import { createSourceActivity } from "../source-activity.mts";
 import { createSessions } from "../sessions.mts";
-import { createSourceServer, readJson, send } from "../source-server.mts";
+import { createSourceServer, mustReconnect, readJson, send } from "../source-server.mts";
 
 // A route's result, or its failure with the status Notion's answer calls for.
 async function answer(res: ServerResponse, status: number, work: () => Promise<unknown>): Promise<void> {
@@ -13,7 +13,7 @@ async function answer(res: ServerResponse, status: number, work: () => Promise<u
     send(res, status, await work());
   } catch (error) {
     const message = error instanceof Error ? error.message : "Notion could not do that.";
-    const failed = error instanceof NotionError ? error.status : message.includes("Reconnect") || message.includes("not connected") ? 401 : 502;
+    const failed = error instanceof NotionError ? error.status : mustReconnect(message, "Notion") ? 401 : 502;
     send(res, failed, { error: message });
   }
 }

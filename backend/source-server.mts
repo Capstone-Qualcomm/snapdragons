@@ -9,6 +9,10 @@ export function send(res: ServerResponse, status: number, data: unknown): void {
   res.end(JSON.stringify(data));
 }
 
+// Whether an error means the person must connect or reconnect the app (401), not that the app failed.
+// The auth code says so in these words when a token is missing or its refresh was refused.
+export const mustReconnect = (message: string, title: string) => message.includes(`Reconnect ${title}`) || message.includes("not connected");
+
 export function redirect(res: ServerResponse, location: string): void {
   res.writeHead(302, { Location: location, "Cache-Control": "no-store" });
   res.end();
@@ -116,7 +120,7 @@ export function createSourceServer<S extends Session>({ name, title, port, appUr
           send(res, 200, { [items]: list });
         } catch (error) {
           const message = error instanceof Error ? error.message : `${title} could not load ${items}.`;
-          const failed = message.includes(`Reconnect ${title}`) || message.includes("not connected") ? 401 : 502;
+          const failed = mustReconnect(message, title) ? 401 : 502;
           activity.add(failed);
           send(res, failed, { error: message });
         }

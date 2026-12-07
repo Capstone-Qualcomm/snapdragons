@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import { createSourceActivity } from "../source-activity.mts";
 import { createSessions } from "../sessions.mts";
-import { createSourceServer, readJson, send } from "../source-server.mts";
+import { createSourceServer, mustReconnect, readJson, send } from "../source-server.mts";
 import { LISTED_FOLDERS, MOVE_FOLDERS, OutlookError, createOutlookApi } from "./outlook-api.ts";
 import type { ListedFolder, MoveFolder } from "./outlook-api.ts";
 import { createOutlookAuth } from "./outlook-auth.ts";
@@ -198,7 +198,7 @@ async function answer(res: ServerResponse, work: () => Promise<unknown>): Promis
     const message = error instanceof Error ? error.message : "Outlook could not be reached.";
     const status = error instanceof OutlookError
       ? error.status
-      : message.includes("not connected") || message.includes("Reconnect Outlook") ? 401 : 502;
+      : mustReconnect(message, "Outlook") ? 401 : 502;
     send(res, status, { error: message });
   }
 }

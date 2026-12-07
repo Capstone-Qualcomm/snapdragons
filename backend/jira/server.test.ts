@@ -839,3 +839,22 @@ test("keeps a Jira connection after the server restarts", async () => {
   assert.equal(body.jira.cloudId, "cloud-1");
   assert.equal((await request(restarted, "/api/jira/issues")).response.status, 200);
 });
+
+test("answers 401 with the reconnect words when Jira refuses to refresh the sign-in, for a read and a change", async () => {
+  const sentToJira: string[] = [];
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: ({ url, init }) => {
+      if (url.hostname === "api.atlassian.com" && url.pathname.includes("/rest/api/3/")) sentToJira.push(url.pathname);
+      if (url.hostname !== "auth.atlassian.com") return undefined;
+      // The first sign-in gives a token that has already run out; refreshing it is refused.
+      return String(init.body).includes("refresh_token") ? Response.json({ error: "invalid_grant" }, { status: 403 }) : Response.json({ access_token: "old", refresh_token: "r", expires_in: 0 });
+    },
+  }) });
+  await connectJira(baseUrl);
+
+  for (const { response, body } of [await request(baseUrl, searchPath("project = SD")), await post(baseUrl, "/api/jira/issues/SD-7/comments", { body: "On it" })]) {
+    assert.equal(response.status, 401);
+    assert.equal(body.error, "Jira authorization expired. Reconnect Jira.");
+  }
+  assert.deepEqual(sentToJira, []);
+});

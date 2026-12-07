@@ -6,7 +6,7 @@ import { createGitHubAuth } from "./github-auth.ts";
 import type { GitHubConnection } from "./github-auth.ts";
 import { createSourceActivity } from "../source-activity.mts";
 import { createSessions } from "../sessions.mts";
-import { createSourceServer, readJson, send } from "../source-server.mts";
+import { createSourceServer, mustReconnect, readJson, send } from "../source-server.mts";
 
 type ServerOptions = {
   port?: number;
@@ -101,7 +101,7 @@ async function answer(res: ServerResponse, work: () => Promise<Failure | object>
     else send(res, okStatus, result);
   } catch (error) {
     const message = error instanceof Error ? error.message : "The GitHub request could not be made.";
-    send(res, /not connected|authorization expired/i.test(message) ? 401 : 400, { error: message });
+    send(res, mustReconnect(message, "GitHub") ? 401 : 400, { error: message });
   }
 }
 

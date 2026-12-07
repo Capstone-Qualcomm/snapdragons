@@ -6,7 +6,7 @@ import { createJiraAuth } from "./jira-auth.ts";
 import type { JiraConnection } from "./jira-auth.ts";
 import { createSourceActivity } from "../source-activity.mts";
 import { createSessions } from "../sessions.mts";
-import { createSourceServer, readJson, send } from "../source-server.mts";
+import { createSourceServer, mustReconnect, readJson, send } from "../source-server.mts";
 
 type ServerOptions = {
   port?: number;
@@ -28,8 +28,9 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
 }
 
 // Answers with Jira's result or its refusal. A thrown InputError was never sent to Jira (400); any
-// other throw means Jira could not be reached or answered with something unreadable (502), so a
-// change may or may not have been made.
+// throw saying the person must reconnect happened before anything was sent (401); any other throw
+// means Jira could not be reached or answered with something unreadable (502), so a change may or may
+// not have been made.
 async function respond(res: ServerResponse, work: () => Promise<Failure | object>, okStatus = 200): Promise<void> {
   try {
     const result = await work();
@@ -38,6 +39,7 @@ async function respond(res: ServerResponse, work: () => Promise<Failure | object
   } catch (error) {
     if (error instanceof InputError) send(res, 400, { error: error.message });
     else if (error instanceof URIError) send(res, 400, { error: "The issue key in the address is not valid." });
+    else if (error instanceof Error && mustReconnect(error.message, "Jira")) send(res, 401, { error: error.message });
     else send(res, 502, { error: "Jira could not be reached or gave an answer that could not be read." });
   }
 }
@@ -92,7 +94,7 @@ export function createJiraServer(options: ServerOptions = {}) {
           send(res, 200, { projects: await jiraApi.getProjects() });
         } catch (error) {
           const message = error instanceof Error ? error.message : "Could not load Jira projects.";
-          send(res, message.includes("Reconnect") || message.includes("not connected") ? 401 : 502, { error: message });
+          send(res, mustReconnect(message, "Jira") ? 401 : 502, { error: message });
         }
         return true;
       }

@@ -508,3 +508,27 @@ test("searches the person's chat messages with Microsoft Search", async () => {
   assert.deepEqual(await getJson(base + "/api/teams/search?query=budget"), [502, { error: "Teams could not search your chats (HTTP 503). Please try again." }]);
   assert.deepEqual(await getJson(base + "/api/teams/search?query=%20"), [400, { error: "query must be 1 to 500 characters." }]);
 });
+
+test("answers 401 with the reconnect words when Microsoft refuses to refresh the sign-in, for a read and a change", async () => {
+  const sentToTeams: string[] = [];
+  const fetchImpl: typeof fetch = async (input, init = {}) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/common/oauth2/v2.0/token") {
+      // The sign-in gives a token that has already run out; refreshing it is refused.
+      if (new URLSearchParams(String(init.body ?? "")).get("grant_type") === "refresh_token") return Response.json({ error: "invalid_grant" }, { status: 400 });
+      return Response.json({ access_token: "old", refresh_token: "r", expires_in: 0 });
+    }
+    if (url.pathname === "/v1.0/me") return Response.json({ id: "u1", displayName: "Sam Tester", mail: "sam@example.com" });
+    sentToTeams.push(url.pathname);
+    throw new Error(`Unexpected Microsoft request: ${url}`);
+  };
+  const base = await startServer(fetchImpl);
+
+  await connectTeams(base);
+  const read = await fetch(base + "/api/teams/chats");
+  assert.deepEqual([read.status, (await read.json()).error], [401, "Teams authorization expired. Reconnect Teams."]);
+  await connectTeams(base);
+  const write = await fetch(base + `/api/teams/chats/${encodeURIComponent("19:chat@thread.v2")}/messages`, { method: "POST", body: JSON.stringify({ text: "Hi" }) });
+  assert.deepEqual([write.status, (await write.json()).error], [401, "Teams authorization expired. Reconnect Teams."]);
+  assert.deepEqual(sentToTeams, []);
+});
