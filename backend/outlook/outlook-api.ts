@@ -1,3 +1,5 @@
+import { apiAnswer, apiPath } from "../source-server.mts";
+import type { ApiRule } from "../source-server.mts";
 import type { OutlookConnection } from "./outlook-auth.ts";
 
 export type OutlookMessage = {
@@ -73,6 +75,9 @@ export class OutlookError extends Error {
 }
 
 const graphOrigin = "https://graph.microsoft.com";
+// What an agent's last-resort read may ask Graph for: the person's own data under /v1.0/me, where
+// every GET is a read. Graph refuses what the granted mail permissions do not cover.
+const readable: ApiRule = (path) => (path === "/v1.0/me" || path.startsWith("/v1.0/me/") ? null : "Only paths under /v1.0/me/ can be read, like /v1.0/me/mailFolders/inbox.");
 const pageSize = 50;
 const shownRecipients = 20;
 const summaryFields = "id,isRead,from,toRecipients,subject,receivedDateTime,hasAttachments,bodyPreview,webLink";
@@ -86,11 +91,13 @@ const denied = {
   change: "Outlook denied permission to change mail. Check the delegated Mail.ReadWrite permission and reconnect.",
 };
 
-type RequestOptions = { method?: string; json?: unknown; prefer?: string };
+// ownWords: Graph's refusal of a read is passed on in Graph's own words, not as a missing message or
+// a missing mail permission, for a path the agent named.
+type RequestOptions = { method?: string; json?: unknown; prefer?: string; ownWords?: boolean };
 
 export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fetch, getAccessToken }: OutlookApiOptions) {
   // Every call to Graph. what finishes "Outlook could not …" when it fails.
-  async function graph(target: string | URL, what: string, access: keyof typeof denied, { method = "GET", json, prefer }: RequestOptions = {}): Promise<Response> {
+  async function graph(target: string | URL, what: string, access: keyof typeof denied, { method = "GET", json, prefer, ownWords = false }: RequestOptions = {}): Promise<Response> {
     if (!outlookConnection.connected) throw new OutlookError("Outlook is not connected. Connect Outlook.", 401);
     if (!outlookConnection.enabled) throw new OutlookError("Outlook is turned off. Turn it on.", 403);
     const url = new URL(target, graphOrigin);
@@ -112,8 +119,8 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     }
     if (response.ok) return response;
     if (response.status === 401) throw new OutlookError("Outlook authorization expired. Reconnect Outlook.", 401);
-    if (response.status === 403) throw new OutlookError(denied[access], 403);
-    if (response.status === 404) throw new OutlookError("This Outlook message could not be found. Refresh the list and try again.", 404);
+    if (response.status === 403 && !ownWords) throw new OutlookError(denied[access], 403);
+    if (response.status === 404 && !ownWords) throw new OutlookError("This Outlook message could not be found. Refresh the list and try again.", 404);
     if (response.status < 500) {
       const said = await graphError(response);
       throw new OutlookError(said ? `Outlook refused to ${what}: ${said}` : `Outlook refused to ${what} (HTTP ${response.status}).`, response.status);
@@ -247,7 +254,17 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     };
   }
 
-  return { getUnreadMessages, searchMessages, getFolderMessages, getConversation, deleteMessage, replyToMessage, forwardMessage, sendMail, markMessage, moveMessage };
+  // Anything else in the person's mailbox: a GET of one path under /v1.0/me in Microsoft Graph, checked
+  // first, and Graph's JSON answer as it is, or its refusal in its own words.
+  async function read(path: unknown): Promise<{ answer: unknown }> {
+    const checked = apiPath(path, graphOrigin, readable);
+    if ("error" in checked) throw new OutlookError(checked.error, 400);
+    const answer = await apiAnswer(await graph(checked.path, "read that", "read", { ownWords: true }), "Outlook");
+    if ("error" in answer) throw new OutlookError(answer.error, answer.status);
+    return { answer: answer.data };
+  }
+
+  return { read, getUnreadMessages, searchMessages, getFolderMessages, getConversation, deleteMessage, replyToMessage, forwardMessage, sendMail, markMessage, moveMessage };
 }
 
 function messagePath(messageId: string): string {

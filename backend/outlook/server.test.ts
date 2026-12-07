@@ -442,3 +442,69 @@ test("keeps an Outlook connection after the server restarts", async () => {
   assert.equal(outlook.user, "Sam Tester");
   assert.equal((await fetch(restarted + "/api/outlook/messages")).status, 200);
 });
+
+const apiRead = (path: string) => `/api/outlook/api?${new URLSearchParams({ path })}`;
+
+test("reads a path under /v1.0/me in Graph with a GET and passes Graph's JSON back", async () => {
+  const folder = { "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#x", id: "AAMk", displayName: "Inbox", unreadItemCount: 7 };
+  const graph = fakeMicrosoft((call) => (call.path === "/v1.0/me/mailFolders/inbox" ? Response.json(folder) : undefined));
+  const base = await startServer(graph.fetchImpl);
+  await connectOutlook(base);
+  const response = await fetch(base + apiRead("/v1.0/me/mailFolders/inbox?$select=displayName,unreadItemCount"));
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { answer: folder });
+  const asked = graph.calls.filter((call) => call.path === "/v1.0/me/mailFolders/inbox");
+  assert.deepEqual(asked.map((call) => [call.method, call.params.get("$select"), call.body]), [["GET", "displayName,unreadItemCount", null]]);
+});
+
+test("refuses a Graph path outside /v1.0/me, or one that could leave Graph, without asking Graph", async () => {
+  const graph = fakeMicrosoft();
+  const base = await startServer(graph.fetchImpl);
+  await connectOutlook(base);
+  const before = graph.calls.length;
+  const refused: Array<[string, RegExp]> = [
+    ["/v1.0/users/someone%40example.com/messages", /Only paths under \/v1\.0\/me\//],
+    ["/beta/me/messages", /Only paths under/],
+    ["/v1.0/meeting", /Only paths under/],
+    ["/v1.0/me/../users", /must not contain \.\./],
+    ["/v1.0/me/%2E%2E/users", /must not contain \.\./],
+    ["https://graph.microsoft.com/v1.0/me", /not a full address/],
+    ["/v1.0/me/messages?$filter=from/emailAddress/address eq 'a@b.com'", /must not contain spaces/],
+  ];
+  for (const [path, words] of refused) {
+    const response = await fetch(base + apiRead(path));
+    assert.equal(response.status, 400, path);
+    assert.match((await response.json()).error, words, path);
+  }
+  assert.equal(graph.calls.length, before);
+});
+
+test("an email address in a Graph filter goes to Graph as written", async () => {
+  const graph = fakeMicrosoft((call) => (call.path === "/v1.0/me/messages" ? Response.json({ value: [] }) : undefined));
+  const base = await startServer(graph.fetchImpl);
+  await connectOutlook(base);
+  const response = await fetch(base + apiRead("/v1.0/me/messages?$filter=from/emailAddress/address%20eq%20'a@b.com'&$top=5"));
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(graph.calls.filter((call) => call.path === "/v1.0/me/messages").map((call) => call.params.get("$filter")), ["from/emailAddress/address eq 'a@b.com'"]);
+});
+
+test("Graph's refusal of a read comes back in its own words; a failure is 502; a non-JSON answer is not passed on", async () => {
+  let answer = Response.json({ error: { code: "ErrorAccessDenied", message: "Access is denied. Check credentials and try again." } }, { status: 403 });
+  const graph = fakeMicrosoft((call) => (call.path.startsWith("/v1.0/me/events") || call.path.endsWith("/$value") ? answer : undefined));
+  const base = await startServer(graph.fetchImpl);
+  await connectOutlook(base);
+  const read = async (path = "/v1.0/me/events") => {
+    const response = await fetch(base + apiRead(path));
+    return [response.status, (await response.json()).error];
+  };
+
+  assert.deepEqual(await read(), [403, "Outlook refused to read that: Access is denied. Check credentials and try again."]);
+  answer = Response.json({ error: { code: "ErrorItemNotFound", message: "The specified object was not found in the store." } }, { status: 404 });
+  assert.deepEqual(await read(), [404, "Outlook refused to read that: The specified object was not found in the store."]);
+  answer = new Response("busy", { status: 503 });
+  assert.equal((await read())[0], 502);
+  answer = new Response("MIME-Version: 1.0", { headers: { "content-type": "text/plain" } });
+  assert.deepEqual(await read("/v1.0/me/messages/AAMk/$value"), [502, "Outlook answered with something other than JSON (text/plain), which cannot be passed on: ask for a JSON resource."]);
+});

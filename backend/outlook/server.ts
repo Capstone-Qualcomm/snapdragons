@@ -70,6 +70,11 @@ export function createOutlookServer(options: ServerOptions = {}) {
       // Who the mailbox belongs to, so a reader can tell mail sent by the person from mail sent to them.
       const me = { name: connection.user?.name ?? null, email: connection.user?.email ?? null };
 
+      if (req.method === "GET" && url.pathname === "/api/outlook/api") {
+        await answer(res, () => outlookApi.read(url.searchParams.get("path")));
+        return true;
+      }
+
       if (req.method === "GET" && url.pathname === "/api/outlook/search") {
         const query = url.searchParams.get("q")?.trim() ?? "";
         if (!query || query.length > maxQuery || /[\u0000-\u001f]/.test(query)) {
