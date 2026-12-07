@@ -267,6 +267,12 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     };
   }
 
+  // A conversation's messages, newest first, one page of 100, between optional Slack times.
+  async function getHistory(channel: string, { before, after }: { before?: string; after?: string }) {
+    const result = await slackRequest("conversations.history", { channel, limit: "100", ...(before ? { latest: before } : {}), ...(after ? { oldest: after } : {}) });
+    return { more: Boolean(result.has_more), messages: await postsIn(channel, records(result.messages)) };
+  }
+
   async function getContext(channel: string): Promise<SlackContextMessage[]> {
     const info = await slackRequest("conversations.info", { channel }) as { channel?: Record<string, unknown> };
     const lastRead = String(info.channel?.last_read ?? "0");
@@ -302,5 +308,5 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     }));
   }
 
-  return { getMessages, getContext, sendMessage, search, getThread, cleanText, needsReply, toItem };
+  return { getMessages, getContext, sendMessage, search, getThread, getHistory, cleanText, needsReply, toItem };
 }

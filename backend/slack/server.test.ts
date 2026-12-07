@@ -175,6 +175,33 @@ test("refuses a message id that is not Slack's channel:timestamp, before asking 
   assert.equal(slack.calls.length, 0);
 });
 
+test("reads a conversation's history between two times, newest first", async () => {
+  const slack = await startSlack({
+    "conversations.history": { ok: true, has_more: true, messages: [
+      { user: "U3", ts: "1796000000.000200", text: "second", reply_count: 4 },
+      { user: "U2", ts: "1796000000.000100", text: "first" },
+    ] },
+    "users.info": usersInfo,
+  });
+
+  const response = await fetch(slack.base + "/api/slack/conversations/C1/messages?before=1796000001&after=1795000000.5");
+  assert.equal(response.status, 200);
+  assert.deepEqual(slack.called("conversations.history")[0].params, { channel: "C1", limit: "100", latest: "1796000001", oldest: "1795000000.5" });
+  const history = await response.json();
+  assert.equal(history.more, true);
+  assert.deepEqual(history.messages.map((message: { id: string; from: string; replies: number }) => [message.id, message.from, message.replies]), [["C1:1796000000.000200", "Sam", 4], ["C1:1796000000.000100", "Maya", 0]]);
+});
+
+test("refuses a conversation id or time that is not Slack's, before asking Slack", async () => {
+  const slack = await startSlack({});
+  assert.equal((await fetch(slack.base + "/api/slack/conversations/c1/messages")).status, 400);
+  assert.equal((await fetch(slack.base + "/api/slack/conversations/C1%2F..%2Fx/messages")).status, 400);
+  const badTime = await fetch(slack.base + "/api/slack/conversations/C1/messages?before=yesterday");
+  assert.equal(badTime.status, 400);
+  assert.match((await badTime.json()).error, /before must be a Slack time/);
+  assert.equal(slack.calls.length, 0);
+});
+
 test("still posts in a message's conversation, not its thread, for the Today page", async () => {
   const slack = await startSlack({ "chat.postMessage": { ok: true, ts: "1796000000.000900" }, "chat.getPermalink": { ok: false, error: "message_not_found" } });
 

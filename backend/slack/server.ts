@@ -101,13 +101,25 @@ export function createSlackServer(options: ServerOptions = {}) {
         }
         return true;
       }
+      const historyPath = req.method === "GET" && url.pathname.match(/^\/api\/slack\/conversations\/([^/]+)\/messages$/);
+      if (historyPath) {
+        try {
+          const channel = conversationId(historyPath[1]);
+          send(res, 200, await slackApi.getHistory(channel, { before: slackTime(url, "before"), after: slackTime(url, "after") }));
+        } catch (error) {
+          fail(res, error, "Could not load the Slack conversation.");
+        }
+        return true;
+      }
       return false;
     },
   });
 }
 
-// A Slack message id: the conversation (C…, G… or D…) and the message's timestamp.
+// Slack's own ids: a conversation (C…, G… or D…), and a message as conversation:timestamp.
+const CONVERSATION_ID = /^[A-Z0-9]{2,20}$/;
 const MESSAGE_ID = /^([A-Z0-9]{2,20}):(\d{1,12}\.\d{1,8})$/;
+const SLACK_TIME = /^\d{1,12}(\.\d{1,8})?$/;
 // Slack cuts a message past 40,000 characters.
 const MAX_TEXT = 40_000;
 
@@ -115,6 +127,20 @@ function messageId(raw: string): { channel: string; ts: string } {
   const match = decodeURIComponent(raw).match(MESSAGE_ID);
   if (!match) throw new Error("A Slack message id looks like C0123ABC:1712345678.000100.");
   return { channel: match[1], ts: match[2] };
+}
+
+function conversationId(raw: string): string {
+  const id = decodeURIComponent(raw);
+  if (!CONVERSATION_ID.test(id)) throw new Error("A Slack conversation id looks like C0123ABC.");
+  return id;
+}
+
+// A time bound given as Slack's own seconds since 1970, like 1712345678.000100.
+function slackTime(url: URL, name: string): string | undefined {
+  const value = url.searchParams.get(name);
+  if (value === null) return undefined;
+  if (!SLACK_TIME.test(value)) throw new Error(`${name} must be a Slack time in seconds, like 1712345678.000100.`);
+  return value;
 }
 
 async function textOf(req: IncomingMessage): Promise<string> {
