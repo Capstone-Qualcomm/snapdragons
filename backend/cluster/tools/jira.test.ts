@@ -210,3 +210,36 @@ test("jira.comment tells a refused comment from one that may have been posted", 
   const empty = await run("jira.comment", { key: "APP-12", body: "  " }, 201, {});
   assert.deepEqual({ ok: empty.ok, text: empty.text, asked: empty.asked }, { ok: false, text: "body must not be empty.", asked: [] });
 });
+
+test("jira.api reads a path in Jira's API and shows the facts, not the plumbing", async () => {
+  const changelog = { self: "https://api.atlassian.com/ex/jira/c/rest/api/3/issue/APP-12/changelog", total: 1, values: [{ id: "10101", author: { displayName: "Dana Lee", avatarUrls: { "48x48": "https://a/48" } }, created: "2026-11-28T10:12:00.000+0000", items: [{ field: "status", fromString: "To Do", toString: "In Progress", from: null }] }] };
+  const result = await run("jira.api", { path: "/rest/api/3/issue/APP-12/changelog?maxResults=50" }, 200, { answer: changelog });
+  assert.deepEqual(result.asked, [{ path: "/api/jira/api?path=%2Frest%2Fapi%2F3%2Fissue%2FAPP-12%2Fchangelog%3FmaxResults%3D50" }]);
+  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "total: 1\nvalues:\n  - id: 10101\n    author:\n      displayName: Dana Lee\n    created: 2026-11-28T10:12:00.000+0000\n    items:\n      - field: status\n        fromString: To Do\n        toString: In Progress" });
+});
+
+test("jira.api says when the answer is empty, and gives Jira's refusal in its own words", async () => {
+  assert.equal((await run("jira.api", { path: "/rest/api/3/issue/APP-12/watchers" }, 200, { answer: { watchers: [] } })).text, "The answer is empty.");
+  const refused = await run("jira.api", { path: "/rest/agile/1.0/board" }, 403, { error: "OAuth 2.0 is not enabled for this method." });
+  assert.deepEqual({ ok: refused.ok, text: refused.text }, { ok: false, text: "OAuth 2.0 is not enabled for this method." });
+  const outside = await run("jira.api", { path: "/wiki/api" }, 400, { error: "Only paths under /rest/api/3/ or /rest/agile/1.0/ can be read." });
+  assert.equal(outside.text, "Only paths under /rest/api/3/ or /rest/agile/1.0/ can be read.");
+});
+
+test("jira.api is not sent a path that is missing, not starting with /, or too long", async () => {
+  for (const args of [{}, { path: "rest/api/3/myself" }, { path: "https://evil.example/x" }, { path: `/${"a".repeat(2000)}` }, { path: 12 }] as Array<Record<string, Json>>) {
+    const result = await run("jira.api", args, 200, { answer: {} });
+    assert.equal(result.ok, false, JSON.stringify(args));
+    assert.deepEqual(result.asked, []);
+  }
+});
+
+test("jira.api takes the next-page link a Jira answer gives, and no address on another host", async () => {
+  const next = "https://api.atlassian.com/ex/jira/cloud-1/rest/api/3/issue/APP-12/changelog?startAt=50&maxResults=50";
+  const result = await run("jira.api", { path: next }, 200, { answer: { values: [] } });
+  assert.deepEqual(result.asked, [{ path: `/api/jira/api?${new URLSearchParams({ path: "/rest/api/3/issue/APP-12/changelog?startAt=50&maxResults=50" })}` }]);
+  for (const path of ["https://evil.example/ex/jira/cloud-1/rest/api/3/myself", "https://api.atlassian.com.evil.example/ex/jira/c/rest/api/3/myself", "https://x.atlassian.net/rest/api/3/myself"]) {
+    const refused = await run("jira.api", { path }, 200, { answer: {} });
+    assert.deepEqual({ ok: refused.ok, text: refused.text, asked: refused.asked }, { ok: false, text: "path must start with / and be at most 2,000 characters, or be a next-page link from an answer.", asked: [] }, path);
+  }
+});

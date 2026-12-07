@@ -1,4 +1,4 @@
-import { call, count, entries, given, linkIn, listed, listIn, moreThan, NARROW, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, outcome, textWithin, when, youAre } from "./shared.ts";
+import { apiTool, call, count, entries, given, linkIn, listed, listIn, moreThan, NARROW, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, outcome, textWithin, when, youAre } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // What a drafted change may be, the same whether the Assistant's prepare route drafted it or the agent
@@ -200,6 +200,14 @@ export const JIRA_TOOLS: Tool[] = [
       return `${you}\n${listed(result.people, (found) => `${found.accountId} | ${found.displayName}${found.active ? "" : " (inactive)"}`, `Jira people matching "${name}"`)}`;
     },
   },
+  apiTool({
+    source: "jira",
+    api: "REST API",
+    small: "fields=, maxResults=",
+    examples: ["/rest/api/3/issue/APP-12/changelog?maxResults=50", "/rest/api/3/project/APP/versions"],
+    // A page of a list says where the next one is as a full address on the site's API.
+    base: /^https:\/\/api\.atlassian\.com\/ex\/jira\/[^/?#]+(?=\/)/,
+  }),
   {
     name: "jira.update_issue",
     source: "jira",

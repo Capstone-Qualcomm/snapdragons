@@ -7,6 +7,7 @@ import type { ToolSpec } from "./agent.ts";
 import { argsError, fetchAs, runTool, specsFor, TOOLS } from "./agentTools.ts";
 import { parseAction } from "./agentProtocol.ts";
 import type { Json } from "./plan.ts";
+import { apiText } from "./tools/shared.ts";
 import { APP, fakeSource, run, servers, SID } from "./tools/testing.ts";
 
 // Each tool runs for real against a stand-in source backend (tools/testing.ts).
@@ -57,6 +58,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     path: "/api/jira/people?query=Sam",
     answer: { you: { accountId: "acc-me", displayName: "Alex Kim" }, people: [{ accountId: "acc-sam", displayName: "Sam Ortiz", active: true }] },
     text: "You are Alex Kim (accountId acc-me).\n1 Jira people matching \"Sam\":\nacc-sam | Sam Ortiz",
+  },
+  {
+    tool: "jira.api",
+    args: { path: "/rest/api/3/project/APP/versions" },
+    path: "/api/jira/api?path=%2Frest%2Fapi%2F3%2Fproject%2FAPP%2Fversions",
+    answer: { answer: [{ self: "https://api.atlassian.com/x", id: "10001", name: "1.2", released: false, releaseDate: "2026-12-20" }] },
+    text: "- id: 10001\n  name: 1.2\n  released: false\n  releaseDate: 2026-12-20",
   },
   {
     tool: "github.my_issues",
@@ -534,6 +542,11 @@ const LISTS: Array<{ tool: string; args: Record<string, Json>; key: string; item
 
 // Lines of varied length, one longer than everything the model can be shown at once.
 const words = (index: number) => (index === 30 ? "long ".repeat(1500).trim() : `word${index} `.repeat((index * 7) % 60).trim());
+// A last-resort read's long answer: a list of items, each shown as its lines, the long one cut.
+const apiLong = (tool: string, path: string) => {
+  const items = Array.from({ length: 150 }, (_, index) => ({ id: `${index}`, text: words(index) }));
+  return { tool, args: { path }, answer: { answer: items }, full: apiText(items) };
+};
 const TEXTS: Array<{ tool: string; args: Record<string, Json>; answer: unknown; full: string }> = [
   (() => {
     // An issue's description keeps its own line breaks, and has a run with no break or space to cut at.
@@ -566,6 +579,7 @@ const TEXTS: Array<{ tool: string; args: Record<string, Json>; answer: unknown; 
     const messages = Array.from({ length: 50 }, (_, index) => ({ id: `19:c@thread.v2:${index}`, from: `P${index}`, sentAt: SENT, text: words(index), mentionsMe: false }));
     return { tool: "teams.chat", args: { id: "19:c@thread.v2" }, answer: { chat, messages, olderBefore: null }, full: ["19:c@thread.v2 | group chat \"Plan\" with Ana | https://teams.microsoft.com/c", "50 messages, newest first:", ...messages.map((message) => `${message.id} | ${message.from}, 2026-11-29 09:30 UTC: ${message.text}`), "These go back to the start of the chat."].join("\n") };
   })(),
+  apiLong("jira.api", "/rest/api/3/issue/APP-12/changelog"),
 ];
 
 test("every read whose result can be long takes skip, and is in a paging test below", () => {
