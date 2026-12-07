@@ -84,6 +84,7 @@ test("an issue's repository and number, or its link, never point a GitHub tool a
     ["github.item", { url: "http://github.com/acme/api/issues/7" }, /github\.com issue or pull request link/],
     ["github.item", { repository: "acme/api?x=1", number: 7 }, /owner\/name/],
     ["github.item", { repository: "acme/api", number: 0 }, /number must be/],
+    ["github.comment", { url: "https://github.com/acme/api/issues/7/../../../../connection/disconnect", body: "x" }, /owner\/name|link/],
   ];
   for (const [name, args, error] of cases) {
     const outcome = await runTool(name, args as never, source.ctx);
@@ -101,4 +102,10 @@ test("github.repos says when the login is not known, and when a repository was n
 
 test("github.repos with no repositories says so", async () => {
   assert.equal((await run("github.repos", {}, 200, { login: "dana", total: 0, repositories: [] })).text, "No GitHub repositories this app can reach (you are dana on GitHub).");
+});
+
+test("github.comment takes an item's link, and gives back the new comment's link", async () => {
+  const outcome = await run("github.comment", { url: "https://github.com/acme/api/pull/7", body: "Looks good." }, 200, { ok: true, url: "https://github.com/acme/api/pull/7#issuecomment-9" });
+  assert.equal(outcome.seen[0].path, "/api/github/repos/acme/api/issues/7/comments");
+  assert.equal(outcome.text, "Commented on acme/api#7: https://github.com/acme/api/pull/7#issuecomment-9");
 });

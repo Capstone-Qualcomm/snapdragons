@@ -181,20 +181,18 @@ export const GITHUB_TOOLS: Tool[] = [
     name: "github.comment",
     source: "github",
     write: true,
-    description: "Comment on a GitHub issue or pull request. repository and number come from github.my_issues.",
-    params: {
-      repository: { type: "string", description: "The repository as owner/name, from github.my_issues." },
-      number: { type: "number", description: "The issue or pull request number, from github.my_issues." },
-      body: { type: "string", description: "The comment, in Markdown." },
+    description: "Comment on a GitHub issue or pull request. Give repository and number (from github.search, github.item or github.my_issues), or the item's github.com link.",
+    params: { ...itemParams, body: { type: "string", description: "The comment, in Markdown." } },
+    required: ["body"],
+    check: (args) => {
+      const found = itemIn(args);
+      return typeof found === "string" ? found : textWithin("body")(args);
     },
-    required: ["repository", "number", "body"],
-    check: textWithin("body"),
     async run(args, ctx) {
-      const [owner, repo, ...rest] = String(args.repository).split("/");
-      if (rest.length || !OWNER.test(owner) || !REPO.test(repo ?? "")) throw new Error("repository must be owner/name, from github.my_issues.");
-      if (!Number.isInteger(args.number) || (args.number as number) < 1) throw new Error("number must be an issue or pull request number from github.my_issues.");
-      await send(ctx, "github", `/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${args.number}/comments`, { body: args.body }, `Whether the comment was posted on ${args.repository}#${args.number} is unknown`);
-      return `Commented on ${args.repository}#${args.number}.`;
+      const { path, name } = item(args);
+      const posted = await send(ctx, "github", `${path}/comments`, { body: args.body }, `Whether the comment was posted on ${name} is unknown`);
+      return typeof posted.url === "string" ? `Commented on ${name}: ${posted.url}` : `Commented on ${name}.`;
     },
   },
+
 ];
