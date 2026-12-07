@@ -245,6 +245,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     answer: { id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", title: "Roadmap", url: "https://notion.so/d", rows: [{ id: "1f2e3d4c-5b6a-4789-8abc-def012345678", title: "Search", updatedAt: "2026-11-20T12:00:00.000Z", url: "https://notion.so/r", properties: ["Status: In progress"] }], hasMore: false, otherSources: [] },
     text: "1 rows in Notion database \"Roadmap\":\n1f2e3d4c-5b6a-4789-8abc-def012345678 | Search | edited 2026-11-20 12:00 UTC | https://notion.so/r\n  Status: In progress",
   },
+  {
+    tool: "notion.api",
+    args: { path: "/v1/data_sources/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" },
+    path: "/api/notion/api?path=%2Fv1%2Fdata_sources%2Faaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    answer: { answer: { object: "data_source", id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", properties: { Status: { id: "s%3D", name: "Status", type: "status" } }, icon: null, request_id: "r1" } },
+    text: "object: data_source\nid: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\nproperties:\n  Status:\n    id: s%3D\n    name: Status\n    type: status",
+  },
 ];
 
 for (const read of READS) {
@@ -612,6 +619,7 @@ const TEXTS: Array<{ tool: string; args: Record<string, Json>; answer: unknown; 
   apiLong("slack.api", "/conversations.history?channel=C0123ABC&limit=200"),
   apiLong("outlook.api", "/v1.0/me/messages?$select=subject&$top=100"),
   apiLong("teams.api", "/v1.0/me/chats?$top=50"),
+  apiLong("notion.api", "/v1/blocks/1f2e3d4c-5b6a-4789-8abc-def012345678/children?page_size=100"),
 ];
 
 test("every read whose result can be long takes skip, and is in a paging test below", () => {

@@ -1,4 +1,4 @@
-import { call, entries, linkIn, listIn, moreThan, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when, withLink } from "./shared.ts";
+import { apiTool, call, entries, linkIn, listIn, moreThan, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when, withLink } from "./shared.ts";
 import type { Param } from "../agent.ts";
 import type { Json, Tool } from "./shared.ts";
 
@@ -87,6 +87,12 @@ export const NOTION_TOOLS: Tool[] = [
       return entries(rows, (row) => [`${row.id} | ${snip(row.title, 200)} | edited ${when(row.updatedAt)}${withLink(row.url)}`, ...row.properties.map((line) => `  ${snip(line, 300)}`)].join("\n"),
         `rows in Notion database "${snip(data.title, 100)}"${query ? ` with "${snip(query, 60)}" in the title` : ""}${others}`, args.skip, data.hasMore === true ? [moreThan(rows.length, null, "give a query to narrow them", "most recently edited")] : []);
     },
+  }),
+  apiTool({
+    source: "notion",
+    api: "API (/v1/...)",
+    small: "page_size=",
+    examples: ["/v1/blocks/1f2e3d4c-5b6a-4789-8abc-def012345678/children?page_size=50", "/v1/data_sources/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"],
   }),
   {
     name: "notion.create_page",

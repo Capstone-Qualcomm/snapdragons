@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runTool } from "../agentTools.ts";
 import type { Json } from "./shared.ts";
-import { fakeSource } from "./testing.ts";
+import { fakeSource, run } from "./testing.ts";
 
 // Each tool runs against a stand-in Notion backend that answers as the real routes do. asked gives
 // what it was sent, each body read back from JSON.
@@ -189,4 +189,14 @@ test("notion.search and notion.rows are not sent words longer than 200 character
   assert.deepEqual(await source.run("notion.search", { query: "x".repeat(201) }), { ok: false, text: "query must be at most 200 characters." });
   assert.deepEqual(await source.run("notion.rows", { id: SOURCE, query: "x".repeat(201) }), { ok: false, text: "query must be at most 200 characters." });
   assert.deepEqual(await source.asked(), []);
+});
+
+test("notion.api shows a page's blocks without avatars or the request id, and Notion's refusal in its words", async () => {
+  const path = "/v1/blocks/1f2e3d4c-5b6a-4789-8abc-def012345678/children?page_size=50";
+  const children = { object: "list", results: [{ object: "block", id: "b1", type: "to_do", created_by: { object: "user", id: "u1" }, to_do: { rich_text: [{ type: "text", plain_text: "Ship search", annotations: { bold: false, color: "default" }, href: null }], checked: true } }], next_cursor: null, has_more: false, request_id: "r1" };
+  const result = await run("notion.api", { path }, 200, { answer: children });
+  assert.deepEqual(result.seen.map((seen) => seen.path), [`/api/notion/api?${new URLSearchParams({ path })}`]);
+  assert.equal(result.text, "object: list\nresults:\n  - object: block\n    id: b1\n    type: to_do\n    created_by:\n      object: user\n      id: u1\n    to_do:\n      rich_text:\n        - type: text\n          plain_text: Ship search\n      checked: true\nhas_more: false");
+  const refused = await run("notion.api", { path: "/v1/users" }, 403, { error: "This Notion connection is not allowed to read that. Notion said: Insufficient permissions for this endpoint." });
+  assert.deepEqual({ ok: refused.ok, text: refused.text }, { ok: false, text: "This Notion connection is not allowed to read that. Notion said: Insufficient permissions for this endpoint." });
 });
