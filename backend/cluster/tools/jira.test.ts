@@ -137,6 +137,42 @@ test("jira.people without a name says only who you are, and says when no one mat
   assert.equal((await run("jira.people", { name: "x".repeat(101) }, 200, {})).text, "name must be at most 100 characters.");
 });
 
+test("jira.update_issue sends each new field as the issue route takes it, and names every change", async () => {
+  const args = { key: "https://x.atlassian.net/browse/APP-12", summary: "Fix the login redirect", assignee: "712020:abc", priority: "High", labels: ["auth", "urgent"], dueDate: "2026-12-20" };
+  const result = await run("jira.update_issue", args, 200, { ok: true });
+  assert.deepEqual(result.asked, [{ path: "/api/jira/issues/APP-12", body: { summary: "Fix the login redirect", assignee: "712020:abc", priority: "High", labels: ["auth", "urgent"], dueDate: "2026-12-20" } }]);
+  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: 'Updated APP-12: renamed it to "Fix the login redirect", assigned it to accountId 712020:abc, set the priority to High, set the labels to auth, urgent, set the due date to 2026-12-20.' });
+});
+
+test("jira.update_issue clears the assignee, due date and labels", async () => {
+  const result = await run("jira.update_issue", { key: "APP-12", assignee: null, dueDate: null, labels: [] }, 200, { ok: true });
+  assert.deepEqual(result.asked[0].body, { assignee: null, dueDate: null, labels: [] });
+  assert.equal(result.text, "Updated APP-12: unassigned it, removed all labels, removed the due date.");
+});
+
+test("jira.update_issue is not sent a field Jira would not take", async () => {
+  const cases: Array<[Record<string, Json>, string]> = [
+    [{ summary: " " }, "summary must be 1 to 255 characters."],
+    [{ assignee: "Sanyam Garg" }, "assignee must be an accountId from jira.people."],
+    [{ priority: "" }, "priority must be a priority's name, like High."],
+    [{ labels: ["two words"] }, "each label must be one word with no spaces, up to 255 characters."],
+    [{ labels: "auth" }, "labels must be a list of strings."],
+    [{ dueDate: "next Friday" }, "dueDate must be a date written YYYY-MM-DD."],
+    [{}, "Give at least one change: transitionId, summary, assignee, priority, labels, dueDate, description, storyPointEstimate."],
+  ];
+  for (const [change, text] of cases) {
+    const result = await run("jira.update_issue", { key: "APP-12", ...change }, 200, { ok: true });
+    assert.deepEqual({ ok: result.ok, text: result.text, asked: result.asked }, { ok: false, text, asked: [] }, JSON.stringify(change));
+  }
+});
+
+test("jira.update_issue says nothing changed when Jira refuses, and may have changed when unsure", async () => {
+  const refused = await run("jira.update_issue", { key: "APP-12", priority: "Urgent" }, 400, { error: "The priority selected is invalid." });
+  assert.deepEqual({ ok: refused.ok, text: refused.text }, { ok: false, text: "Nothing changed on APP-12: The priority selected is invalid." });
+  const unsure = await run("jira.update_issue", { key: "APP-12", priority: "High" }, 502, { error: "Jira could not be reached or gave an answer that could not be read." });
+  assert.deepEqual({ ok: unsure.ok, text: unsure.text }, { ok: null, text: "Whether APP-12 was changed is unknown: check Jira. Jira could not be reached or gave an answer that could not be read." });
+});
+
 test("jira.comment posts the text on the issue and gives the comment's link", async () => {
   const result = await run("jira.comment", { key: "https://x.atlassian.net/browse/APP-12", body: "Fixed in #41." }, 201, { id: "10500", url: "https://x.atlassian.net/browse/APP-12?focusedCommentId=10500" });
   assert.deepEqual(result.asked, [{ path: "/api/jira/issues/APP-12/comments", body: { body: "Fixed in #41." } }]);

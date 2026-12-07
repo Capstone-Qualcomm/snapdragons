@@ -34,6 +34,34 @@ type JiraIssueDetail = JiraIssue & {
 
 const KEY_OR_URL = "An issue key like APP-12, or the issue's link.";
 
+// The fields jira.update_issue sets in one call, in the order its outcome names them.
+const FIELDS = ["summary", "assignee", "priority", "labels", "dueDate", "description", "storyPointEstimate"];
+
+// What setting a field did, for the outcome: "set the priority to High".
+function changed(field: string, value: Json): string {
+  const list = Array.isArray(value) ? value.join(", ") : "";
+  switch (field) {
+    case "summary": return `renamed it to "${value}"`;
+    case "assignee": return value === null ? "unassigned it" : `assigned it to accountId ${value}`;
+    case "priority": return `set the priority to ${value}`;
+    case "labels": return list ? `set the labels to ${list}` : "removed all labels";
+    case "dueDate": return value === null ? "removed the due date" : `set the due date to ${value}`;
+    case "description": return "replaced the description";
+    default: return value === null ? "removed the story points" : `set story points to ${value}`;
+  }
+}
+
+// Why the new fields of an issue are not ones Jira takes, or null. The backend checks them again.
+function fieldsProblem(args: Record<string, Json>): string | null {
+  const { summary, assignee, priority, labels, dueDate } = args;
+  if (summary !== undefined && (!String(summary).trim() || String(summary).length > 255)) return "summary must be 1 to 255 characters.";
+  if (typeof assignee === "string" && !/^[A-Za-z0-9:_-]{1,128}$/.test(assignee)) return "assignee must be an accountId from jira.people.";
+  if (priority !== undefined && (!String(priority).trim() || String(priority).length > 60)) return "priority must be a priority's name, like High.";
+  if (Array.isArray(labels) && !labels.every((label) => /^\S{1,255}$/.test(String(label)))) return "each label must be one word with no spaces, up to 255 characters.";
+  if (typeof dueDate === "string" && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return "dueDate must be a date written YYYY-MM-DD.";
+  return null;
+}
+
 // The key in an issue's link (…/browse/APP-12, or a board's …?selectedIssue=APP-12), or the value
 // as given; either way checked as a key before it goes into a path. A key has nothing encoding
 // changes, so what is returned is also the key to show.
@@ -169,7 +197,7 @@ export const JIRA_TOOLS: Tool[] = [
     name: "jira.people",
     source: "jira",
     write: false,
-    description: "Who you are in Jira, and the people whose name or email starts with name, up to 20: each with the account id that jira.search takes (assignee = \"<accountId>\"). Leave name out to learn only who you are. It finds no one if your Jira account may not browse users.",
+    description: "Who you are in Jira, and the people whose name or email starts with name, up to 20: each with the account id that jira.search (assignee = \"<accountId>\") and jira.update_issue (assignee) take. Leave name out to learn only who you are. It finds no one if your Jira account may not browse users.",
     params: { name: { type: "string", description: "The start of a person's name or email, like Sanyam." } },
     required: [],
     check: (args) => (String(args.name ?? "").length > 100 ? "name must be at most 100 characters." : null),
@@ -186,26 +214,28 @@ export const JIRA_TOOLS: Tool[] = [
     name: "jira.update_issue",
     source: "jira",
     write: true,
-    description: "Change a Jira issue: move it with a transitionId from jira.transitions, replace its description, or set its story points (1, 2, 3, 5, 8, 13 or 21). To remove the estimate, send storyPointEstimate as null. Give the key and at least one change.",
+    description: "Change a Jira issue: move it with a transitionId from jira.transitions, rename it, assign or unassign it, set its priority, labels, due date or story points (1, 2, 3, 5, 8, 13 or 21), or replace its description. To remove the estimate, send storyPointEstimate as null; null for assignee unassigns it, and for dueDate removes the due date. Give the key and at least one change.",
     params: {
-      key: { type: "string", description: "The issue key, like APP-12, from jira.my_issues." },
+      key: { type: "string", description: KEY_OR_URL },
       transitionId: { type: "string", description: "A transitionId from jira.transitions for this issue." },
+      summary: { type: "string", description: "A new one-line title, up to 255 characters." },
+      assignee: { type: "string", description: "An accountId from jira.people, or null to unassign.", nullable: true },
+      priority: { type: "string", description: "A priority by name, as the site names them, like High or Low." },
+      labels: { type: "strings", description: "The labels, each one word with no spaces. They replace all the issue's labels; an empty list removes them all." },
+      dueDate: { type: "string", description: "The due date as YYYY-MM-DD, or null to remove it.", nullable: true },
       description: { type: "string", description: "The new description, replacing the old one entirely." },
       storyPointEstimate: { type: "number", description: "Story points, or null to remove the estimate.", enum: STORY_POINTS.map(String), nullable: true },
     },
     required: ["key"],
-    check: textWithin("description"),
+    check: (args) => textWithin("description")(args) ?? fieldsProblem(args),
     async run(args, ctx) {
-      const key = pathId(args.key, ISSUE_KEY, "key must be a Jira issue key like APP-12.");
+      const key = issueKey(args.key);
       if (args.transitionId !== undefined && !/^\d{1,10}$/.test(String(args.transitionId))) throw new Error("transitionId must be a transition id from jira.transitions.");
       // Only the changes given, as the issue editor sends them: an absent field is left as it is.
       const fields: Record<string, Json> = {};
-      for (const field of ["description", "storyPointEstimate"]) if (args[field] !== undefined) fields[field] = args[field];
-      if (!Object.keys(fields).length && args.transitionId === undefined) throw new Error("Give at least one change: transitionId, description or storyPointEstimate.");
-      const done = [
-        ...(fields.description !== undefined ? ["replaced the description"] : []),
-        ...(fields.storyPointEstimate === null ? ["removed the story points"] : fields.storyPointEstimate !== undefined ? [`set story points to ${fields.storyPointEstimate}`] : []),
-      ];
+      for (const field of FIELDS) if (args[field] !== undefined) fields[field] = args[field];
+      if (!Object.keys(fields).length && args.transitionId === undefined) throw new Error(`Give at least one change: transitionId, ${FIELDS.join(", ")}.`);
+      const done = FIELDS.filter((field) => fields[field] !== undefined).map((field) => changed(field, fields[field]));
       // Jira changes the fields and then the status in two calls, and the status can fail after the fields
       // changed. Sent one at a time, in that order, so the outcome can say which part was made. A call
       // that may have been made stops there: the status is not sent after fields that may not have changed.
@@ -217,13 +247,13 @@ export const JIRA_TOOLS: Tool[] = [
           throw new Error(`${before}: ${(cause as Error).message}`);
         }
       };
-      if (done.length) await update(fields, `Nothing changed on ${args.key}`, `Whether ${args.key} was changed is unknown`);
+      if (done.length) await update(fields, `Nothing changed on ${key}`, `Whether ${key} was changed is unknown`);
       if (args.transitionId !== undefined) {
-        const made = done.length ? `Updated ${args.key}: ${done.join(", ")}.` : null;
-        await update({ transitionId: args.transitionId }, made ? `${made} But transition ${args.transitionId} was not made` : `Nothing changed on ${args.key}`, made ? `${made} Whether transition ${args.transitionId} was made is unknown` : `Whether transition ${args.transitionId} was made on ${args.key} is unknown`);
+        const made = done.length ? `Updated ${key}: ${done.join(", ")}.` : null;
+        await update({ transitionId: args.transitionId }, made ? `${made} But transition ${args.transitionId} was not made` : `Nothing changed on ${key}`, made ? `${made} Whether transition ${args.transitionId} was made is unknown` : `Whether transition ${args.transitionId} was made on ${key} is unknown`);
         done.push(`made transition ${args.transitionId}`);
       }
-      return `Updated ${args.key}: ${done.join(", ")}.`;
+      return `Updated ${key}: ${done.join(", ")}.`;
     },
   },
   {
