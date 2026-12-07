@@ -119,6 +119,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "1 messages in C0123ABC:\nC0123ABC:1712345690.000200 | you | 2026-11-29 09:31 UTC | On it",
   },
   {
+    tool: "slack.people",
+    args: { name: "priya" },
+    path: "/api/slack/people?name=priya",
+    answer: { found: 1, complete: true, people: [{ id: "U2", handle: "priya", realName: "Priya Raman", displayName: "Priya", title: "", dm: "D2" }] },
+    text: "1 Slack people matching priya:\nU2 | Priya Raman, shown as Priya, @priya | direct message D2",
+  },
+  {
     tool: "outlook.messages",
     args: {},
     path: "/api/outlook/messages",
@@ -400,6 +407,7 @@ const LISTS: Array<{ tool: string; args: Record<string, Json>; key: string; item
   { tool: "slack.messages", args: {}, key: "messages", item: (index) => ({ id: `C1:${index}.1`, kind: "mention", from: `Person ${index}`, where: `#c${pad(index)}`, text: `hello ${index}`, sentAt: SENT }) },
   { tool: "slack.search", args: { query: "hello" }, key: "messages", item: (index) => ({ id: `C1:${index}.1`, from: `Person ${index}`, sentAt: SENT, text: `hello ${index}`, replies: 0, channelId: "C1", where: `#c${pad(index)}`, url: `https://x.slack.com/archives/C1/p${index}`, threadId: null }) },
   { tool: "slack.history", args: { conversation: "C1" }, key: "messages", item: (index) => ({ id: `C1:${index}.1`, from: `Person ${index}`, sentAt: SENT, text: `hello ${pad(index)}`, replies: index % 3 }) },
+  { tool: "slack.people", args: { name: "person" }, key: "people", item: (index) => ({ id: `U${index}`, handle: `person${index}`, realName: `Person ${pad(index)}`, displayName: "", title: "", dm: null }) },
   { tool: "outlook.messages", args: {}, key: "messages", item: (index) => ({ id: `M${index}`, from: `Sender ${index}${pad(index)}`, subject: `Subject ${index}`, receivedAt: SENT }) },
   { tool: "teams.messages", args: {}, key: "messages", item: (index) => ({ id: `19:a@b:${index}`, kind: "dm", from: `Person ${index}`, where: `Chat ${pad(index)}`, text: `hi ${index}`, sentAt: SENT }) },
   { tool: "notion.pages", args: {}, key: "pages", item: (index) => ({ id: `page-${index}${pad(index)}`, title: `Page ${index}`, updatedAt: SENT }) },

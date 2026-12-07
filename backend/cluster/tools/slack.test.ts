@@ -112,3 +112,31 @@ test("slack.history refuses a conversation or time Slack would not take, without
   }
   assert.deepEqual(source.seen, []);
 });
+
+const person = (fields: Record<string, unknown> = {}) => ({ id: "U2", handle: "maya", realName: "Maya Patel", displayName: "Maya", title: "Designer", dm: "D2", ...fields });
+
+test("slack.people shows who you are, each match with your direct message if any, and when the list is cut", async () => {
+  const source = await slack({
+    me: { id: "U1", handle: "pranav", realName: "Pranav Karthik", displayName: "Pranav", title: "" },
+    found: 57,
+    complete: false,
+    people: [person(), person({ id: "U4", handle: "mchen", realName: "Maya Chen", displayName: "", title: "", dm: null })],
+  });
+  const result = await source.run("slack.people", { name: "@Maya Patel" });
+  assert.deepEqual(source.seen.map((seen) => seen.path), ["/api/slack/people?name=Maya%20Patel"]);
+  assert.deepEqual(result, { ok: true, text: [
+    "You are U1 | Pranav Karthik, shown as Pranav, @pranav.",
+    "57 people match; these are the first 2. Give more of the name to narrow it.",
+    "The workspace is large, so only its first 2,000 accounts were searched.",
+    "2 Slack people matching Maya Patel:",
+    "U2 | Maya Patel, shown as Maya, @maya | Designer | direct message D2",
+    "U4 | Maya Chen, @mchen | no direct message with you yet",
+  ].join("\n") });
+});
+
+test("slack.people with no one matching says so, and a name it cannot take is never sent", async () => {
+  assert.equal((await (await slack({ found: 0, complete: true, people: [] })).run("slack.people", { name: "zed" })).text, "No Slack people matching zed.");
+  const source = await slack({ people: [] });
+  for (const name of ["@", "x".repeat(101)]) assert.deepEqual(await source.run("slack.people", { name }), { ok: false, text: "name must be 1 to 100 characters." });
+  assert.deepEqual(source.seen, []);
+});

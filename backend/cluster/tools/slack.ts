@@ -41,6 +41,17 @@ type SlackFound = SlackPost & { channelId: string; where: string; url: string; t
 const replies = (post: SlackPost) => (post.replies ? ` | ${count(post.replies)} ${post.replies === 1 ? "reply" : "replies"}` : "");
 const postLine = (post: SlackPost) => `${post.id} | ${post.from} | ${when(post.sentAt)} | ${oneLine(post.text)}${replies(post)}`;
 
+// A person as the Slack backend's people lookup gives one: dm is the id of your direct message with
+// them, null when there is none, and left out for you.
+type SlackPerson = { id: string; handle: string; realName: string; displayName: string; title: string; dm?: string | null };
+
+function personLine(person: SlackPerson): string {
+  const names = [person.realName, person.displayName && person.displayName !== person.realName ? `shown as ${person.displayName}` : "", `@${person.handle}`].filter(Boolean).join(", ");
+  const title = person.title ? ` | ${snip(person.title, 100)}` : "";
+  const dm = person.dm === undefined ? "" : person.dm ? ` | direct message ${person.dm}` : " | no direct message with you yet";
+  return `${person.id} | ${names}${title}${dm}`;
+}
+
 export const SLACK_TOOLS: Tool[] = [
   paged("items", {
     name: "slack.messages",
@@ -95,7 +106,7 @@ export const SLACK_TOOLS: Tool[] = [
     name: "slack.history",
     source: "slack",
     write: false,
-    description: "A Slack conversation's messages, newest first, 100 at a time: each message's id, who wrote it, when, its text and how many replies it has (read them with slack.thread). conversation is a channel, private channel, group or direct-message id from slack.search or slack.messages (the part of a message id before the colon), or its Slack link. before and after narrow it to a window of time, and before reads further back. It cannot list channels: find a channel's id with slack.search, like in:#dev.",
+    description: "A Slack conversation's messages, newest first, 100 at a time: each message's id, who wrote it, when, its text and how many replies it has (read them with slack.thread). conversation is a channel, private channel, group or direct-message id from slack.search, slack.people or slack.messages (the part of a message id before the colon), or its Slack link. before and after narrow it to a window of time, and before reads further back. It cannot list channels: find a channel's id with slack.search, like in:#dev.",
     params: {
       conversation: { type: "string", description: "A conversation id like C0123ABC (D… for a direct message), a message id in it, or the conversation's Slack link." },
       before: { type: "string", description: "Only messages before this time, like 2026-12-01 or 2026-12-01T09:00:00Z." },
@@ -113,6 +124,27 @@ export const SLACK_TOOLS: Tool[] = [
       const messages = listIn<SlackPost>(data, "messages", "slack");
       const older = data.more && messages.length ? `There are older messages: call again with before ${messages[messages.length - 1].sentAt} to read them.\n` : "";
       return older + entries(messages, postLine, `messages in ${conversation}`, args.skip);
+    },
+  }),
+  paged("items", {
+    name: "slack.people",
+    source: "slack",
+    write: false,
+    description: "Find people in Slack by name, ignoring case and matching part of a name: each person's user id, real name, display name, @handle, title, and the id of your direct message with them if you have one (for slack.send or slack.history). Also says who you are. Bots and deactivated accounts are left out. The app cannot start a new direct message, so a person with none can only be reached in a channel. To find what someone wrote, use slack.search with from:@handle.",
+    params: { name: { type: "string", description: "All or part of a name, like maya or Maya Chen." } },
+    required: ["name"],
+    async run(args, ctx) {
+      const name = String(args.name).trim().replace(/^@/, "");
+      if (!name || name.length > 100) throw new Error("name must be 1 to 100 characters.");
+      const data = await call(ctx, "slack", `/api/slack/people?name=${encodeURIComponent(name)}`);
+      const people = listIn<SlackPerson>(data, "people", "slack");
+      const me = data.me as SlackPerson | undefined;
+      const notes = [
+        ...(me ? [`You are ${personLine(me)}.`] : []),
+        ...(Number(data.found) > people.length ? [`${count(Number(data.found))} people match; these are the first ${count(people.length)}. Give more of the name to narrow it.`] : []),
+        ...(data.complete === false ? ["The workspace is large, so only its first 2,000 accounts were searched."] : []),
+      ];
+      return [...notes, entries(people, personLine, `Slack people matching ${snip(name, 100)}`, args.skip)].join("\n");
     },
   }),
   {
