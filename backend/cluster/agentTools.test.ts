@@ -98,6 +98,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "1 Slack messages:\nC0123ABC:1712345678.000100 | mention from Priya in #launch | 2026-11-29 09:30 UTC | @you can you check the deck? | https://slack.com/x",
   },
   {
+    tool: "slack.search",
+    args: { query: "in:#launch deck" },
+    path: "/api/slack/search?query=in%3A%23launch%20deck",
+    answer: { total: 1, messages: [{ id: "C0123ABC:1712345678.000100", from: "Priya", sentAt: "2026-11-29T09:30:00.000Z", text: "Deck is in the drive", replies: 0, channelId: "C0123ABC", where: "#launch", url: "https://x.slack.com/archives/C0123ABC/p1712345678000100", threadId: null }] },
+    text: "1 Slack messages matching in:#launch deck:\nC0123ABC:1712345678.000100 | #launch (C0123ABC) | Priya | 2026-11-29 09:30 UTC | Deck is in the drive | https://x.slack.com/archives/C0123ABC/p1712345678000100",
+  },
+  {
     tool: "slack.thread",
     args: { id: "C0123ABC:1712345678.000100" },
     path: "/api/slack/messages/C0123ABC%3A1712345678.000100/context",
@@ -384,6 +391,7 @@ const LISTS: Array<{ tool: string; args: Record<string, Json>; key: string; item
   { tool: "github.search", args: { query: "is:issue" }, key: "results", item: (index) => ({ repository: `acme/r${index}`, number: index + 1, kind: "issue", title: `Title ${index}`, state: "open", draft: false, author: "dana", assignees: [], labels: [], comments: index, updatedAt: SENT, url: `https://github.com/acme/r${index}/issues/${index + 1}${pad(index)}` }) },
   { tool: "github.repos", args: {}, key: "repositories", item: (index) => ({ fullName: `acme/r${index}`, private: false, archived: false, description: `Repository ${index}`, defaultBranch: "main", pushedAt: SENT, url: `https://github.com/acme/r${index}${pad(index)}` }) },
   { tool: "slack.messages", args: {}, key: "messages", item: (index) => ({ id: `C1:${index}.1`, kind: "mention", from: `Person ${index}`, where: `#c${pad(index)}`, text: `hello ${index}`, sentAt: SENT }) },
+  { tool: "slack.search", args: { query: "hello" }, key: "messages", item: (index) => ({ id: `C1:${index}.1`, from: `Person ${index}`, sentAt: SENT, text: `hello ${index}`, replies: 0, channelId: "C1", where: `#c${pad(index)}`, url: `https://x.slack.com/archives/C1/p${index}`, threadId: null }) },
   { tool: "outlook.messages", args: {}, key: "messages", item: (index) => ({ id: `M${index}`, from: `Sender ${index}${pad(index)}`, subject: `Subject ${index}`, receivedAt: SENT }) },
   { tool: "teams.messages", args: {}, key: "messages", item: (index) => ({ id: `19:a@b:${index}`, kind: "dm", from: `Person ${index}`, where: `Chat ${pad(index)}`, text: `hi ${index}`, sentAt: SENT }) },
   { tool: "notion.pages", args: {}, key: "pages", item: (index) => ({ id: `page-${index}${pad(index)}`, title: `Page ${index}`, updatedAt: SENT }) },
