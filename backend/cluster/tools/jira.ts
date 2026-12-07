@@ -221,7 +221,7 @@ export const JIRA_TOOLS: Tool[] = [
       priority: { type: "string", description: "A priority by name, as the site names them, like High or Low." },
       labels: { type: "strings", description: "The labels, each one word with no spaces. They replace all the issue's labels; an empty list removes them all." },
       dueDate: { type: "string", description: "The due date as YYYY-MM-DD, or null to remove it.", nullable: true },
-      description: { type: "string", description: "The new description, replacing the old one entirely." },
+      description: { type: "string", description: "The new description as plain text, a paragraph per line. It replaces the whole old one, whose mentions and formatting are lost; links stay only as URLs written out." },
       storyPointEstimate: { type: "number", description: "Story points, or null to remove the estimate.", enum: STORY_POINTS.map(String), nullable: true },
     },
     required: ["key"],
@@ -261,7 +261,7 @@ export const JIRA_TOOLS: Tool[] = [
     params: {
       projectKey: { type: "string", description: "A project key from jira.projects, like APP." },
       summary: { type: "string", description: "A one-line title, up to 255 characters." },
-      description: { type: "string", description: "The issue's description." },
+      description: { type: "string", description: "The description as plain text, a paragraph per line, without formatting; write links out as URLs." },
       issueType: { type: "string", description: "The issue type, like Task, Bug or Story. Task if left out." },
       assignee: { type: "string", description: "An accountId from jira.people. Unassigned if left out." },
       labels: { type: "strings", description: "Labels, each one word with no spaces." },

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MAX_OBSERVATION } from "../agent.ts";
 import type { Json } from "./shared.ts";
+import { JIRA_TOOLS } from "./jira.ts";
 import { run as runOn, SID } from "./testing.ts";
 
 // Each Jira tool runs against a stand-in Jira backend. asked is what it was sent: each request's
@@ -194,6 +195,12 @@ test("jira.create_issue is not sent an optional field Jira would not take", asyn
     const result = await run("jira.create_issue", { ...ticket, ...extra }, 201, {});
     assert.deepEqual({ ok: result.ok, text: result.text, asked: result.asked }, { ok: false, text, asked: [] }, JSON.stringify(extra));
   }
+});
+
+test("a description is said to be sent as plain text, and an update to lose the old one's mentions and formatting", () => {
+  const described = (name: string) => JIRA_TOOLS.find((tool) => tool.name === name)?.params.description.description ?? "";
+  assert.match(described("jira.create_issue"), /plain text.*URLs/);
+  assert.match(described("jira.update_issue"), /plain text.*mentions and formatting are lost.*URLs/);
 });
 
 test("jira.comment posts the text on the issue and gives the comment's link", async () => {
