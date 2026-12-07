@@ -227,7 +227,7 @@ export const JIRA_TOOLS: Tool[] = [
       storyPointEstimate: { type: "number", description: "Story points, or null to remove the estimate.", enum: STORY_POINTS.map(String), nullable: true },
     },
     required: ["key"],
-    check: (args) => textWithin("description")(args) ?? fieldsProblem(args),
+    check: (args) => textWithin("description", { blank: true })(args) ?? fieldsProblem(args),
     async run(args, ctx) {
       const key = issueKey(args.key);
       if (args.transitionId !== undefined && !/^\d{1,10}$/.test(String(args.transitionId))) throw new Error("transitionId must be a transition id from jira.transitions.");
@@ -293,7 +293,7 @@ export const JIRA_TOOLS: Tool[] = [
       body: { type: "string", description: "The comment, as plain text." },
     },
     required: ["key", "body"],
-    check: (args) => (!String(args.body).trim() ? "body must not be empty." : textWithin("body")(args)),
+    check: textWithin("body"),
     async run(args, ctx) {
       const key = issueKey(args.key);
       const posted = await send(ctx, "jira", `/api/jira/issues/${key}/comments`, { body: args.body }, `Whether the comment was posted on ${key} is unknown`);

@@ -177,7 +177,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     check: (args) => addressProblem(args.to, "to", true)
       ?? addressProblem(args.cc, "cc", false)
       ?? (!String(args.subject).trim() || String(args.subject).length > MAX_SUBJECT ? `subject must be 1 to ${MAX_SUBJECT} characters.` : null)
-      ?? (!String(args.body).trim() ? "body must not be empty." : textWithin("body")(args)),
+      ?? textWithin("body")(args),
     async run(args, ctx) {
       const email: Record<string, Json> = { to: args.to, subject: args.subject, body: args.body, ...(args.cc === undefined ? {} : { cc: args.cc }) };
       await send(ctx, "outlook", "/api/outlook/send", email, `Whether the email "${snip(args.subject, 100)}" was sent is unknown`);
@@ -196,7 +196,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
       comment: { type: "string", description: "Text to put above the forwarded email. Leave out for none." },
     },
     required: ["id", "to"],
-    check: (args) => addressProblem(args.to, "to", true) ?? textWithin("comment")(args),
+    check: (args) => addressProblem(args.to, "to", true) ?? textWithin("comment", { blank: true })(args),
     async run(args, ctx) {
       const id = emailId(args.id);
       const forward: Record<string, Json> = { to: args.to, ...(args.comment === undefined ? {} : { comment: args.comment }) };

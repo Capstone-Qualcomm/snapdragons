@@ -21,8 +21,15 @@ export const TITLES: Record<string, string> = { jira: "Jira", github: "GitHub", 
 // agent proposed it.
 export const MAX_TEXT = 65_536;
 
-// Text a write sends, no longer than the Assistant's prepare route lets a draft be.
-export const textWithin = (name: string) => (args: Record<string, Json>) => (String(args[name] ?? "").length > MAX_TEXT ? `${name} must be at most ${MAX_TEXT.toLocaleString("en-US")} characters.` : null);
+// A check for text a write sends: not empty, so nothing is posted blank, and no longer than max, by
+// default as long as the Assistant's prepare route lets a draft be. blank lets a field be emptied, like
+// an issue's description; left out, the text is not checked at all.
+export const textWithin = (name: string, { max = MAX_TEXT, blank = false }: { max?: number; blank?: boolean } = {}) => (args: Record<string, Json>) => {
+  if (args[name] === undefined || args[name] === null) return null;
+  const text = String(args[name]);
+  if (!blank && !text.trim()) return `${name} must not be empty.`;
+  return text.length > max ? `${name} must be at most ${max.toLocaleString("en-US")} characters.` : null;
+};
 
 // A source's refusal or failure, in its own words where it gave some, with the status to pass on.
 // unknown is set when the request may have reached the source and no clear answer came back (no

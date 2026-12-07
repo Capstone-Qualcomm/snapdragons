@@ -1,4 +1,4 @@
-import { call, chatLine, count, entries, listed, listIn, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, when } from "./shared.ts";
+import { call, chatLine, count, entries, listed, listIn, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const SLACK_ID = /^[A-Z0-9]{2,20}:\d{1,12}\.\d{1,8}$/;
@@ -160,7 +160,7 @@ export const SLACK_TOOLS: Tool[] = [
       thread: { type: "boolean", description: "true to reply in the thread of the message id instead of posting in its conversation. Leave out otherwise." },
     },
     required: ["id", "text"],
-    check: (args) => (String(args.text ?? "").length > MAX_SLACK_TEXT ? `text must be at most ${count(MAX_SLACK_TEXT)} characters, Slack's limit.` : null),
+    check: textWithin("text", { max: MAX_SLACK_TEXT }),
     async run(args, ctx) {
       const id = fromLink(args.id);
       const isMessage = typeof id === "string" && SLACK_ID.test(id);

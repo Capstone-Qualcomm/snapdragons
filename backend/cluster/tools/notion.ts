@@ -104,7 +104,7 @@ export const NOTION_TOOLS: Tool[] = [
       text: { type: "string", description: "The page's body as plain text. Leave out for an empty page." },
     },
     required: ["parent", "parentKind", "title"],
-    check: (args) => (String(args.title).trim() && String(args.title).length <= MAX_TITLE ? textWithin("text")(args) : `title must be 1 to ${MAX_TITLE.toLocaleString("en-US")} characters.`),
+    check: (args) => (String(args.title).trim() && String(args.title).length <= MAX_TITLE ? textWithin("text", { blank: true })(args) : `title must be 1 to ${MAX_TITLE.toLocaleString("en-US")} characters.`),
     async run(args, ctx) {
       const parentId = notionId(args.parent, "parent must be a Notion page or database id, or a notion.so link, from notion.search or notion.page.");
       const where = args.parentKind === "database" ? "row" : "page";

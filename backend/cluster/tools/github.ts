@@ -75,7 +75,7 @@ function fieldsProblem(args: Record<string, Json>): string | null {
   if (title !== undefined && (!String(title).trim() || String(title).length > 256)) return "title must be 1 to 256 characters.";
   if (Array.isArray(labels) && (labels.length > 100 || labels.some((label) => String(label).length > 50))) return "labels must be at most 100 names, each at most 50 characters.";
   if (Array.isArray(assignees) && (assignees.length > 10 || assignees.some((login) => !OWNER.test(String(login))))) return "assignees must be at most 10 GitHub logins, like octocat.";
-  return textWithin("body")(args);
+  return textWithin("body", { blank: true })(args);
 }
 
 // The labels and assignees asked for that GitHub did not set. GitHub drops them without an error

@@ -163,7 +163,7 @@ test("slack.send refuses a place or message Slack would not take, without sendin
   const cases: Array<[Record<string, Json>, string]> = [
     [{ id: "D2", text: "hi", thread: true }, "To reply in a thread, id must be a Slack message id like C0123ABC:1712345678.000100, or the message's Slack link."],
     [{ id: "#dev", text: "hi" }, "conversation must be a Slack conversation id like C0123ABC (or D… for a direct message), or its Slack link."],
-    [{ id: "D2", text: "x".repeat(40_001) }, "text must be at most 40,000 characters, Slack's limit."],
+    [{ id: "D2", text: "x".repeat(40_001) }, "text must be at most 40,000 characters."],
   ];
   for (const [args, text] of cases) assert.deepEqual(await source.run("slack.send", args), { ok: false, text });
   assert.deepEqual(source.seen, []);

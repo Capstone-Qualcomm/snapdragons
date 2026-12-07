@@ -824,3 +824,23 @@ test("the gateway takes a list of non-empty strings, and refuses anything else, 
   ];
   for (const [args, text] of cases) assert.equal(argsError(tool, args), text, JSON.stringify(args));
 });
+
+test("a write that sends text never sends it empty, and one that clears a field may", async () => {
+  const blank = "  \n ";
+  const cases: Array<[string, Record<string, Json>, string]> = [
+    ["jira.comment", { key: "APP-12", body: blank }, "body must not be empty."],
+    ["github.comment", { repository: "acme/api", number: 7, body: blank }, "body must not be empty."],
+    ["slack.send", { id: "C0123ABC", text: blank }, "text must not be empty."],
+    ["outlook.reply", { id: "AAMk=", comment: blank }, "comment must not be empty."],
+    ["outlook.send", { to: ["lee@example.com"], subject: "Q3", body: blank }, "body must not be empty."],
+    ["teams.send", { chat: "19:abc@thread.v2", text: blank }, "text must not be empty."],
+    ["notion.append", { id: "1f2e3d4c5b6a47898abcdef012345678", text: blank }, "text must not be empty."],
+    ["notion.comment", { id: "1f2e3d4c5b6a47898abcdef012345678", text: blank }, "text must not be empty."],
+  ];
+  for (const [tool, args, text] of cases) {
+    const result = await run(tool, args, 200, {});
+    assert.deepEqual({ tool, ok: result.ok, text: result.text, sent: result.seen.length }, { tool, ok: false, text, sent: 0 });
+  }
+  const cleared = await run("jira.update_issue", { key: "APP-12", description: "" }, 200, {});
+  assert.deepEqual([cleared.ok, cleared.seen.length], [true, 1]);
+});
