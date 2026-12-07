@@ -208,6 +208,22 @@ test("a tool that cannot be reached is tried again, then fails that turn only, a
   assert.equal(broken.commits[0].rec.observation, "The tool crashed.");
 });
 
+test("a read the app failed is run again when the model asks for it again, and only the step's turns bound how often", async () => {
+  let calls = 0;
+  const busy = { ok: false, text: "Jira did not answer in time (HTTP 504)." };
+  const flaky = fakes([tool("jira.my_issues"), tool("jira.my_issues"), final("Two issues.")], { tool: async () => (++calls === 1 ? busy : { ok: true, text: "2 issues" }) });
+  await runStep(step(), context(), flaky.deps, signal(), { backoffMs: 1 });
+  assert.deepEqual(lines(flaky.commits), ["1/1 tool jira.my_issues failed", "2/1 tool jira.my_issues ok", "3/1 final → final"]);
+  assert.match(flaky.prompts[1].at(-1)!.content, /^The tool failed:\n<data tool="jira\.my_issues">\nJira did not answer in time \(HTTP 504\)\.\n<\/data>/);
+  assert.equal(flaky.prompts[2].at(-1)!.content, '<data tool="jira.my_issues">\n2 issues\n</data>\n\nReply with your next action as one JSON object.');
+
+  // A model that keeps asking for the same failing read runs out of the step's turns, as with any other loop.
+  const stuck = fakes([tool("jira.my_issues"), tool("jira.my_issues"), tool("jira.my_issues")], { tool: async () => busy });
+  await runStep(step(), context({ turnsLeft: 3 }), stuck.deps, signal(), { backoffMs: 1 });
+  assert.deepEqual(lines(stuck.commits), ["1/1 tool jira.my_issues failed", "2/1 tool jira.my_issues failed", "3/1 final → final"]);
+  assert.deepEqual(stuck.commits[2].yield, { kind: "final", answer: "Ran out of turns before finding anything.", failed: true });
+});
+
 test("an abort during the model call commits nothing and calls no tool", async () => {
   const controller = new AbortController();
   // The model ignores the signal and answers anyway, as a slow call can.
