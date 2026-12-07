@@ -186,14 +186,14 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     args: {},
     path: "/api/notion/pages",
     answer: { pages: [{ id: "1f2e3d4c-5b6a-4789-8abc-def012345678", title: "Roadmap", updatedAt: "2026-11-20T12:00:00.000Z", url: "https://notion.so/x" }] },
-    text: "1 Notion pages:\n1f2e3d4c-5b6a-4789-8abc-def012345678 | Roadmap | edited 2026-11-20 12:00 UTC",
+    text: "1 Notion pages:\n1f2e3d4c-5b6a-4789-8abc-def012345678 | Roadmap | edited 2026-11-20 12:00 UTC | https://notion.so/x",
   },
   {
     tool: "notion.page",
     args: { id: "1f2e3d4c-5b6a-4789-8abc-def012345678" },
     path: "/api/notion/pages/1f2e3d4c-5b6a-4789-8abc-def012345678/content",
     answer: { id: "1f2e3d4c-5b6a-4789-8abc-def012345678", title: "Roadmap", updatedAt: "2026-11-20T12:00:00.000Z", url: "https://notion.so/x", content: "Q1: ship search\nQ2: offline mode" },
-    text: "Roadmap (edited 2026-11-20 12:00 UTC)\nQ1: ship search\nQ2: offline mode",
+    text: "Roadmap (edited 2026-11-20 12:00 UTC) | https://notion.so/x\nQ1: ship search\nQ2: offline mode",
   },
 ];
 
@@ -632,14 +632,14 @@ test("skip from the middle of a short list says where it starts and that it is t
   const read = READS.find((entry) => entry.tool === "jira.transitions")!;
   assert.equal((await run(read.tool, { ...read.args, skip: 1 }, 200, read.answer)).text, "2 status changes for APP-12, from item 2:\ntransitionId 21: \"Start review\" moves it to In Review\nShowing items 2–2 of 2: the end.");
   const page = READS.find((entry) => entry.tool === "notion.page")!;
-  assert.equal((await run(page.tool, { ...page.args, skip: 38 }, 200, page.answer)).text, "Q1: ship search\nQ2: offline mode\nShowing characters 39–70 of 70: the end.");
+  assert.equal((await run(page.tool, { ...page.args, skip: 60 }, 200, page.answer)).text, "Q1: ship search\nQ2: offline mode\nShowing characters 61–92 of 92: the end.");
 });
 
 test("skip past the end says how many there are, and is not a failure", async () => {
   const issues = READS.find((entry) => entry.tool === "jira.my_issues")!;
   assert.deepEqual(await run("jira.my_issues", { skip: 2 }, 200, issues.answer).then(({ ok, text }) => ({ ok, text })), { ok: true, text: "There are only 2 open Jira issues." });
   const page = READS.find((entry) => entry.tool === "notion.page")!;
-  assert.deepEqual(await run(page.tool, { ...page.args, skip: 500 }, 200, page.answer).then(({ ok, text }) => ({ ok, text })), { ok: true, text: "There are only 70 characters." });
+  assert.deepEqual(await run(page.tool, { ...page.args, skip: 500 }, 200, page.answer).then(({ ok, text }) => ({ ok, text })), { ok: true, text: "There are only 92 characters." });
   assert.equal((await run("teams.messages", { skip: 3 }, 200, { messages: [] })).text, "No Teams messages.");
 });
 
