@@ -97,6 +97,11 @@ export function createJiraServer(options: ServerOptions = {}) {
         return true;
       }
 
+      if (req.method === "GET" && url.pathname === "/api/jira/search") {
+        await respond(res, () => jiraApi.search(url.searchParams.get("jql") ?? ""));
+        return true;
+      }
+
       const transitionsPath = req.method === "GET" && url.pathname.match(/^\/api\/jira\/issues\/([^/]+)\/transitions$/);
       if (transitionsPath) {
         await respond(res, () => jiraApi.getTransitions(decodeURIComponent(transitionsPath[1])));

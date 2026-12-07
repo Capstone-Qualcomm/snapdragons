@@ -185,6 +185,15 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return { issues: issues.slice(0, limit), more: Boolean(nextPageToken) };
   }
 
+  // The first 100 issues a JQL query finds, and whether there are more. Jira's own error for a
+  // query it cannot run comes back word for word, so the query can be fixed.
+  async function search(jql: string): Promise<Failure | { issues: IssueSummary[]; more: boolean }> {
+    if (!jql.trim() || jql.length > 5000) throw new InputError("Give a JQL query of up to 5,000 characters.");
+    const { fields, customFields } = await listFields();
+    const result = await searchIssues(jql, fields, 100);
+    return "error" in result ? result : { issues: result.issues.map((issue) => toSummary(issue, customFields)), more: result.more };
+  }
+
   async function getAssignedIssues(): Promise<Array<IssueSummary & { description: string }>> {
     if (!jiraConnection.connected || !jiraConnection.cloudId) {
       throw new Error("Jira is not connected. Connect Jira.");
@@ -299,5 +308,5 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return { key: result.key, url: issueUrl(result.key) };
   }
 
-  return { getAssignedIssues, getProjects, getTransitions, updateIssue, createIssue };
+  return { getAssignedIssues, search, getProjects, getTransitions, updateIssue, createIssue };
 }

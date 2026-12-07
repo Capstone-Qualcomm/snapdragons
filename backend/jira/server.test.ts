@@ -453,6 +453,88 @@ test("does not send Jira a request for something that is not an issue key", asyn
   assert.equal(sent.length, before);
 });
 
+const searchPath = (jql: string) => `/api/jira/search?${new URLSearchParams({ jql })}`;
+
+test("searches Jira with the JQL given and maps each issue", async () => {
+  const searches: Array<Record<string, unknown>> = [];
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    onRequest: ({ url, init }) => {
+      if (url.pathname.endsWith("/search/jql")) searches.push({ method: init.method, ...JSON.parse(String(init.body)) });
+    },
+  }) });
+  await connectJira(baseUrl);
+  const { response, body } = await request(baseUrl, searchPath('text ~ "login" AND sprint in openSprints()'));
+
+  assert.equal(response.status, 200);
+  assert.equal(searches.length, 1);
+  assert.equal(searches[0].method, "POST");
+  assert.equal(searches[0].jql, 'text ~ "login" AND sprint in openSprints()');
+  assert.equal(searches[0].maxResults, 100);
+  assert.equal((searches[0].fields as string[]).includes("description"), false);
+  assert.equal(body.more, false);
+  assert.deepEqual(
+    { key: body.issues[0].key, assignee: body.issues[0].assignee, priority: body.issues[0].priority, sprints: body.issues[0].sprints, url: body.issues[0].url },
+    { key: "SD-7", assignee: { accountId: "acc-sam", displayName: "Sam" }, priority: "High", sprints: ["Sprint 4"], url: "https://example.atlassian.net/browse/SD-7" },
+  );
+  assert.equal("description" in body.issues[0], false);
+});
+
+test("stops a Jira search at 100 issues and says there are more", async () => {
+  const asked: number[] = [];
+  const page = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ key: `SD-${from + i}`, fields: { summary: "Issue" } }));
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: ({ url, init }) => {
+      if (!url.pathname.endsWith("/search/jql")) return undefined;
+      const body = JSON.parse(String(init.body));
+      asked.push(body.maxResults);
+      return Response.json(body.nextPageToken ? { issues: page(61, 40), nextPageToken: "p3" } : { issues: page(1, 60), nextPageToken: "p2" });
+    },
+  }) });
+  await connectJira(baseUrl);
+  const { body } = await request(baseUrl, searchPath("project = SD"));
+
+  assert.deepEqual(asked, [100, 40]);
+  assert.equal(body.issues.length, 100);
+  assert.equal(body.issues[99].key, "SD-100");
+  assert.equal(body.more, true);
+});
+
+test("gives Jira's own words for a JQL query it cannot run", async () => {
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: ({ url }) => url.pathname.endsWith("/search/jql") ? jiraError(400, "Error in the JQL Query: Expecting operator but got 'lgin'. (line 1, character 6)") : undefined,
+  }) });
+  await connectJira(baseUrl);
+  const { response, body } = await request(baseUrl, searchPath("text lgin"));
+
+  assert.equal(response.status, 400);
+  assert.equal(body.error, "Error in the JQL Query: Expecting operator but got 'lgin'. (line 1, character 6)");
+});
+
+test("answers a failed Jira search with 502, and an expired sign-in with 401", async () => {
+  let status = 500;
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: ({ url }) => url.pathname.endsWith("/search/jql") ? jiraError(status, "Jira broke") : undefined,
+  }) });
+  await connectJira(baseUrl);
+
+  assert.equal((await request(baseUrl, searchPath("project = SD"))).response.status, 502);
+  status = 401;
+  const { response, body } = await request(baseUrl, searchPath("project = SD"));
+  assert.equal(response.status, 401);
+  assert.match(body.error, /Reconnect Jira/);
+});
+
+test("does not send Jira an empty or overlong JQL query", async () => {
+  let searched = false;
+  const baseUrl = await startServer({ fetch: createJiraFetch({ onRequest: ({ url }) => { searched ||= url.pathname.endsWith("/search/jql"); } }) });
+  await connectJira(baseUrl);
+
+  assert.equal((await request(baseUrl, "/api/jira/search")).response.status, 400);
+  assert.equal((await request(baseUrl, searchPath("   "))).response.status, 400);
+  assert.equal((await request(baseUrl, searchPath("x".repeat(5001)))).response.status, 400);
+  assert.equal(searched, false);
+});
+
 test("listens on loopback only", async () => {
   await startServer();
   assert.equal(([...servers][0].address() as { address: string }).address, "127.0.0.1");
