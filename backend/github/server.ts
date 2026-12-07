@@ -60,6 +60,11 @@ export function createGitHubServer(options: ServerOptions = {}) {
         await answer(res, async () => githubApi.search(await auth.getAccessToken(), url.searchParams.get("q")));
         return true;
       }
+      const itemPath = req.method === "GET" && url.pathname.match(/^\/api\/github\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
+      if (itemPath) {
+        await answer(res, async () => githubApi.getItem(await auth.getAccessToken(), repositoryIn(itemPath), Number(itemPath[3])));
+        return true;
+      }
       const commentPath = req.method === "POST" && url.pathname.match(/^\/api\/github\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/comments$/);
       if (commentPath) {
         await answer(res, async () => githubApi.postComment(await auth.getAccessToken(), repositoryIn(commentPath), Number(commentPath[3]), (await readJson(req)).body));

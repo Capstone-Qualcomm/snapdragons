@@ -36,6 +36,31 @@ export type GitHubIssueSummary = {
   url: string;
 };
 
+// One issue or pull request whole. Comments, reviews and files are each GitHub's first 100;
+// files are names and line counts, without their changes.
+export type GitHubItem = GitHubIssueSummary & {
+  body: string;
+  stateReason: string | null;
+  milestone: string | null;
+  createdAt: string;
+  closedAt: string | null;
+  thread: Array<{ author: string | null; createdAt: string; body: string; url: string }>;
+  pullRequest: {
+    merged: boolean;
+    mergedAt: string | null;
+    base: string;
+    head: string;
+    requestedReviewers: string[];
+    requestedTeams: string[];
+    additions: number;
+    deletions: number;
+    changedFiles: number;
+    // GitHub's review states: APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED or PENDING.
+    reviews: Array<{ author: string | null; state: string; body: string; submittedAt: string | null }>;
+    files: Array<{ filename: string; status: string; additions: number; deletions: number; previousFilename: string | null }>;
+  } | null;
+};
+
 // Issues as /search/issues and /repos/{owner}/{repo}/issues/{number} give them.
 type ApiIssue = {
   number?: number;
@@ -50,7 +75,28 @@ type ApiIssue = {
   html_url?: string;
   repository_url?: string;
   pull_request?: { merged_at?: string | null };
+  body?: string | null;
+  state_reason?: string | null;
+  milestone?: { title?: string } | null;
+  created_at?: string;
+  closed_at?: string | null;
 };
+
+type ApiUser = { login?: string } | null;
+type ApiComment = { user?: ApiUser; created_at?: string; body?: string | null; html_url?: string };
+type ApiPull = {
+  merged?: boolean;
+  merged_at?: string | null;
+  base?: { ref?: string };
+  head?: { label?: string };
+  requested_reviewers?: ApiUser[];
+  requested_teams?: Array<{ name?: string }>;
+  additions?: number;
+  deletions?: number;
+  changed_files?: number;
+};
+type ApiReview = { user?: ApiUser; state?: string; body?: string | null; submitted_at?: string | null };
+type ApiFile = { filename?: string; status?: string; additions?: number; deletions?: number; previous_filename?: string };
 
 type GitHubApiOptions = {
   fetchImpl?: typeof fetch;
@@ -138,7 +184,54 @@ export function createGitHubApi({ fetchImpl = globalThis.fetch }: GitHubApiOptio
     };
   }
 
-  return { getAssignedOpenIssues, postComment, search };
+  async function getItem(accessToken: string, repository: string, issueNumber: number): Promise<Failure | GitHubItem> {
+    const path = issuePath(repository, issueNumber);
+    const first100 = { query: { per_page: "100" } };
+    const [issue, comments] = await Promise.all([
+      request<ApiIssue>(accessToken, path, "load the issue or pull request"),
+      request<ApiComment[]>(accessToken, `${path}/comments`, "load the comments", first100),
+    ]);
+    if ("error" in issue) return issue;
+    if ("error" in comments) return comments;
+    const item = {
+      ...toSummary(issue.data),
+      body: issue.data.body ?? "",
+      stateReason: issue.data.state_reason ?? null,
+      milestone: issue.data.milestone?.title ?? null,
+      createdAt: issue.data.created_at ?? "",
+      closedAt: issue.data.closed_at ?? null,
+      thread: listOf(comments.data).map((comment) => ({ author: comment.user?.login ?? null, createdAt: comment.created_at ?? "", body: comment.body ?? "", url: comment.html_url ?? "" })),
+    };
+    if (!issue.data.pull_request) return { ...item, pullRequest: null };
+
+    const pullPath = `${repositoryPath(repository)}/pulls/${issueNumber}`;
+    const [pull, reviews, files] = await Promise.all([
+      request<ApiPull>(accessToken, pullPath, "load the pull request"),
+      request<ApiReview[]>(accessToken, `${pullPath}/reviews`, "load the pull request's reviews", first100),
+      request<ApiFile[]>(accessToken, `${pullPath}/files`, "load the pull request's changed files", first100),
+    ]);
+    if ("error" in pull) return pull;
+    if ("error" in reviews) return reviews;
+    if ("error" in files) return files;
+    return {
+      ...item,
+      pullRequest: {
+        merged: pull.data.merged === true,
+        mergedAt: pull.data.merged_at ?? null,
+        base: pull.data.base?.ref ?? "",
+        head: pull.data.head?.label ?? "",
+        requestedReviewers: logins(pull.data.requested_reviewers),
+        requestedTeams: (pull.data.requested_teams ?? []).map((team) => team.name ?? "").filter(Boolean),
+        additions: pull.data.additions ?? 0,
+        deletions: pull.data.deletions ?? 0,
+        changedFiles: pull.data.changed_files ?? 0,
+        reviews: listOf(reviews.data).map((review) => ({ author: review.user?.login ?? null, state: review.state ?? "", body: review.body ?? "", submittedAt: review.submitted_at ?? null })),
+        files: listOf(files.data).map((file) => ({ filename: file.filename ?? "", status: file.status ?? "", additions: file.additions ?? 0, deletions: file.deletions ?? 0, previousFilename: file.previous_filename ?? null })),
+      },
+    };
+  }
+
+  return { getAssignedOpenIssues, getItem, postComment, search };
 }
 
 // The API path of a repository's issue, checked so nothing can point the call elsewhere.
@@ -236,6 +329,8 @@ function toSummary(issue: ApiIssue): GitHubIssueSummary {
     url: issue.html_url!,
   };
 }
+
+const listOf = <T>(value: T[]) => (Array.isArray(value) ? value : []);
 
 const logins = (users: Array<{ login?: string } | null> | null | undefined) => (users ?? []).map((user) => user?.login ?? "").filter(Boolean);
 

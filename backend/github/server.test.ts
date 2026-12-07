@@ -368,3 +368,82 @@ test("refuses a blank or overlong search query without asking GitHub", async () 
   }
   assert.equal(calls.length, 0);
 });
+
+const comment = { user: { login: "alex" }, created_at: "2026-12-01T11:00:00Z", body: "Same here", html_url: "https://github.com/team/repo/issues/7#issuecomment-1" };
+
+test("reads an issue whole, with its comments", async () => {
+  const calls: GitHubCall[] = [];
+  const base = await connectedTo({
+    "GET /repos/team/repo/issues/7": () => Response.json(searchItem({
+      body: "The login page is blank.", state: "closed", state_reason: "completed", milestone: { title: "December" },
+      created_at: "2026-11-30T09:00:00Z", closed_at: "2026-12-02T09:00:00Z",
+    })),
+    "GET /repos/team/repo/issues/7/comments": () => Response.json([comment]),
+  }, calls);
+
+  const response = await fetch(`${base}/api/github/repos/team/repo/issues/7`);
+  assert.equal(response.status, 200);
+  const item = await response.json() as Record<string, unknown>;
+  assert.equal(item.state, "closed");
+  assert.equal(item.stateReason, "completed");
+  assert.equal(item.milestone, "December");
+  assert.equal(item.body, "The login page is blank.");
+  assert.equal(item.closedAt, "2026-12-02T09:00:00Z");
+  assert.deepEqual(item.thread, [{ author: "alex", createdAt: "2026-12-01T11:00:00Z", body: "Same here", url: "https://github.com/team/repo/issues/7#issuecomment-1" }]);
+  assert.equal(item.pullRequest, null);
+  assert.equal(calls.find((call) => call.url.pathname.endsWith("/comments"))?.url.searchParams.get("per_page"), "100");
+});
+
+test("reads a pull request whole, with its branches, reviewers, reviews and changed files", async () => {
+  const calls: GitHubCall[] = [];
+  const base = await connectedTo({
+    "GET /repos/team/repo/issues/9": () => Response.json(searchItem({ number: 9, html_url: "https://github.com/team/repo/pull/9", pull_request: { merged_at: null } })),
+    "GET /repos/team/repo/issues/9/comments": () => Response.json([]),
+    "GET /repos/team/repo/pulls/9": () => Response.json({
+      merged: false, merged_at: null, base: { ref: "main" }, head: { label: "alex:fix-login" },
+      requested_reviewers: [{ login: "tester" }], requested_teams: [{ name: "Web" }], additions: 12, deletions: 3, changed_files: 2,
+    }),
+    "GET /repos/team/repo/pulls/9/reviews": () => Response.json([{ user: { login: "sam" }, state: "CHANGES_REQUESTED", body: "Add a test", submitted_at: "2026-12-02T08:00:00Z" }]),
+    "GET /repos/team/repo/pulls/9/files": () => Response.json([
+      { filename: "src/login.ts", status: "modified", additions: 10, deletions: 3, patch: "@@ -1 +1 @@" },
+      { filename: "src/auth.ts", status: "renamed", additions: 2, deletions: 0, previous_filename: "src/session.ts" },
+    ]),
+  }, calls);
+
+  const response = await fetch(`${base}/api/github/repos/team/repo/issues/9`);
+  assert.equal(response.status, 200);
+  const item = await response.json() as { kind: string; pullRequest: Record<string, unknown> };
+  assert.equal(item.kind, "pull_request");
+  assert.deepEqual(item.pullRequest, {
+    merged: false, mergedAt: null, base: "main", head: "alex:fix-login", requestedReviewers: ["tester"], requestedTeams: ["Web"],
+    additions: 12, deletions: 3, changedFiles: 2,
+    reviews: [{ author: "sam", state: "CHANGES_REQUESTED", body: "Add a test", submittedAt: "2026-12-02T08:00:00Z" }],
+    files: [
+      { filename: "src/login.ts", status: "modified", additions: 10, deletions: 3, previousFilename: null },
+      { filename: "src/auth.ts", status: "renamed", additions: 2, deletions: 0, previousFilename: "src/session.ts" },
+    ],
+  });
+  assert.ok(calls.filter((call) => call.url.pathname.startsWith("/repos/team/repo/pulls/9/")).every((call) => call.url.searchParams.get("per_page") === "100"));
+});
+
+test("says plainly when the app may not read a pull request's details", async () => {
+  const base = await connectedTo({
+    "GET /repos/team/repo/issues/9": () => Response.json(searchItem({ number: 9, pull_request: { merged_at: null } })),
+    "GET /repos/team/repo/issues/9/comments": () => Response.json([]),
+    "GET /repos/team/repo/pulls/9": () => Response.json({ message: "Resource not accessible by integration" }, { status: 403 }),
+    "GET /repos/team/repo/pulls/9/reviews": () => Response.json([]),
+    "GET /repos/team/repo/pulls/9/files": () => Response.json([]),
+  });
+  const response = await fetch(`${base}/api/github/repos/team/repo/issues/9`);
+  assert.equal(response.status, 403);
+  assert.match((await response.json() as { error: string }).error, /^This app is not allowed to load the pull request there/);
+});
+
+test("passes on a missing issue as 404 and refuses a malformed repository", async () => {
+  const notFound = () => Response.json({ message: "Not Found" }, { status: 404 });
+  const base = await connectedTo({ "GET /repos/team/repo/issues/70": notFound, "GET /repos/team/repo/issues/70/comments": notFound });
+  assert.equal((await fetch(`${base}/api/github/repos/team/repo/issues/70`)).status, 404);
+  for (const path of ["te%20am/repo", "team/re%2Fpo", "team/re%3Fpo"]) {
+    assert.equal((await fetch(`${base}/api/github/repos/${path}/issues/7`)).status, 400, path);
+  }
+});
