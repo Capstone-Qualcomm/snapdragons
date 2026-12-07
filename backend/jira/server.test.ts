@@ -613,6 +613,72 @@ test("answers 502 when Jira fails to give an issue's comments", async () => {
   assert.equal((await request(baseUrl, "/api/jira/issues/SD-7")).response.status, 502);
 });
 
+function peopleAnswer(seen: URL[] = []) {
+  return ({ url }: { url: URL }) => {
+    if (url.pathname.endsWith("/rest/api/3/myself")) {
+      seen.push(url);
+      return Response.json({ accountId: "acc-me", displayName: "Alex", emailAddress: "me@example.com", active: true });
+    }
+    if (url.pathname.endsWith("/rest/api/3/user/search")) {
+      seen.push(url);
+      return Response.json([
+        { accountId: "acc-sanyam", displayName: "Sanyam", active: true, accountType: "atlassian" },
+        { accountId: "acc-old", displayName: "Sanyam (old)", active: false, accountType: "atlassian" },
+        { accountId: "acc-bot", displayName: "Sanyam Bot", active: true, accountType: "app" },
+      ]);
+    }
+    return undefined;
+  };
+}
+
+test("finds Jira people by name and says who you are", async () => {
+  const seen: URL[] = [];
+  const baseUrl = await startServer({ fetch: createJiraFetch({ answer: peopleAnswer(seen) }) });
+  await connectJira(baseUrl);
+  const { response, body } = await request(baseUrl, "/api/jira/people?query=Sanyam");
+
+  assert.equal(response.status, 200);
+  const search = seen.find((url) => url.pathname.endsWith("/user/search"));
+  assert.equal(search?.searchParams.get("query"), "Sanyam");
+  assert.equal(search?.searchParams.get("maxResults"), "20");
+  assert.deepEqual(body, {
+    you: { accountId: "acc-me", displayName: "Alex" },
+    people: [
+      { accountId: "acc-sanyam", displayName: "Sanyam", active: true },
+      { accountId: "acc-old", displayName: "Sanyam (old)", active: false },
+    ],
+  });
+});
+
+test("says only who you are when no name is given", async () => {
+  const seen: URL[] = [];
+  const baseUrl = await startServer({ fetch: createJiraFetch({ answer: peopleAnswer(seen) }) });
+  await connectJira(baseUrl);
+  const { body } = await request(baseUrl, "/api/jira/people");
+
+  assert.deepEqual(body, { you: { accountId: "acc-me", displayName: "Alex" }, people: [] });
+  assert.deepEqual(seen.map((url) => url.pathname.split("/").pop()), ["myself"]);
+});
+
+test("passes on Jira's refusal to search people, and does not send an overlong name", async () => {
+  const people = peopleAnswer();
+  let searched = 0;
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: (request) => {
+      if (!request.url.pathname.endsWith("/user/search")) return people(request);
+      searched += 1;
+      return jiraError(429, "Too many requests");
+    },
+  }) });
+  await connectJira(baseUrl);
+  const refused = await request(baseUrl, "/api/jira/people?query=Sam");
+
+  assert.equal(refused.response.status, 429);
+  assert.equal(refused.body.error, "Too many requests");
+  assert.equal((await request(baseUrl, `/api/jira/people?query=${"a".repeat(101)}`)).response.status, 400);
+  assert.equal(searched, 1);
+});
+
 test("listens on loopback only", async () => {
   await startServer();
   assert.equal(([...servers][0].address() as { address: string }).address, "127.0.0.1");

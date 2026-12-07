@@ -244,6 +244,27 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     } };
   }
 
+  // Who the connected person is in Jira and, given a name, up to 20 people whose name or email
+  // starts with it. App accounts are left out: they are not people to assign work to.
+  async function findPeople(query: string): Promise<Failure | { you: Person; people: Array<Person & { active: boolean }> }> {
+    if (query.length > 100) throw new InputError("A name to look up must be at most 100 characters.");
+    const name = query.trim();
+    const [myselfResponse, searchResponse] = await Promise.all([
+      jiraRequest("/rest/api/3/myself"),
+      name ? jiraRequest(`/rest/api/3/user/search?${new URLSearchParams({ query: name, maxResults: "20" })}`) : null,
+    ]);
+    if (!myselfResponse.ok) return failure(myselfResponse);
+    if (searchResponse && !searchResponse.ok) return failure(searchResponse);
+    const you = person(await myselfResponse.json());
+    if (!you) return { status: 502, error: "Jira did not say who you are." };
+    const users = searchResponse ? await searchResponse.json() as Array<{ accountId?: unknown; displayName?: unknown; active?: unknown; accountType?: unknown }> : [];
+    const people = users.filter((user) => user.accountType !== "app").flatMap((user) => {
+      const found = person(user);
+      return found ? [{ ...found, active: user.active !== false }] : [];
+    });
+    return { you, people };
+  }
+
   async function getAssignedIssues(): Promise<Array<IssueSummary & { description: string }>> {
     if (!jiraConnection.connected || !jiraConnection.cloudId) {
       throw new Error("Jira is not connected. Connect Jira.");
@@ -358,5 +379,5 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return { key: result.key, url: issueUrl(result.key) };
   }
 
-  return { getAssignedIssues, search, getIssue, getProjects, getTransitions, updateIssue, createIssue };
+  return { getAssignedIssues, search, getIssue, findPeople, getProjects, getTransitions, updateIssue, createIssue };
 }
