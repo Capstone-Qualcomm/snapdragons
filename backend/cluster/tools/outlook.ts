@@ -10,8 +10,9 @@ const MAX_SUBJECT = 255;
 // One address, no display name, as the Outlook backend takes it.
 const ADDRESS = /^[^\s@<>()[\],;:"\\]+@[^\s@<>()[\],;:"\\]+\.[^\s@<>()[\],;:"\\]+$/;
 
-// The folders outlook.recent lists, by the names Outlook gives them.
+// The folders outlook.recent lists, by the names Outlook gives them, and the ones outlook.move moves to.
 const FOLDERS: Record<string, string> = { inbox: "Inbox", sentitems: "Sent Items", archive: "Archive", deleteditems: "Deleted Items", junkemail: "Junk Email" };
+const MOVE_TO = ["archive", "inbox"];
 
 type Me = { name: string | null; email: string | null };
 type OutlookMessage = {
@@ -202,6 +203,58 @@ export const OUTLOOK_TOOLS: Tool[] = [
       const forward: Record<string, Json> = { to: args.to, ...(args.comment === undefined ? {} : { comment: args.comment }) };
       await send(ctx, "outlook", `/api/outlook/messages/${id}/forward`, forward, `Whether ${which(args)} was forwarded is unknown`);
       return `Forwarded ${which(args)} to ${(args.to as string[]).join(", ")}.`;
+    },
+  },
+  {
+    name: "outlook.delete",
+    source: "outlook",
+    write: true,
+    description: "Delete an email: Outlook moves it to Deleted Items, where it can still be restored. id is an email id from another Outlook tool, or the email's Outlook link.",
+    params: { id: { type: "string", description: ID_HELP } },
+    required: ["id"],
+    async run(args, ctx) {
+      await send(ctx, "outlook", `/api/outlook/messages/${emailId(args.id)}/delete`, {}, `Whether ${which(args)} was deleted is unknown`);
+      return `Moved ${which(args)} to Deleted Items.`;
+    },
+  },
+  {
+    name: "outlook.mark",
+    source: "outlook",
+    write: true,
+    description: "Mark an email read or unread, flag it or clear its flag, or both. Give the id and at least one of read and flagged. id is an email id from another Outlook tool, or the email's Outlook link.",
+    params: {
+      id: { type: "string", description: ID_HELP },
+      read: { type: "boolean", description: "true to mark it read, false to mark it unread." },
+      flagged: { type: "boolean", description: "true to flag it for follow-up, false to clear the flag." },
+    },
+    required: ["id"],
+    check: (args) => (args.read === undefined && args.flagged === undefined ? "Give at least one change: read or flagged." : null),
+    async run(args, ctx) {
+      const id = emailId(args.id);
+      const changes: Record<string, Json> = {};
+      for (const field of ["read", "flagged"]) if (args[field] !== undefined) changes[field] = args[field];
+      await send(ctx, "outlook", `/api/outlook/messages/${id}/mark`, changes, `Whether ${which(args)} was changed is unknown`);
+      const done = [
+        ...(args.read === undefined ? [] : [args.read ? "read" : "unread"]),
+        ...(args.flagged === undefined ? [] : [args.flagged ? "flagged" : "not flagged"]),
+      ];
+      return `Marked ${which(args)} ${done.join(" and ")}.`;
+    },
+  },
+  {
+    name: "outlook.move",
+    source: "outlook",
+    write: true,
+    description: "Move an email to Archive, or back to the Inbox. Outlook gives a moved email a new id, which the outcome says. id is an email id from another Outlook tool, or the email's Outlook link.",
+    params: {
+      id: { type: "string", description: ID_HELP },
+      folder: { type: "string", description: "archive, or inbox to move it back.", enum: MOVE_TO },
+    },
+    required: ["id", "folder"],
+    async run(args, ctx) {
+      const moved = await send(ctx, "outlook", `/api/outlook/messages/${emailId(args.id)}/move`, { folder: args.folder }, `Whether ${which(args)} was moved is unknown`);
+      const now = typeof moved.id === "string" && moved.id ? ` Its id is now ${moved.id}${typeof moved.url === "string" && moved.url ? `: ${moved.url}` : ""}.` : "";
+      return `Moved ${which(args)} to ${FOLDERS[String(args.folder)]}.${now}`;
     },
   },
 ];
