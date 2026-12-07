@@ -232,6 +232,7 @@ test("searches the whole mailbox with Outlook's search and says who the mailbox 
       id: "s1", from: "Lee Chen", fromAddress: "lee@example.com", to: ["Sam Tester <sam@example.com>", "ops@example.com"], toCount: 2, subject: "Q3 plan",
       receivedAt: "2026-12-01T09:00:00Z", isRead: true, hasAttachments: true, preview: "Here is the plan", url: "https://outlook.office365.com/owa/?ItemID=s1",
     }],
+    more: false,
     me: { name: "Sam Tester", email: "sam@example.com" },
   });
   const { params } = calls.find((call) => call.path === "/v1.0/me/messages")!;
@@ -262,6 +263,20 @@ test("passes on a search Outlook refuses as a 400 in its words", async () => {
   const response = await fetch(base + "/api/outlook/search?q=from%3A");
   assert.equal(response.status, 400);
   assert.equal((await response.json()).error, "Outlook refused to search mail: Syntax error at position 4");
+});
+
+test("says when a search or a folder has more than its first 50, without reading on", async () => {
+  const next = { "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=2" };
+  const { fetchImpl, calls } = fakeMicrosoft((call) => call.path === "/v1.0/me/messages" || call.path === "/v1.0/me/mailFolders/inbox/messages" ? Response.json({ value: [found], ...next }) : undefined);
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+  const before = calls.length;
+
+  for (const path of ["/api/outlook/search?q=plan", "/api/outlook/folders/inbox/messages"]) {
+    const { messages, more } = await (await fetch(base + path)).json() as { messages: unknown[]; more: boolean };
+    assert.deepEqual([messages.length, more], [1, true], path);
+  }
+  assert.equal(calls.length - before, 2);
 });
 
 test("lists one folder newest first, since a date when one is given", async () => {

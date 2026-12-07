@@ -76,7 +76,7 @@ export function createOutlookServer(options: ServerOptions = {}) {
           send(res, 400, { error: `Give a search of 1 to ${maxQuery} characters on one line.` });
           return true;
         }
-        await answer(res, async () => ({ messages: await outlookApi.searchMessages(query), me }));
+        await answer(res, async () => ({ ...await outlookApi.searchMessages(query), me }));
         return true;
       }
 
@@ -93,7 +93,7 @@ export function createOutlookServer(options: ServerOptions = {}) {
           send(res, 400, { error: "since must be a date like 2026-12-01 or a time like 2026-12-01T09:00:00Z." });
           return true;
         }
-        await answer(res, async () => ({ messages: await outlookApi.getFolderMessages(folder as ListedFolder, since), me }));
+        await answer(res, async () => ({ ...await outlookApi.getFolderMessages(folder as ListedFolder, since), me }));
         return true;
       }
 

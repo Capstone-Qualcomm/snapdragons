@@ -121,17 +121,29 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     throw new OutlookError(`Outlook could not ${what} (HTTP ${response.status}). Please try again.`, 502);
   }
 
-  // One page of messages, or every page when all is set, following Graph's own next links.
-  async function messages(first: URL, what: string, { all = false, prefer }: { all?: boolean; prefer?: string } = {}): Promise<GraphMessage[]> {
+  // One page of messages, and whether Graph has more after it.
+  async function page(url: string, what: string, prefer?: string): Promise<{ items: GraphMessage[]; next: string | null }> {
+    const result = await (await graph(url, what, "read", { prefer })).json() as { value?: unknown; "@odata.nextLink"?: unknown };
+    if (!Array.isArray(result.value)) throw new OutlookError("Microsoft Graph returned an unexpected message list.", 502);
+    return { items: result.value.filter(isMessage), next: typeof result["@odata.nextLink"] === "string" ? result["@odata.nextLink"] : null };
+  }
+
+  // Every page of messages, following Graph's own next links.
+  async function messages(first: URL, what: string, { prefer }: { prefer?: string } = {}): Promise<GraphMessage[]> {
     const items: GraphMessage[] = [];
     let next: string | null = first.toString();
     while (next) {
-      const result = await (await graph(next, what, "read", { prefer })).json() as { value?: unknown; "@odata.nextLink"?: unknown };
-      if (!Array.isArray(result.value)) throw new OutlookError("Microsoft Graph returned an unexpected message list.", 502);
-      items.push(...result.value.filter(isMessage));
-      next = all && typeof result["@odata.nextLink"] === "string" ? result["@odata.nextLink"] : null;
+      const found = await page(next, what, prefer);
+      items.push(...found.items);
+      next = found.next;
     }
     return items;
+  }
+
+  // The first page only, and whether there were more: Graph gives a next link when there are.
+  async function firstPage(first: URL, what: string): Promise<{ messages: OutlookMessage[]; more: boolean }> {
+    const found = await page(first.toString(), what);
+    return { messages: found.items.map(toMessage), more: found.next !== null };
   }
 
   async function getUnreadMessages(): Promise<OutlookMessage[]> {
@@ -142,28 +154,28 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     first.searchParams.set("$select", summaryFields);
     first.searchParams.set("$orderby", "receivedDateTime desc");
     first.searchParams.set("$top", String(pageSize));
-    const items = await messages(first, "load unread messages", { all: true });
+    const items = await messages(first, "load unread messages");
     return items.filter((message) => message.isRead === false).map(toMessage);
   }
 
   // The whole mailbox, every folder, read or not. Graph sorts search results by when they were sent,
   // newest first, and takes no $filter, $orderby or $skip with $search, so this is its first page.
-  async function searchMessages(query: string): Promise<OutlookMessage[]> {
+  async function searchMessages(query: string): Promise<{ messages: OutlookMessage[]; more: boolean }> {
     const first = new URL(`${graphOrigin}/v1.0/me/messages`);
     first.searchParams.set("$search", `"${query.replace(/[\\"]/g, "\\$&")}"`);
     first.searchParams.set("$select", summaryFields);
     first.searchParams.set("$top", String(pageSize));
-    return (await messages(first, "search mail")).map(toMessage);
+    return firstPage(first, "search mail");
   }
 
   // The newest messages in one folder, received since a time if one is given.
-  async function getFolderMessages(folder: ListedFolder, since?: Date): Promise<OutlookMessage[]> {
+  async function getFolderMessages(folder: ListedFolder, since?: Date): Promise<{ messages: OutlookMessage[]; more: boolean }> {
     const first = new URL(`${graphOrigin}/v1.0/me/mailFolders/${folder}/messages`);
     if (since) first.searchParams.set("$filter", `receivedDateTime ge ${since.toISOString()}`);
     first.searchParams.set("$select", summaryFields);
     first.searchParams.set("$orderby", "receivedDateTime desc");
     first.searchParams.set("$top", String(pageSize));
-    return (await messages(first, "list this folder")).map(toMessage);
+    return firstPage(first, "list this folder");
   }
 
   async function getConversation(messageId: string): Promise<OutlookThreadMessage[]> {
@@ -179,7 +191,7 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     first.searchParams.set("$select", "id,from,toRecipients,ccRecipients,subject,receivedDateTime,uniqueBody,body,webLink");
     first.searchParams.set("$expand", "attachments($select=name,isInline)");
     first.searchParams.set("$top", String(pageSize));
-    const thread = await messages(first, "load this conversation", { all: true, prefer: 'outlook.body-content-type="text"' });
+    const thread = await messages(first, "load this conversation", { prefer: 'outlook.body-content-type="text"' });
     return thread.map(toThreadMessage).sort((a, b) => Date.parse(a.receivedAt) - Date.parse(b.receivedAt));
   }
 
