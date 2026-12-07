@@ -1006,7 +1006,7 @@ export function createClusterServer(options: ServerOptions = {}) {
         let intent: Record<string, unknown>;
         try { intent = jsonFrom<Record<string, unknown>>(answer); } catch { return send(res, 502, { error: "The Assistant could not prepare an action. Please try again." }); }
         if (intent.ready === false && typeof intent.question === "string") return send(res, 200, { ready: false, question: intent.question.slice(0, 500) });
-        // The same limits the agent's write tools hold a proposal to (agentTools.ts).
+        // The same limits the agent's write tools hold a proposal to (tools/jira.ts and tools/shared.ts).
         const validTickets = target.action === "createJiraTickets" && Array.isArray(intent.value) && intent.value.length > 0 && intent.value.length <= 30 && intent.value.every((ticket) => !ticketProblem(ticket));
         const validValue = typeof intent.value === "string" && intent.value.length <= MAX_TEXT || target.action === "delete" && intent.value === null || target.action === "storyPoints" && (intent.value === null || typeof intent.value === "number" && STORY_POINTS.includes(intent.value)) || validTickets;
         if (!validValue) return send(res, 502, { error: "The Assistant could not prepare a valid action. Please clarify the requested change." });
