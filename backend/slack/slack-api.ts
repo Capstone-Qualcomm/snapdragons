@@ -237,11 +237,17 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     return [...byId.values()].sort((a, b) => b.sentAt.localeCompare(a.sentAt));
   }
 
-  // Posts text in a conversation, and gives the new message's link when Slack will.
-  async function sendMessage(channel: string, text: string) {
-    const result = await slackRequest("chat.postMessage", { channel, text }, true);
+  // Posts text in a conversation, or in a thread when threadTs is the thread's first message.
+  async function sendMessage(channel: string, text: string, threadTs?: string) {
+    const result = await slackRequest("chat.postMessage", { channel, text, ...(threadTs ? { thread_ts: threadTs } : {}) }, true);
     const ts = String(result.ts ?? "");
     return { ok: true, ts, channel, url: await permalink(channel, ts) };
+  }
+
+  // Slack threads a reply under the thread's first message, so a reply to a reply goes there too.
+  async function replyInThread(channel: string, ts: string, text: string) {
+    const [first] = records((await slackRequest("conversations.replies", { channel, ts, limit: "1" })).messages);
+    return sendMessage(channel, text, String(first?.thread_ts ?? first?.ts ?? ts));
   }
 
   // Messages matching a Slack search query, newest first, at most 100.
@@ -357,5 +363,5 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     }));
   }
 
-  return { getMessages, getContext, sendMessage, search, getThread, getHistory, findPeople, cleanText, needsReply, toItem };
+  return { getMessages, getContext, sendMessage, replyInThread, search, getThread, getHistory, findPeople, cleanText, needsReply, toItem };
 }

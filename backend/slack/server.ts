@@ -81,6 +81,25 @@ export function createSlackServer(options: ServerOptions = {}) {
         }
         return true;
       }
+      const replyPath = req.method === "POST" && url.pathname.match(/^\/api\/slack\/messages\/([^/]+)\/reply$/);
+      if (replyPath) {
+        try {
+          const { channel, ts } = messageId(replyPath[1]);
+          send(res, 200, await slackApi.replyInThread(channel, ts, await textOf(req)));
+        } catch (error) {
+          fail(res, error, "Could not send the Slack reply.");
+        }
+        return true;
+      }
+      const conversationMessagePath = req.method === "POST" && url.pathname.match(/^\/api\/slack\/conversations\/([^/]+)\/message$/);
+      if (conversationMessagePath) {
+        try {
+          send(res, 200, await slackApi.sendMessage(conversationId(conversationMessagePath[1]), await textOf(req)));
+        } catch (error) {
+          fail(res, error, "Could not send the Slack message.");
+        }
+        return true;
+      }
       if (req.method === "GET" && url.pathname === "/api/slack/search") {
         try {
           const query = (url.searchParams.get("query") ?? "").trim();

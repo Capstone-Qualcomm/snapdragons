@@ -236,6 +236,15 @@ test("refuses a people lookup without a name, before asking Slack", async () => 
   assert.equal(slack.calls.length, 0);
 });
 
+test("posts in a conversation by its id and answers with the new message's link", async () => {
+  const slack = await startSlack({ "chat.postMessage": { ok: true, channel: "C1", ts: "1796000000.000900" }, "chat.getPermalink": permalinks });
+
+  const response = await post(slack.base, "/api/slack/conversations/C1/message", { text: "  Deployed.  " });
+  assert.equal(response.status, 200);
+  assert.deepEqual(slack.called("chat.postMessage")[0].body, { channel: "C1", text: "Deployed." });
+  assert.deepEqual(await response.json(), { ok: true, ts: "1796000000.000900", channel: "C1", url: "https://team.slack.com/archives/C1/p1796000000000900" });
+});
+
 test("still posts in a message's conversation, not its thread, for the Today page", async () => {
   const slack = await startSlack({ "chat.postMessage": { ok: true, ts: "1796000000.000900" }, "chat.getPermalink": { ok: false, error: "message_not_found" } });
 
@@ -243,6 +252,19 @@ test("still posts in a message's conversation, not its thread, for the Today pag
   assert.equal(response.status, 200, "a missing link does not fail a message that was sent");
   assert.deepEqual(slack.called("chat.postMessage")[0].body, { channel: "D2", text: "On it" });
   assert.equal((await response.json()).ts, "1796000000.000900");
+});
+
+test("replies in the thread of a message, under the thread's first message", async () => {
+  const slack = await startSlack({
+    "conversations.replies": { ok: true, messages: [{ ts: "1796000000.000100", thread_ts: "1796000000.000100", reply_count: 3 }] },
+    "chat.postMessage": { ok: true, ts: "1796000000.000900" },
+    "chat.getPermalink": permalinks,
+  });
+
+  const response = await post(slack.base, "/api/slack/messages/" + encodeURIComponent("C1:1796000000.000300") + "/reply", { text: "Done" });
+  assert.equal(response.status, 200);
+  assert.deepEqual(slack.called("conversations.replies")[0].params, { channel: "C1", ts: "1796000000.000300", limit: "1" });
+  assert.deepEqual(slack.called("chat.postMessage")[0].body, { channel: "C1", text: "Done", thread_ts: "1796000000.000100" });
 });
 
 test("refuses a message that is empty or too long for Slack, or a bad message id, before asking Slack", async () => {
