@@ -1,4 +1,4 @@
-import { call, entries, listIn, paged, pathId, send, snip, SourceError, textWithin, when } from "./shared.ts";
+import { call, count, entries, listed, listIn, paged, part, pathId, send, snip, SourceError, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // What a drafted change may be, the same whether the Assistant's prepare route drafted it or the agent
@@ -25,6 +25,30 @@ type JiraIssue = {
   sprints: string[]; labels: string[]; storyPointEstimate: number | null; reporter: string;
   assignee?: Person | null; priority?: string | null; dueDate?: string | null; parent?: string | null;
 };
+type LinkedIssue = { key: string; summary: string; status: string };
+type JiraIssueDetail = JiraIssue & {
+  created: string | null; description: string; commentCount: number;
+  comments: Array<{ author: string; created: string | null; text: string }>;
+  links: Array<LinkedIssue & { relation: string }>; subtasks: LinkedIssue[]; attachments: Array<{ filename: string; size: number | null }>;
+};
+
+const KEY_OR_URL = "An issue key like APP-12, or the issue's link.";
+
+// The key in an issue's link (…/browse/APP-12, or a board's …?selectedIssue=APP-12), or the value
+// as given; either way checked as a key before it goes into a path. A key has nothing encoding
+// changes, so what is returned is also the key to show.
+function issueKey(value: Json): string {
+  let key = value;
+  if (typeof value === "string" && /^https?:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      key = url.searchParams.get("selectedIssue") ?? url.pathname.match(/\/browse\/([^/]+)\/?$/)?.[1] ?? "";
+    } catch {
+      key = "";
+    }
+  }
+  return pathId(key, ISSUE_KEY, "key must be a Jira issue key like APP-12, or an issue's link.");
+}
 
 const person = (who: Person) => `${who.displayName} (accountId ${who.accountId})`;
 
@@ -48,12 +72,35 @@ function issueLine(issue: JiraIssue): string {
   ].join(" | ");
 }
 
+const linkedLine = (issue: LinkedIssue) => `${issue.key} [${issue.status}] ${snip(issue.summary, 150)}`;
+
+// One issue whole, as one text: its fields, description, subtasks, links, attachments, then comments.
+function issueText(issue: JiraIssueDetail): string {
+  const comment = (said: JiraIssueDetail["comments"][number]) => `${said.author}, ${when(said.created)}:\n  ${said.text.replace(/\n/g, "\n  ")}`;
+  const comments = issue.commentCount > issue.comments.length
+    ? [`The newest ${count(issue.comments.length)} of ${count(issue.commentCount)} comments, oldest first:`, ...issue.comments.map(comment)].join("\n")
+    : listed(issue.comments, comment, "comments");
+  return [
+    issueLine(issue),
+    `created ${when(issue.created)}`,
+    "",
+    "Description:",
+    issue.description || "(none)",
+    "",
+    listed(issue.subtasks, linkedLine, "subtasks"),
+    listed(issue.links, (link) => `${link.relation} ${linkedLine(link)}`, "linked issues"),
+    listed(issue.attachments, (file) => `${file.filename}${file.size === null ? "" : ` (${count(Math.ceil(file.size / 1024))} KB)`}`, "attachments"),
+    "",
+    comments,
+  ].join("\n");
+}
+
 export const JIRA_TOOLS: Tool[] = [
   paged("items", {
     name: "jira.my_issues",
     source: "jira",
     write: false,
-    description: "Your open Jira issues (assigned to you, not done), most recently updated first: key, status, type, story points, priority, summary, assignee, reporter, sprint, labels, parent, due date, last update, link and the start of the description. Use a key (like APP-12) with jira.transitions or jira.update_issue. For anything else in Jira, use jira.search.",
+    description: "Your open Jira issues (assigned to you, not done), most recently updated first: key, status, type, story points, priority, summary, assignee, reporter, sprint, labels, parent, due date, last update, link and the start of the description. Use a key (like APP-12) with jira.issue to read one whole, or with jira.transitions or jira.update_issue. For anything else in Jira, use jira.search.",
     params: {},
     required: [],
     async run(args, ctx) {
@@ -78,12 +125,12 @@ export const JIRA_TOOLS: Tool[] = [
     source: "jira",
     write: false,
     description: "The status changes one Jira issue can make right now: each transition's id, its name and the status it leads to. Call it before proposing jira.update_issue with a transitionId.",
-    params: { key: { type: "string", description: "The issue key, like APP-12, from jira.my_issues." } },
+    params: { key: { type: "string", description: KEY_OR_URL } },
     required: ["key"],
     async run(args, ctx) {
-      const key = pathId(args.key, ISSUE_KEY, "key must be a Jira issue key like APP-12.");
+      const key = issueKey(args.key);
       const transitions = listIn<{ id: string; name: string; status: string }>(await call(ctx, "jira", `/api/jira/issues/${key}/transitions`), "transitions", "jira");
-      return entries(transitions, (transition) => `transitionId ${transition.id}: "${snip(transition.name, 80)}" moves it to ${snip(transition.status, 80)}`, `status changes for ${args.key}`, args.skip);
+      return entries(transitions, (transition) => `transitionId ${transition.id}: "${snip(transition.name, 80)}" moves it to ${snip(transition.status, 80)}`, `status changes for ${key}`, args.skip);
     },
   }),
   paged("items", {
@@ -93,7 +140,7 @@ export const JIRA_TOOLS: Tool[] = [
     description: [
       "Search Jira with JQL, Jira's query language, for any issues you can see, not only yours. Returns the first 100 matches, each with key, status, type, story points, priority, summary, assignee (with account id), reporter, sprint, labels, parent, due date, last update and link.",
       "Examples: what someone is working on: assignee = \"<accountId>\" AND statusCategory != Done; your own: assignee = currentUser(); a project's open work: project = APP AND statusCategory != Done ORDER BY priority DESC; the current sprint: sprint in openSprints() AND project = APP; by text: text ~ \"login\"; done this week: statusCategory = Done AND resolved >= -7d ORDER BY resolved DESC.",
-      "If Jira cannot run the query, its own error is returned: fix the query and search again. It cannot see boards or sprint details beyond sprint names.",
+      "If Jira cannot run the query, its own error is returned: fix the query and search again. Read one issue whole (description, comments, links) with jira.issue. It cannot see boards or sprint details beyond sprint names.",
     ].join(" "),
     params: { jql: { type: "string", description: "A JQL query, like project = APP AND statusCategory != Done ORDER BY updated DESC." } },
     required: ["jql"],
@@ -103,6 +150,19 @@ export const JIRA_TOOLS: Tool[] = [
       const issues = listIn<JiraIssue>(result, "issues", "jira");
       const noun = result.more ? "Jira issues (only the first 100 matches: there are more, so narrow the query to see the rest)" : "Jira issues found";
       return entries(issues, issueLine, noun, args.skip);
+    },
+  }),
+  paged("characters", {
+    name: "jira.issue",
+    source: "jira",
+    write: false,
+    description: "One Jira issue whole, any you can see: its fields and link, the full description, subtasks, linked issues, attachment names (not their contents) and the newest 100 comments with who wrote them and when. key is an issue key from jira.search or jira.my_issues, or the issue's link.",
+    params: { key: { type: "string", description: KEY_OR_URL } },
+    required: ["key"],
+    async run(args, ctx) {
+      const { issue } = await call(ctx, "jira", `/api/jira/issues/${issueKey(args.key)}`) as { issue?: JiraIssueDetail };
+      if (!issue) throw new SourceError("Jira answered without the issue.", 502);
+      return part(issueText(issue), args.skip);
     },
   }),
   {

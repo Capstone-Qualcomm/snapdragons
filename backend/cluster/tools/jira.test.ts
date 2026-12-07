@@ -64,3 +64,60 @@ test("jira.search is not sent an empty or overlong query", async () => {
   }
   assert.equal((await run("jira.search", {}, 200, {})).text, "jira.search needs jql.");
 });
+
+const DETAIL = {
+  ...ISSUE,
+  description: "Users land on /home.\nThey should go back.",
+  commentCount: 2,
+  comments: [
+    { id: "201", author: "Riley", created: "2026-12-01T10:00:00.000+0000", text: "Seen it too." },
+    { id: "202", author: "Sam Ortiz", created: "2026-12-02T10:00:00.000+0000", text: "Fixing.\nPR soon." },
+  ],
+  links: [{ relation: "blocks", key: "APP-20", summary: "Release", status: "To Do" }],
+  subtasks: [{ key: "APP-13", summary: "Add a test", status: "Done" }],
+  attachments: [{ filename: "trace.log", size: 2048 }],
+};
+
+test("jira.issue reads one issue whole: fields, description, subtasks, links, attachments and comments", async () => {
+  const result = await run("jira.issue", { key: "APP-12" }, 200, { issue: DETAIL });
+  assert.deepEqual(result.asked, [{ path: "/api/jira/issues/APP-12" }]);
+  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: [
+    LINE,
+    "created 2026-11-20 09:00 UTC",
+    "",
+    "Description:",
+    "Users land on /home.\nThey should go back.",
+    "",
+    "1 subtasks:\nAPP-13 [Done] Add a test",
+    "1 linked issues:\nblocks APP-20 [To Do] Release",
+    "1 attachments:\ntrace.log (2 KB)",
+    "",
+    "2 comments:\nRiley, 2026-12-01 10:00 UTC:\n  Seen it too.\nSam Ortiz, 2026-12-02 10:00 UTC:\n  Fixing.\n  PR soon.",
+  ].join("\n") });
+});
+
+test("jira.issue says when it shows only the newest comments, and when there is nothing to list", async () => {
+  const { text } = await run("jira.issue", { key: "APP-12" }, 200, { issue: { ...DETAIL, description: "", commentCount: 140, links: [], subtasks: [], attachments: [] } });
+  assert.match(text, /\nDescription:\n\(none\)\n\nNo subtasks\.\nNo linked issues\.\nNo attachments\.\n\nThe newest 2 of 140 comments, oldest first:\nRiley/);
+});
+
+test("jira.issue takes the issue's link as well as its key", async () => {
+  for (const link of ["https://x.atlassian.net/browse/APP-12", "https://x.atlassian.net/jira/software/projects/APP/boards/3?selectedIssue=APP-12"]) {
+    assert.deepEqual((await run("jira.issue", { key: link }, 200, { issue: DETAIL })).asked, [{ path: "/api/jira/issues/APP-12" }], link);
+  }
+});
+
+test("jira.issue is not sent anything that is not an issue key", async () => {
+  for (const key of ["APP-12/comment", "../myself", "https://x.atlassian.net/browse/APP-12/../../myself", "https://x.atlassian.net/wiki/spaces", "not a url://"]) {
+    const result = await run("jira.issue", { key }, 200, { issue: DETAIL });
+    assert.deepEqual({ ok: result.ok, text: result.text, asked: result.asked }, { ok: false, text: "key must be a Jira issue key like APP-12, or an issue's link.", asked: [] }, key);
+  }
+});
+
+test("jira.issue gives a long issue a part at a time, and passes on Jira's 404", async () => {
+  const long = await run("jira.issue", { key: "APP-12" }, 200, { issue: { ...DETAIL, description: "word ".repeat(3000) } });
+  assert.match(long.text, /Call again with "skip": \d+ to read on\.$/);
+  assert.ok(long.text.length <= MAX_OBSERVATION);
+  const missing = await run("jira.issue", { key: "APP-404" }, 404, { error: "Issue does not exist or you do not have permission to see it." });
+  assert.deepEqual({ ok: missing.ok, text: missing.text }, { ok: false, text: "Issue does not exist or you do not have permission to see it." });
+});

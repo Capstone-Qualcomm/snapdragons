@@ -45,6 +45,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "1 Jira issues found:\nAPP-12 [In Progress, Bug, High priority] Fix login redirect | assigned to Sam Ortiz (accountId acc-sam) | reported by Dana Lee | updated 2026-11-29 10:12 UTC | https://x.atlassian.net/browse/APP-12",
   },
   {
+    tool: "jira.issue",
+    args: { key: "APP-12" },
+    path: "/api/jira/issues/APP-12",
+    answer: { issue: { key: "APP-12", summary: "Fix login redirect", status: "In Progress", issueType: "Bug", updated: "2026-11-29T10:12:00.000+0000", created: "2026-11-20T09:00:00.000+0000", url: "https://x.atlassian.net/browse/APP-12", sprints: [], labels: [], storyPointEstimate: null, reporter: "Dana Lee", assignee: null, priority: null, dueDate: null, parent: null, description: "Users go back.", commentCount: 1, comments: [{ id: "201", author: "Riley", created: "2026-12-01T10:00:00.000+0000", text: "Seen it." }], links: [], subtasks: [], attachments: [] } },
+    text: "APP-12 [In Progress, Bug] Fix login redirect | unassigned | reported by Dana Lee | updated 2026-11-29 10:12 UTC | https://x.atlassian.net/browse/APP-12\ncreated 2026-11-20 09:00 UTC\n\nDescription:\nUsers go back.\n\nNo subtasks.\nNo linked issues.\nNo attachments.\n\n1 comments:\nRiley, 2026-12-01 10:00 UTC:\n  Seen it.",
+  },
+  {
     tool: "github.my_issues",
     args: {},
     path: "/api/github/issues",
@@ -327,6 +334,13 @@ const LISTS: Array<{ tool: string; args: Record<string, Json>; key: string; item
 // Lines of varied length, one longer than everything the model can be shown at once.
 const words = (index: number) => (index === 30 ? "long ".repeat(1500).trim() : `word${index} `.repeat((index * 7) % 60).trim());
 const TEXTS: Array<{ tool: string; args: Record<string, Json>; answer: unknown; full: string }> = [
+  (() => {
+    // An issue's description keeps its own line breaks, and has a run with no break or space to cut at.
+    const description = Array.from({ length: 120 }, (_, index) => (index === 60 ? "z".repeat(5000) : words(index))).join("\n");
+    const issue = { key: "APP-12", summary: "Plan", status: "To Do", issueType: "Task", updated: SENT, created: SENT, url: "https://x.atlassian.net/browse/APP-12", sprints: [], labels: [], storyPointEstimate: null, reporter: "Dana", assignee: null, priority: null, dueDate: null, parent: null, description, commentCount: 0, comments: [], links: [], subtasks: [], attachments: [] };
+    const fields = "APP-12 [To Do, Task] Plan | unassigned | reported by Dana | updated 2026-11-29 09:30 UTC | https://x.atlassian.net/browse/APP-12\ncreated 2026-11-29 09:30 UTC";
+    return { tool: "jira.issue", args: { key: "APP-12" }, answer: { issue }, full: `${fields}\n\nDescription:\n${description}\n\nNo subtasks.\nNo linked issues.\nNo attachments.\n\nNo comments.` };
+  })(),
   (() => {
     // A page keeps its own line breaks, and has a run with no break or space to cut at.
     const content = Array.from({ length: 120 }, (_, index) => (index === 60 ? "z".repeat(5000) : words(index))).join("\n");
