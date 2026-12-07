@@ -321,6 +321,46 @@ test("a write the person turns down finishes its gate, and the continuation is t
   assert.deepEqual(continuation.agent!.decision, { tool: "jira.update_issue", args: { status: "Done", key: "X-1" }, approved: false, outcome: "The person said no." });
 });
 
+test("a write the app turned down is told to its continuation as failed, and a corrected one waits for the person again", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: { ...propose, args: { key: "X-1", transitionId: "99" } } });
+  q.decide("A-1", true);
+  q.begin("A-1", "a1");
+  q.end("A-1", "a1", false, "Nothing changed on X-1: Transition id 99 is not valid for this issue.");
+
+  const continuation = q.claim("Q-02");
+  assert.deepEqual(continuation.agent!.decision, { tool: "jira.update_issue", args: { key: "X-1", transitionId: "99" }, approved: true, outcome: "Failed: Nothing changed on X-1: Transition id 99 is not valid for this issue.", failed: true });
+  assert.equal(q.turn("Q-02", "T-3", 1, { yield: { ...propose, args: { key: "X-1", transitionId: "31" } } }), true);
+  // A new proposal with its own gate: nothing runs until the person approves it too.
+  assert.deepEqual([q.action("A-2").status, q.action("A-2").args], ["proposed", { key: "X-1", transitionId: "31" }]);
+  assert.equal(q.action("A-1").status, "failed");
+  assert.equal(q.begin("A-2", "a2"), null);
+  assert.notEqual(q.jobById("J-1")!.agent!.waitingSince, null);
+});
+
+test("a job whose changes keep being turned down stops at its step limit", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  let claimed = { task: { id: "T-1" }, agent: { stepsLeft: 7 } };
+  // The first step and seven proposals' continuations are the eight steps a job may have.
+  for (let n = 1; n <= 7; n++) {
+    assert.equal(q.turn("Q-02", claimed.task.id, 1, { yield: { ...propose, args: { key: "X-1", transitionId: String(n) } } }), true, `proposal ${n}`);
+    q.decide(`A-${n}`, true);
+    q.begin(`A-${n}`, `a${n}`);
+    q.end(`A-${n}`, `a${n}`, false, "Transition is not valid.");
+    const next = q.claim("Q-02");
+    claimed = { task: next.task!, agent: next.agent! };
+  }
+  // The board is told it has no step left, so its prompt no longer offers a proposal; one sent anyway ends the job.
+  assert.equal(claimed.agent.stepsLeft, 0);
+  assert.equal(q.turn("Q-02", claimed.task.id, 1, { yield: { ...propose, args: { key: "X-1", transitionId: "8" } } }), false);
+  assert.equal(q.jobById("J-1")!.agent!.error, "It needed more than 8 steps.");
+  assert.equal(q.queue.state().actions.length, 7);
+});
+
 test("a person who changes their mind after a yes, before the write begins, stops it", () => {
   const q = testQueue();
   q.submit();

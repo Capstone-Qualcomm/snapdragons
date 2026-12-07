@@ -97,10 +97,30 @@ test("a continuation after a write hears whether the person approved it and what
   const decision = { tool: "slack.send", args: { id: "C1:2", text: "On it" } };
   const approved = buildMessages(context({ decision: { ...decision, approved: true, outcome: "Done: sent." } }), [], MANIFEST, { lastTurn: false })[1].content;
   assert.match(approved, /You proposed slack\.send with these arguments:\n<data from="proposal">\n\{"id":"C1:2","text":"On it"\}\n<\/data>\nThe person approved it\. What happened:\n<data tool="slack\.send">\nDone: sent\.\n<\/data>/);
+  assert.match(approved, /<\/data>\nIt was done, so do not propose it again\./);
+  assert.ok(!approved.includes("corrected arguments"), "a change that was made is never offered again");
   const rejected = buildMessages(context({ decision: { ...decision, approved: false, outcome: "The person said no." } }), [], MANIFEST, { lastTurn: false })[1].content;
   assert.match(rejected, /The person said no, so nothing was changed\. Do not propose it again/);
-  const uncertain = buildMessages(context({ decision: { ...decision, approved: true, outcome: "Unknown: check the app before trying again." } }), [], MANIFEST, { lastTurn: false })[1].content;
-  assert.match(uncertain, /<data tool="slack\.send">\nUnknown: check the app before trying again\.\n<\/data>\n.*if it failed or the result is unclear, say so rather than proposing it again/);
+});
+
+test("a continuation after an approved write the app turned down may propose it again, corrected, and never the same", () => {
+  const outcome = "Failed: not_in_channel";
+  const decision = { tool: "slack.send", args: { id: "C1:2", text: "On it" }, approved: true, outcome, failed: true as const };
+  const brief = buildMessages(context({ decision }), [], MANIFEST, { lastTurn: false })[1].content;
+  assert.ok(brief.includes(`The person approved it, but it failed. Nothing in it was done unless what came back says a part was. What came back:\n<data tool="slack.send">\n${outcome}\n</data>\n`));
+  const after = brief.slice(brief.indexOf(`${outcome}\n</data>`));
+  assert.match(after, /you may propose it again with corrected arguments, leaving out any part that was done; the person approves it again\. Never propose arguments you have already proposed\./);
+
+  // With no step left for another proposal it is not offered, and the person is told what to change instead.
+  const spent = buildMessages(context({ decision, stepsLeft: 0 }), [], MANIFEST, { lastTurn: false })[1].content;
+  assert.ok(!spent.includes('"type":"propose"'));
+  assert.ok(!spent.includes("corrected arguments"));
+  assert.match(spent, /tell the person what went wrong and what to change when they ask again\.$/m);
+
+  // A write that may or may not have been made is never offered again, whatever came back.
+  const unsure = buildMessages(context({ decision: { ...decision, outcome: "Unknown: check the app before trying again.", failed: undefined, unknown: true } }), [], MANIFEST, { lastTurn: false })[1].content;
+  assert.ok(!unsure.includes("corrected arguments"));
+  assert.match(unsure, /Do not propose it again, since it may already be done\./);
 });
 
 test("a continuation after a write with no clear answer is told it may have been done, not to propose it again, and to send the person to check", () => {

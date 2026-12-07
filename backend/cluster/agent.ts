@@ -136,9 +136,10 @@ export type ActionRecord = {
 };
 
 // What a step waited on before it ran: its parts' answers, or the person's decision on a write and
-// what came of it. unknown is set when the write may or may not have been made.
+// what came of it. unknown is set when the write may or may not have been made, failed when the app
+// or the gateway's checks turned it down.
 export type PartAnswer = { label: string; goal: string; answer: string };
-export type Decision = { tool: string; args: Record<string, Json>; approved: boolean; outcome: string; unknown?: true };
+export type Decision = { tool: string; args: Record<string, Json>; approved: boolean; outcome: string; unknown?: true; failed?: true };
 
 // What a board is given with an agent step it claims: everything it needs to write the prompt.
 export type AgentContext = {

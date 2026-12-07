@@ -139,7 +139,7 @@ function outcomeOf(record: ActionRecord): string {
 
 // What a step was told about the write it waited on.
 function decisionOf(record: ActionRecord): Decision {
-  return { tool: record.tool, args: record.args, approved: record.status !== "rejected", outcome: outcomeOf(record), ...(record.status === "uncertain" && { unknown: true as const }) };
+  return { tool: record.tool, args: record.args, approved: record.status !== "rejected", outcome: outcomeOf(record), ...(record.status === "uncertain" && { unknown: true as const }), ...(record.status === "failed" && { failed: true as const }) };
 }
 
 export function createAgentQueue({ data, log, workersFor, finishRun, nodesOf }: AgentSeam) {
