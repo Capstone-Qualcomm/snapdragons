@@ -115,7 +115,8 @@ test("passes on what Slack said, with a status that says whether to reconnect, c
   const cases: Array<[Record<string, unknown> | "unreachable", number, RegExp]> = [
     [{ ok: false, error: "token_revoked" }, 401, /Reconnect Slack/],
     [{ ok: false, error: "ratelimited" }, 429, /Try again in a minute/],
-    [{ ok: false, error: "missing_scope" }, 403, /permission/],
+    [{ ok: false, error: "missing_scope" }, 403, /^Slack has not given this app the permission it needs for this\.$/],
+    [{ ok: false, error: "missing_scope", needed: "channels:history" }, 403, /^Slack has not given this app the permission it needs for this\. It needs channels:history\.$/],
     [{ ok: false, error: "not_in_channel" }, 403, /not a member of that channel/],
     [{ ok: false, error: "invalid_arguments" }, 400, /Slack refused the request \(invalid_arguments\)/],
     [{ ok: false, error: "internal_error" }, 502, /Slack failed \(internal_error\)/],

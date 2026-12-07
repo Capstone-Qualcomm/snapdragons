@@ -43,7 +43,7 @@ const refusals: Record<string, [number, string]> = {
   is_archived: [403, "That channel is archived, so nothing can be posted there."],
   restricted_action: [403, "Your workspace does not let you post there."],
   cannot_reply_to_message: [400, "That message cannot have thread replies."],
-  missing_scope: [403, "Slack has not given this app the permission that needs."],
+  missing_scope: [403, "Slack has not given this app the permission it needs for this."],
   ratelimited: [429, "Slack is limiting requests right now. Try again in a minute."],
 };
 
@@ -78,7 +78,9 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
       if (signedOut.includes(code)) throw new SlackError("Slack authorization expired. Reconnect Slack.", 401);
       if (failed.includes(code)) throw new SlackError(`Slack failed (${code}).`, 502);
       const [status, words] = refusals[code] ?? [400, `Slack refused the request (${code}).`];
-      throw new SlackError(words, status);
+      // Slack names the permission it wanted, when it says.
+      const needed = code === "missing_scope" && typeof result.needed === "string" && result.needed ? ` It needs ${result.needed.slice(0, 100)}.` : "";
+      throw new SlackError(words + needed, status);
     }
     return result;
   }
