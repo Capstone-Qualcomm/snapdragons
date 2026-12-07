@@ -349,6 +349,14 @@ const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; bo
     answer: { id: "1f2e3d4c-5b6a-4789-8abc-def012345678", url: "https://notion.so/x", added: 1 },
     text: "Added the text to the end of the Notion page: https://notion.so/x",
   },
+  {
+    tool: "notion.comment",
+    args: { id: "1f2e3d4c-5b6a-4789-8abc-def012345678", text: "Nice." },
+    path: "/api/notion/pages/1f2e3d4c-5b6a-4789-8abc-def012345678/comments",
+    body: { text: "Nice." },
+    answer: { id: "c1", url: "https://notion.so/x" },
+    text: "Commented on the Notion page: https://notion.so/x",
+  },
 ];
 
 for (const write of WRITES) {

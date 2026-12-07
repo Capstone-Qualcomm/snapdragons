@@ -106,6 +106,7 @@ test("Notion tools refuse ids and links that are not Notion's, without asking th
     ["notion.create_page", { parent: "root", parentKind: "page", title: "T" }, /parent must be a Notion page or database id/],
     ["notion.create_page", { parent: PAGE, parentKind: "workspace", title: "T" }, /parentKind must be one of: page, database/],
     ["notion.create_page", { parent: PAGE, parentKind: "page", title: "   " }, /title must be 1 to 2,000 characters/],
+    ["notion.comment", { id: PAGE, text: "x".repeat(65_537) }, /text must be at most 65,536 characters/],
   ];
   for (const [name, args, error] of cases) {
     const result = await source.run(name, args);
@@ -168,10 +169,17 @@ test("a Notion write with no clear answer says it may have been made", async () 
   const error = "Notion did not confirm the change, so the change may or may not have been made. Check Notion before trying again.";
   assert.deepEqual(await notion(502, { error }).run("notion.create_page", { parent: PAGE, parentKind: "page", title: "Retro" }), { ok: null, text: `Whether the Notion page "Retro" was created is unknown: check Notion. ${error}` });
   assert.deepEqual(await notion(502, { error }).run("notion.append", { id: PAGE, text: "More" }), { ok: null, text: `Whether the text was added to the Notion page is unknown: check Notion. ${error}` });
+  assert.deepEqual(await notion(502, { error }).run("notion.comment", { id: PAGE, text: "Nice" }), { ok: null, text: `Whether the comment was posted on the Notion page is unknown: check Notion. ${error}` });
 });
 
 test("notion.append sends the text and names the page", async () => {
   const source = notion(200, { id: PAGE, url: "https://www.notion.so/1f2e3d4c5b6a47898abcdef012345678", added: 1 });
   assert.deepEqual(await source.run("notion.append", { id: PAGE, text: "[ ] Book the room" }), { ok: true, text: "Added the text to the end of the Notion page: https://www.notion.so/1f2e3d4c5b6a47898abcdef012345678" });
   assert.deepEqual(await source.asked(), [{ method: "POST", path: `/api/notion/pages/${PAGE}/append`, body: { text: "[ ] Book the room" } }]);
+});
+
+test("notion.comment sends the comment and names the page", async () => {
+  const source = notion(201, { id: "comment-1", url: "https://www.notion.so/1f2e3d4c5b6a47898abcdef012345678" });
+  assert.deepEqual(await source.run("notion.comment", { id: PAGE, text: "Looks good" }), { ok: true, text: "Commented on the Notion page: https://www.notion.so/1f2e3d4c5b6a47898abcdef012345678" });
+  assert.deepEqual(await source.asked(), [{ method: "POST", path: `/api/notion/pages/${PAGE}/comments`, body: { text: "Looks good" } }]);
 });

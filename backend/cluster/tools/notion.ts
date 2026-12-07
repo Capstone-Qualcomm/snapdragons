@@ -127,4 +127,21 @@ export const NOTION_TOOLS: Tool[] = [
       return `Added the text to the end of the Notion page: ${added.url}`;
     },
   },
+  {
+    name: "notion.comment",
+    source: "notion",
+    write: true,
+    description: "Comment on a Notion page, as plain text. Notion may not allow this app to comment: then nothing is posted and the answer says so.",
+    params: {
+      id: pageParam,
+      text: { type: "string", description: "The comment." },
+    },
+    required: ["id", "text"],
+    check: textWithin("text"),
+    async run(args, ctx) {
+      const id = notionId(args.id, PAGE_ID);
+      const comment = await send(ctx, "notion", `/api/notion/pages/${id}/comments`, { text: args.text }, "Whether the comment was posted on the Notion page is unknown");
+      return `Commented on the Notion page: ${comment.url}`;
+    },
+  },
 ];
