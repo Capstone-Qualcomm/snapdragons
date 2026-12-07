@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { run } from "./testing.ts";
+import { runTool } from "../agentTools.ts";
+import { fakeSource, run } from "./testing.ts";
 
 // The common cases (what each tool asks for, what a write sends, refusals, unknown outcomes and
 // reading on) are in agentTools.test.ts. These are the GitHub-only ones.
@@ -25,4 +26,69 @@ test("github.search passes on GitHub's words for a query it will not run, and re
   assert.deepEqual({ ok: refused.ok, text: refused.text }, { ok: false, text: "GitHub refused to search issues and pull requests: Validation Failed: Query must include 'is:issue' or 'is:pull-request'" });
   const blank = await run("github.search", { query: "  " }, 200, { results: [] });
   assert.deepEqual([blank.ok, blank.text, blank.seen.length], [false, "query must be 1 to 1,000 characters.", 0]);
+});
+
+const pull = {
+  ...result("acme/api", 7, { kind: "pull_request", title: "Retry webhooks", draft: true, assignees: ["sam"], comments: 3, url: "https://github.com/acme/api/pull/7" }),
+  body: "Retries failed webhooks.", stateReason: null, milestone: null, createdAt: "2026-11-27T08:00:00Z", closedAt: null,
+  thread: [{ author: "sam", createdAt: "2026-11-28T07:00:00Z", body: "Why three?" }, { author: null, createdAt: "2026-11-28T07:30:00Z", body: "Good question" }],
+  pullRequest: {
+    merged: false, mergedAt: null, base: "main", head: "dana:retry", requestedReviewers: ["sam"], requestedTeams: ["Platform"], additions: 40, deletions: 2, changedFiles: 101,
+    reviews: [{ author: "lee", state: "CHANGES_REQUESTED", body: "Add a test", submittedAt: "2026-11-28T07:45:00Z" }, { author: "sam", state: "COMMENTED", body: "", submittedAt: "2026-11-28T07:50:00Z" }],
+    files: [{ filename: "src/hooks.ts", status: "modified", additions: 38, deletions: 2, previousFilename: null }, { filename: "src/retry.ts", status: "renamed", additions: 2, deletions: 0, previousFilename: "src/again.ts" }],
+  },
+};
+
+test("github.item reads a pull request from any link under it, with its branches, reviews, files and what is not shown", async () => {
+  const { text, seen } = await run("github.item", { url: "https://github.com/acme/api/pull/7/files?diff=split" }, 200, pull);
+  assert.equal(seen[0].path, "/api/github/repos/acme/api/issues/7");
+  assert.equal(text, [
+    "acme/api#7 [pull request, open, draft] Retry webhooks",
+    "https://github.com/acme/api/pull/7",
+    "By dana, created 2026-11-27 08:00 UTC, updated 2026-12-01 10:00 UTC",
+    "Assigned to sam | labels none | milestone none",
+    "Merges dana:retry into main; not merged. 40 lines added and 2 removed in 101 files.",
+    "Review requested from sam, team Platform",
+    "2 reviews:",
+    "  lee, 2026-11-28 07:45 UTC: requested changes: Add a test",
+    "  sam, 2026-11-28 07:50 UTC: commented",
+    "2 changed files:",
+    "  src/hooks.ts (modified, +38 -2)",
+    "  src/retry.ts (renamed from src/again.ts, +2 -0)",
+    "  …and 99 more files not shown.",
+    "",
+    "Description:",
+    "Retries failed webhooks.",
+    "",
+    "2 comments:",
+    "sam, 2026-11-28 07:00 UTC: Why three?",
+    "a deleted account, 2026-11-28 07:30 UTC: Good question",
+    "(These are the first 2 of 3 comments.)",
+  ].join("\n"));
+});
+
+test("github.item says when the app may not read a pull request's details", async () => {
+  const error = "This app is not allowed to load the pull request there: its GitHub App permissions, or the repositories it is installed on, do not cover it.";
+  assert.deepEqual((await run("github.item", { repository: "acme/api", number: 7 }, 403, { error })).text, error);
+});
+
+test("an issue's repository and number, or its link, never point a GitHub tool anywhere else", async () => {
+  const source = await fakeSource(200, pull);
+  const cases: Array<[string, Record<string, unknown>, RegExp]> = [
+    ["github.item", {}, /Give repository and number, or the item's url/],
+    ["github.item", { repository: "acme/api" }, /Give repository and number/],
+    ["github.item", { url: "https://github.com/acme/api/issues/7", number: 7 }, /not both/],
+    ["github.item", { url: "https://evil.example/acme/api/issues/7" }, /github\.com issue or pull request link/],
+    ["github.item", { url: "https://github.com/acme/api/commit/7" }, /github\.com issue or pull request link/],
+    ["github.item", { url: "https://github.com/acme/../issues/7" }, /owner\/name/],
+    ["github.item", { url: "http://github.com/acme/api/issues/7" }, /github\.com issue or pull request link/],
+    ["github.item", { repository: "acme/api?x=1", number: 7 }, /owner\/name/],
+    ["github.item", { repository: "acme/api", number: 0 }, /number must be/],
+  ];
+  for (const [name, args, error] of cases) {
+    const outcome = await runTool(name, args as never, source.ctx);
+    assert.equal(outcome.ok, false, `${name} ${JSON.stringify(args)}`);
+    assert.match(outcome.text, error, `${name} ${JSON.stringify(args)}`);
+  }
+  assert.deepEqual(source.seen, []);
 });

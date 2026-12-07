@@ -1,15 +1,76 @@
-import { call, count, entries, listIn, paged, send, snip, textWithin, when } from "./shared.ts";
-import type { Tool } from "./shared.ts";
+import { call, count, entries, listed, listIn, oneLine, paged, part, send, snip, textWithin, when } from "./shared.ts";
+import type { Json, Tool } from "./shared.ts";
 
 // GitHub names have no slashes, and a repository cannot be called "." or "..", which a URL would read as a step up.
-const OWNER = /^[A-Za-z0-9-]{1,39}$/;
+const OWNER = /^[A-Za-z0-9_-]{1,100}$/;
 const REPO = /^(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;
+// The path of an issue or pull request page, or of any page under it (like a pull request's files).
+const ITEM_PATH = /^\/([^/]+)\/([^/]+)\/(?:issues|pull)\/(\d{1,10})(?:\/.*)?$/;
 
 type GitHubItem = { kind: string; repository: string; number: number; title: string; updatedAt: string; url: string };
 type Summary = GitHubItem & { state: string; draft: boolean; author: string | null; assignees: string[]; labels: string[]; comments: number };
+type Whole = Summary & {
+  body: string;
+  stateReason: string | null;
+  milestone: string | null;
+  createdAt: string;
+  closedAt: string | null;
+  thread: Array<{ author: string | null; createdAt: string; body: string }>;
+  pullRequest: {
+    merged: boolean;
+    mergedAt: string | null;
+    base: string;
+    head: string;
+    requestedReviewers: string[];
+    requestedTeams: string[];
+    additions: number;
+    deletions: number;
+    changedFiles: number;
+    reviews: Array<{ author: string | null; state: string; body: string; submittedAt: string | null }>;
+    files: Array<{ filename: string; status: string; additions: number; deletions: number; previousFilename: string | null }>;
+  } | null;
+};
+// Which issue or pull request a tool is given: repository and number, or its link.
+const itemParams = {
+  repository: { type: "string", description: "The repository as owner/name, like the part before # in acme/api#7." },
+  number: { type: "number", description: "The issue or pull request number, like the 7 in acme/api#7." },
+  url: { type: "string", description: "Instead of repository and number: the item's github.com link, like https://github.com/acme/api/pull/7." },
+} as const;
+
+// The item's backend path and its name, like acme/api#7, or why the arguments do not name one.
+function itemIn(args: Record<string, Json>): { path: string; name: string } | string {
+  let owner: string, repo: string, number: unknown;
+  if (args.url !== undefined) {
+    if (args.repository !== undefined || args.number !== undefined) return "Give either url, or repository and number, not both.";
+    // Read as a browser would, so a link like .../issues/7/../../x names the page it really opens.
+    const url = URL.canParse(String(args.url)) ? new URL(String(args.url)) : null;
+    const match = url?.protocol === "https:" && url.host === "github.com" ? url.pathname.match(ITEM_PATH) : null;
+    if (!match) return "url must be a github.com issue or pull request link, like https://github.com/owner/name/issues/7.";
+    [, owner, repo] = match;
+    number = Number(match[3]);
+  } else {
+    if (args.repository === undefined || args.number === undefined) return "Give repository and number, or the item's url.";
+    const parts = String(args.repository).split("/");
+    if (parts.length !== 2) return "repository must be owner/name, like acme/api.";
+    [owner, repo] = parts;
+    number = args.number;
+  }
+  if (!OWNER.test(owner) || !REPO.test(repo)) return "repository must be owner/name, like acme/api.";
+  if (!Number.isInteger(number) || (number as number) < 1) return "number must be an issue or pull request number, like 7.";
+  return { path: `/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${number}`, name: `${owner}/${repo}#${number}` };
+}
+
+// The item a tool runs on. A write's check has already refused arguments that name none.
+function item(args: Record<string, Json>): { path: string; name: string } {
+  const found = itemIn(args);
+  if (typeof found === "string") throw new Error(found);
+  return found;
+}
 
 const kindOf = (item: { kind: string }) => (item.kind === "pull_request" ? "pull request" : "issue");
 const who = (login: string | null) => login ?? "a deleted account";
+const people = (logins: string[]) => (logins.length ? logins.join(", ") : "nobody");
+
 // Kind and state, like "pull request, open, draft" or "issue, closed as not_planned".
 function status(item: Summary & { stateReason?: string | null }): string {
   const reason = item.state === "closed" && item.stateReason && item.stateReason !== "completed" ? ` as ${item.stateReason}` : "";
@@ -22,17 +83,46 @@ function searchLine(result: Summary): string {
   return `${result.repository}#${result.number} [${status(result)}] ${snip(result.title, 200)} | by ${who(result.author)}${assigned}${labels} | ${result.comments} comments | updated ${when(result.updatedAt)} | ${result.url}`;
 }
 
+const REVIEW_STATES: Record<string, string> = { APPROVED: "approved", CHANGES_REQUESTED: "requested changes", COMMENTED: "commented", DISMISSED: "review dismissed", PENDING: "review not yet submitted" };
+
+// One issue or pull request as text: its head, the pull request's branches, reviews and files, then
+// the description and the comments.
+function wholeText(item: Whole): string {
+  const pull = item.pullRequest;
+  const dates = [`created ${when(item.createdAt)}`, `updated ${when(item.updatedAt)}`, ...(item.closedAt ? [`closed ${when(item.closedAt)}`] : [])];
+  const lines = [
+    `${item.repository}#${item.number} [${status(item)}] ${oneLine(item.title)}`,
+    item.url,
+    `By ${who(item.author)}, ${dates.join(", ")}`,
+    `Assigned to ${people(item.assignees)} | labels ${item.labels.length ? item.labels.join(", ") : "none"} | milestone ${item.milestone ?? "none"}`,
+  ];
+  if (pull) {
+    const merged = pull.merged ? `merged ${when(pull.mergedAt)}` : "not merged";
+    const reviewers = [...pull.requestedReviewers, ...pull.requestedTeams.map((team) => `team ${team}`)];
+    lines.push(
+      `Merges ${pull.head} into ${pull.base}; ${merged}. ${count(pull.additions)} lines added and ${count(pull.deletions)} removed in ${count(pull.changedFiles)} files.`,
+      `Review requested from ${people(reviewers)}`,
+      listed(pull.reviews, (review) => `  ${who(review.author)}, ${review.submittedAt ? when(review.submittedAt) : "not submitted"}: ${REVIEW_STATES[review.state] ?? review.state.toLowerCase()}${review.body.trim() ? `: ${oneLine(review.body)}` : ""}`, "reviews"),
+      `${listed(pull.files, (file) => `  ${file.filename} (${file.status}${file.previousFilename ? ` from ${file.previousFilename}` : ""}, +${file.additions} -${file.deletions})`, "changed files")}${pull.changedFiles > pull.files.length ? `\n  …and ${count(pull.changedFiles - pull.files.length)} more files not shown.` : ""}`,
+    );
+  }
+  lines.push("", "Description:", item.body.trim() || "(none)", "");
+  const comments = listed(item.thread, (comment) => `${who(comment.author)}, ${when(comment.createdAt)}: ${oneLine(comment.body)}`, "comments");
+  lines.push(item.comments > item.thread.length ? `${comments}\n(These are the first ${count(item.thread.length)} of ${count(item.comments)} comments.)` : comments);
+  return lines.join("\n");
+}
+
 export const GITHUB_TOOLS: Tool[] = [
   paged("items", {
     name: "github.my_issues",
     source: "github",
     write: false,
-    description: "Open GitHub issues and pull requests assigned to you: repository, number, kind, title, last update and link. Use the repository (owner/name) and number with github.comment.",
+    description: "Open GitHub issues and pull requests assigned to you: repository, number, kind, title, last update and link. Use the repository (owner/name) and number with github.item to read one whole, or github.comment.",
     params: {},
     required: [],
     async run(args, ctx) {
       const items = listIn<GitHubItem>(await call(ctx, "github", "/api/github/issues"), "issues", "github");
-      return entries(items, (item) => `${item.repository}#${item.number} [${item.kind === "pull_request" ? "pull request" : "issue"}] ${snip(item.title, 200)} | updated ${when(item.updatedAt)} | ${item.url}`, "open GitHub issues and pull requests", args.skip);
+      return entries(items, (item) => `${item.repository}#${item.number} [${kindOf(item)}] ${snip(item.title, 200)} | updated ${when(item.updatedAt)} | ${item.url}`, "open GitHub issues and pull requests", args.skip);
     },
   }),
   paged("items", {
@@ -51,6 +141,18 @@ export const GITHUB_TOOLS: Tool[] = [
       const of = total > results.length ? `, the first ${count(results.length)} of ${count(total)} GitHub has` : "";
       const partial = found.incomplete === true ? " (GitHub stopped the search early, so some may be missing)" : "";
       return entries(results, searchLine, `GitHub matches${of}${partial}`, args.skip);
+    },
+  }),
+  paged("characters", {
+    name: "github.item",
+    source: "github",
+    write: false,
+    description: "Read one GitHub issue or pull request whole: title, state, author, dates, assignees, labels, milestone, description and comments. For a pull request also its branches, whether and when it was merged, draft, requested reviewers, reviews and changed files (names and line counts, not the changes). Comments, reviews and files are each the first 100. Give repository and number (from github.search or github.my_issues), or the item's github.com link.",
+    params: itemParams,
+    required: [],
+    async run(args, ctx) {
+      const { path } = item(args);
+      return part(wholeText((await call(ctx, "github", path)) as unknown as Whole), args.skip);
     },
   }),
   {

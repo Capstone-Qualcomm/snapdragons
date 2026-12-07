@@ -73,6 +73,17 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "1 GitHub matches:\nacme/api#7 [pull request, merged] Retry webhooks | by dana | assigned sam | labels infra | 2 comments | updated 2026-11-28 08:00 UTC | https://github.com/acme/api/pull/7",
   },
   {
+    tool: "github.item",
+    args: { url: "https://github.com/acme/api/issues/12" },
+    path: "/api/github/repos/acme/api/issues/12",
+    answer: {
+      repository: "acme/api", number: 12, kind: "issue", title: "Webhooks drop", state: "closed", stateReason: "not_planned", draft: false, author: "dana", assignees: [], labels: ["bug"], comments: 1,
+      milestone: "December", createdAt: "2026-11-27T08:00:00Z", updatedAt: "2026-11-28T08:00:00Z", closedAt: "2026-11-28T08:00:00Z", url: "https://github.com/acme/api/issues/12",
+      body: "They drop\nunder load.", thread: [{ author: "sam", createdAt: "2026-11-28T07:00:00Z", body: "Seen it   too." }], pullRequest: null,
+    },
+    text: "acme/api#12 [issue, closed as not_planned] Webhooks drop\nhttps://github.com/acme/api/issues/12\nBy dana, created 2026-11-27 08:00 UTC, updated 2026-11-28 08:00 UTC, closed 2026-11-28 08:00 UTC\nAssigned to nobody | labels bug | milestone December\n\nDescription:\nThey drop\nunder load.\n\n1 comments:\nsam, 2026-11-28 07:00 UTC: Seen it too.",
+  },
+  {
     tool: "slack.messages",
     args: {},
     path: "/api/slack/messages",
@@ -368,6 +379,12 @@ const TEXTS: Array<{ tool: string; args: Record<string, Json>; answer: unknown; 
     // A page keeps its own line breaks, and has a run with no break or space to cut at.
     const content = Array.from({ length: 120 }, (_, index) => (index === 60 ? "z".repeat(5000) : words(index))).join("\n");
     return { tool: "notion.page", args: { id: "1f2e3d4c-5b6a-4789-8abc-def012345678" }, answer: { id: "x", title: "Plan", updatedAt: SENT, content }, full: `Plan (edited 2026-11-29 09:30 UTC)\n${content}` };
+  })(),
+  (() => {
+    const thread = Array.from({ length: 80 }, (_, index) => ({ author: `P${index}`, createdAt: SENT, body: words(index) }));
+    const answer = { repository: "acme/api", number: 12, kind: "issue", title: "Long talk", state: "open", stateReason: null, draft: false, author: "dana", assignees: [], labels: [], comments: 80, milestone: null, createdAt: SENT, updatedAt: SENT, closedAt: null, url: "https://github.com/acme/api/issues/12", body: "", thread, pullRequest: null };
+    const head = ["acme/api#12 [issue, open] Long talk", "https://github.com/acme/api/issues/12", "By dana, created 2026-11-29 09:30 UTC, updated 2026-11-29 09:30 UTC", "Assigned to nobody | labels none | milestone none", "", "Description:", "(none)", "", "80 comments:"];
+    return { tool: "github.item", args: { repository: "acme/api", number: 12 }, answer, full: [...head, ...thread.map((comment) => `${comment.author}, 2026-11-29 09:30 UTC: ${comment.body}`)].join("\n") };
   })(),
   (() => {
     const messages = Array.from({ length: 80 }, (_, index) => ({ id: `${index}.1`, from: `P${index}`, sentAt: SENT, text: words(index) }));
