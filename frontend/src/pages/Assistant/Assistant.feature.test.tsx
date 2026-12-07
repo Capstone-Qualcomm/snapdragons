@@ -710,7 +710,7 @@ describe("Assistant: agent jobs", () => {
     expect(within(card).getByText("Why: Maya asked for an update on the bug.")).toBeTruthy();
     const values = [...within(card).getByLabelText("What will be sent").querySelectorAll("dd")].map((dd) => dd.textContent);
     expect(values).toEqual(["team/app", "15", COMMENT]);
-    expect([...within(card).getByLabelText("What will be sent").querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["Repository", "Issue or pull request number", "Comment"]);
+    expect([...within(card).getByLabelText("What will be sent").querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["Repository, or the issue or pull request's link", "Issue or pull request number", "Comment"]);
     expect(document.querySelector("script")).toBeNull();
     expect(narration()).toBe("Waiting for your approval");
     expect(screen.getByRole("list", { name: "Plan" }).querySelector("[aria-current=step]")?.textContent).toBe("Approve");
@@ -740,14 +740,21 @@ describe("Assistant: agent jobs", () => {
     expect(decisions()).toHaveLength(1);
   });
 
-  it("says in words what a Slack message's id is for", async () => {
+  // One change for each app, with every argument labelled in words.
+  it.each([
+    ["jira.update_issue", "Change a Jira issue", { key: "https://acme.atlassian.net/browse/APP-12", priority: "High", dueDate: "2026-12-18" }, ["Jira issue", "Priority", "Due date"]],
+    ["github.create_issue", "Create a GitHub issue", { repository: "team/app", title: "Login fails on Safari", body: "Steps below.", assignees: ["octocat"] }, ["Repository", "Title", "Description", "Assign to (GitHub logins)"]],
+    ["slack.send", "Send a Slack message", { id: "https://acme.slack.com/archives/C0123ABC/p1712345678000100", text: "On it." }, ["Where to post (a Slack conversation or message, by id or link)", "Message"]],
+    ["outlook.forward", "Forward an email", { id: "AAMkAD=", to: ["lee@example.com"], comment: "FYI" }, ["Email to forward (id or link)", "Forward to", "Note above the forwarded email"]],
+    ["teams.send", "Send a Teams message", { chat: "19:abc@thread.v2", text: "Running late." }, ["Teams chat (id or link)", "Message"]],
+    ["notion.create_page", "Create a Notion page", { parent: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", parentKind: "page", title: "Ship v2" }, ["Notion page or database it goes in (id or link)", "Under a", "Title"]],
+  ])("labels every argument of %s in words", async (tool, title, args, labels) => {
     state = waitingState();
-    detail = waitingDetail(proposal({ tool: "slack.send", args: { id: "D0ANA:1796717400.000100", text: "Thursday." } }));
+    detail = waitingDetail(proposal({ tool, args }));
     open();
-    const card = await screen.findByRole("region", { name: "Send a Slack message" });
+    const card = await screen.findByRole("region", { name: title });
     const fields = within(card).getByLabelText("What will be sent");
-    expect([...fields.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["Slack conversation (by the id of a message in it)", "Message"]);
-    expect([...fields.querySelectorAll("dd")].map((dd) => dd.textContent)).toEqual(["D0ANA:1796717400.000100", "Thursday."]);
+    expect([...fields.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(labels);
   });
 
   it("says a Jira estimate will be removed rather than showing null", async () => {

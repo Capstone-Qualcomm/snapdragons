@@ -188,15 +188,55 @@ const TOOL_WORDS: Record<string, string> = {
 // A tool the page does not know yet still reads as its own name.
 export const toolWords = (tool: string) => TOOL_WORDS[tool] ?? tool;
 
-// What each argument of a write is, as the approval card labels it. A Slack or Teams write goes to the
-// conversation of the message it names. An argument the page does not know shows its own name.
+// What each argument of a write is, as the approval card labels it: what the value is to the person
+// approving, not the argument's name. Most items can be named by an id or by their link. A Teams write
+// given a message goes to that message's chat. An argument the page does not know shows its own name.
+const GITHUB_ITEM = { repository: "Repository, or the issue or pull request's link", number: "Issue or pull request number" };
+const NOTION_PAGE = "Notion page (id or link)";
 const ARG_WORDS: Record<string, Record<string, string>> = {
-  "jira.update_issue": { key: "Jira issue", transitionId: "Status change (transition id)", description: "New description, replacing the old one", storyPointEstimate: "Story points" },
-  "jira.create_issue": { projectKey: "Jira project", summary: "Title", description: "Description", issueType: "Issue type" },
-  "github.comment": { repository: "Repository", number: "Issue or pull request number", body: "Comment" },
-  "slack.send": { id: "Slack conversation (by the id of a message in it)", text: "Message" },
-  "outlook.reply": { id: "Email it replies to (email id)", comment: "Reply" },
-  "teams.send": { id: "Teams chat (by the id of a message in it)", text: "Message" },
+  "jira.update_issue": {
+    key: "Jira issue",
+    transitionId: "Status change (transition id)",
+    summary: "New title",
+    assignee: "Assign to (Jira account id)",
+    priority: "Priority",
+    labels: "Labels, replacing the old ones",
+    dueDate: "Due date",
+    description: "New description, replacing the old one",
+    storyPointEstimate: "Story points",
+  },
+  "jira.create_issue": {
+    projectKey: "Jira project",
+    summary: "Title",
+    description: "Description",
+    issueType: "Issue type",
+    assignee: "Assign to (Jira account id)",
+    labels: "Labels",
+    storyPointEstimate: "Story points",
+    parentKey: "Under the issue",
+  },
+  "jira.comment": { key: "Jira issue", body: "Comment" },
+  "github.comment": { ...GITHUB_ITEM, body: "Comment" },
+  "github.create_issue": { repository: "Repository", title: "Title", body: "Description", labels: "Labels", assignees: "Assign to (GitHub logins)" },
+  "github.update_issue": {
+    ...GITHUB_ITEM,
+    state: "Close or reopen",
+    title: "New title",
+    body: "New description, replacing the old one",
+    labels: "Labels, replacing the old ones",
+    assignees: "Assign to (GitHub logins), replacing who is assigned now",
+  },
+  "slack.send": { id: "Where to post (a Slack conversation or message, by id or link)", text: "Message", thread: "Posted" },
+  "outlook.reply": { id: "Email it replies to (id or link)", comment: "Reply", replyAll: "Sent to" },
+  "outlook.send": { to: "To", cc: "Copy to", subject: "Subject", body: "Message" },
+  "outlook.forward": { id: "Email to forward (id or link)", to: "Forward to", comment: "Note above the forwarded email" },
+  "outlook.delete": { id: "Email to move to Deleted Items (id or link)" },
+  "outlook.mark": { id: "Email (id or link)", read: "Read or unread", flagged: "Flag" },
+  "outlook.move": { id: "Email to move (id or link)", folder: "Move to" },
+  "teams.send": { id: "Teams chat (by the id of a message in it)", chat: "Teams chat (id or link)", text: "Message" },
+  "notion.create_page": { parent: "Notion page or database it goes in (id or link)", parentKind: "Under a", title: "Title", text: "Text" },
+  "notion.append": { id: NOTION_PAGE, text: "Text to add at the end" },
+  "notion.comment": { id: NOTION_PAGE, text: "Comment" },
 };
 
 export const argWords = (tool: string, arg: string) => ARG_WORDS[tool]?.[arg] ?? arg;
