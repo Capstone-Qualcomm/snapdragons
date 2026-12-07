@@ -334,7 +334,7 @@ async function failure(response: Response, doing: string): Promise<Failure> {
   const accepted = response.headers.get("X-Accepted-GitHub-Permissions");
   if (response.status === 403 && (/resource not accessible|insufficient|permission/i.test(message) || accepted)) {
     const required = accepted ? ` GitHub reports the required permission as ${accepted}.` : "";
-    return { status: 403, error: `This app is not allowed to ${doing} there: its GitHub App permissions, or the repositories it is installed on, do not cover it.${required}${said}` };
+    return { status: 403, error: `This app is not allowed to ${doing} there: the GitHub app is not installed on that repository, or its permissions there do not allow it.${required}${said}` };
   }
   if (response.status === 404) {
     return { status: 404, error: `GitHub could not ${doing}: it found no such repository, issue or pull request, or this app cannot see it.${said}` };

@@ -190,13 +190,17 @@ export const GITHUB_TOOLS: Tool[] = [
     name: "github.repos",
     source: "github",
     write: false,
-    description: "The GitHub repositories this app can reach, most recently pushed first: each as owner/name with whether it is private or archived, its default branch, last push, link and description. Use owner/name with github.search (repo:owner/name), github.item or github.comment. Repositories the app is not installed on are not listed and cannot be read.",
+    description: "The GitHub repositories this app can reach, most recently pushed first: each as owner/name with whether it is private or archived, its default branch, last push, link and description. Use owner/name with github.search (repo:owner/name), github.item or github.comment. Repositories the app is not installed on are not listed: public ones can still be read by name, but nothing can be changed there.",
     params: {},
     required: [],
     async run(args, ctx) {
       const found = await call(ctx, "github", "/api/github/repositories");
       const repositories = listIn<Repository>(found, "repositories", "github");
       const total = Number(found.total) || repositories.length;
+      if (!repositories.length) {
+        const login = typeof found.login === "string" ? ` You are ${found.login} on GitHub.` : "";
+        return `The GitHub app is not installed on any repository you can use. It can still read public repositories by name (github.search with repo:owner/name, github.item), but it cannot change anything: creating or commenting on an issue needs the app installed on that repository.${login}`;
+      }
       return entries(repositories, (repository) => {
         const flags = [repository.private ? "private" : "public", ...(repository.archived ? ["archived"] : [])].join(", ");
         const description = repository.description ? `\n  ${snip(repository.description, 200)}` : "";

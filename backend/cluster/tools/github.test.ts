@@ -68,7 +68,7 @@ test("github.item reads a pull request from any link under it, with its branches
 });
 
 test("github.item says when the app may not read a pull request's details", async () => {
-  const error = "This app is not allowed to load the pull request there: its GitHub App permissions, or the repositories it is installed on, do not cover it.";
+  const error = "This app is not allowed to load the pull request there: the GitHub app is not installed on that repository, or its permissions there do not allow it.";
   assert.deepEqual((await run("github.item", { repository: "acme/api", number: 7 }, 403, { error })).text, error);
 });
 
@@ -107,8 +107,8 @@ test("github.repos says when a repository was never pushed, and when the list is
   assert.equal(text, "1 GitHub repositories this app can reach:\nThese are only the most recently pushed 1 of 3: name another with repo:owner/name in github.search.\ndana/notes [public, archived] default branch trunk | never pushed | https://github.com/dana/notes");
 });
 
-test("github.repos with no repositories says so", async () => {
-  assert.equal((await run("github.repos", {}, 200, { login: "dana", total: 0, repositories: [] })).text, "No GitHub repositories this app can reach.");
+test("github.repos installed nowhere says public repositories can still be read, but nothing changed", async () => {
+  assert.equal((await run("github.repos", {}, 200, { login: "dana", total: 0, repositories: [] })).text, "The GitHub app is not installed on any repository you can use. It can still read public repositories by name (github.search with repo:owner/name, github.item), but it cannot change anything: creating or commenting on an issue needs the app installed on that repository. You are dana on GitHub.");
 });
 
 test("github.comment takes an item's link, and gives back the new comment's link", async () => {
@@ -131,7 +131,7 @@ test("github.update_issue sends only the changes given, and says what the issue 
 });
 
 test("github.update_issue passes on GitHub refusing to change a pull request, as nothing done", async () => {
-  const error = "This app is not allowed to change the issue there: its GitHub App permissions, or the repositories it is installed on, do not cover it. GitHub said: Resource not accessible by integration";
+  const error = "This app is not allowed to change the issue there: the GitHub app is not installed on that repository, or its permissions there do not allow it. GitHub said: Resource not accessible by integration";
   const outcome = await run("github.update_issue", { repository: "acme/api", number: 7, state: "closed" }, 403, { error });
   assert.deepEqual({ ok: outcome.ok, text: outcome.text }, { ok: false, text: error });
 });
