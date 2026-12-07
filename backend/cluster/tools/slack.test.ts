@@ -103,8 +103,8 @@ test("slack.history refuses a conversation or time Slack would not take, without
   const cases: Array<[Record<string, Json>, RegExp]> = [
     [{ conversation: "#dev" }, /conversation must be a Slack conversation id/],
     [{ conversation: "C1/../../people" }, /conversation must be a Slack conversation id/],
-    [{ conversation: "C1", before: "yesterday" }, /before must be a date or time like 2026-12-01/],
-    [{ conversation: "C1", after: "2026-13-45" }, /after must be a date or time/],
+    [{ conversation: "C1", before: "yesterday" }, /before must be a date like 2026-12-01 or a time/],
+    [{ conversation: "C1", after: "2026-13-45" }, /after must be a date like 2026-12-01 or a time/],
   ];
   for (const [args, error] of cases) {
     const result = await source.run("slack.history", args);

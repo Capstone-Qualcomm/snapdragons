@@ -1,4 +1,4 @@
-import { call, entries, linkIn, listIn, moreThan, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
+import { call, entries, linkIn, listIn, moreThan, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when, withLink } from "./shared.ts";
 import type { Param } from "../agent.ts";
 import type { Json, Tool } from "./shared.ts";
 
@@ -23,7 +23,6 @@ function notionId(value: Json, what: string): string {
 const PAGE_ID = "id must be a Notion page id or notion.so link, from notion.pages, notion.search or notion.rows.";
 // The page a tool takes, as the model is told to give it.
 const pageParam: Param = { type: "string", description: "A page id from notion.pages, notion.search or notion.rows, or a notion.so link to the page." };
-const link = (url: string | undefined) => (url ? ` | ${url}` : "");
 
 export const NOTION_TOOLS: Tool[] = [
   paged("items", {
@@ -35,7 +34,7 @@ export const NOTION_TOOLS: Tool[] = [
     required: [],
     async run(args, ctx) {
       const pages = listIn<NotionPage>(await call(ctx, "notion", "/api/notion/pages"), "pages", "notion");
-      return entries(pages, (page) => `${page.id} | ${snip(page.title, 200)} | edited ${when(page.updatedAt)}${link(page.url)}`, "Notion pages", args.skip);
+      return entries(pages, (page) => `${page.id} | ${snip(page.title, 200)} | edited ${when(page.updatedAt)}${withLink(page.url)}`, "Notion pages", args.skip);
     },
   }),
   paged("items", {
@@ -50,7 +49,7 @@ export const NOTION_TOOLS: Tool[] = [
       const query = queryIn(args, "query", "words");
       const data = await call(ctx, "notion", `/api/notion/search${query ? `?query=${encodeURIComponent(query)}` : ""}`);
       const found = listIn<NotionFound>(data, "results", "notion");
-      return entries(found, (item) => `${item.id} | ${item.kind} | ${snip(item.title, 200)} | edited ${when(item.updatedAt)}${item.parent ? ` | in ${item.parent}` : ""}${link(item.url)}`, `Notion pages and databases${query ? ` with "${snip(query, 60)}" in the title` : ""}`, args.skip, data.hasMore === true ? [moreThan(found.length, null, "use more words to narrow it")] : []);
+      return entries(found, (item) => `${item.id} | ${item.kind} | ${snip(item.title, 200)} | edited ${when(item.updatedAt)}${item.parent ? ` | in ${item.parent}` : ""}${withLink(item.url)}`, `Notion pages and databases${query ? ` with "${snip(query, 60)}" in the title` : ""}`, args.skip, data.hasMore === true ? [moreThan(found.length, null, "use more words to narrow it")] : []);
     },
   }),
   paged("characters", {
@@ -64,7 +63,7 @@ export const NOTION_TOOLS: Tool[] = [
       const id = notionId(args.id, PAGE_ID);
       const page = (await call(ctx, "notion", `/api/notion/pages/${id}/content`)) as NotionPage;
       const properties = page.properties?.length ? `Properties:\n${page.properties.join("\n")}\n` : "";
-      return part(`${snip(page.title, 200)} (edited ${when(page.updatedAt)})${link(page.url)}\n${page.parent ? `In ${page.parent}\n` : ""}${properties}${page.content || "The page is empty."}`, args.skip);
+      return part(`${snip(page.title, 200)} (edited ${when(page.updatedAt)})${withLink(page.url)}\n${page.parent ? `In ${page.parent}\n` : ""}${properties}${page.content || "The page is empty."}`, args.skip);
     },
   }),
   paged("items", {
@@ -85,7 +84,7 @@ export const NOTION_TOOLS: Tool[] = [
       const rows = listIn<NotionRow>(data, "rows", "notion");
       const otherSources = Array.isArray(data.otherSources) ? data.otherSources as Array<{ id: string; name: string }> : [];
       const others = otherSources.length ? `; the database also holds ${otherSources.map((source) => `"${snip(source.name, 60)}" (id ${source.id})`).join(", ")}` : "";
-      return entries(rows, (row) => [`${row.id} | ${snip(row.title, 200)} | edited ${when(row.updatedAt)}${link(row.url)}`, ...row.properties.map((line) => `  ${snip(line, 300)}`)].join("\n"),
+      return entries(rows, (row) => [`${row.id} | ${snip(row.title, 200)} | edited ${when(row.updatedAt)}${withLink(row.url)}`, ...row.properties.map((line) => `  ${snip(line, 300)}`)].join("\n"),
         `rows in Notion database "${snip(data.title, 100)}"${query ? ` with "${snip(query, 60)}" in the title` : ""}${others}`, args.skip, data.hasMore === true ? [moreThan(rows.length, null, "give a query to narrow them", "most recently edited")] : []);
     },
   }),

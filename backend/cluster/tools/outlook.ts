@@ -1,10 +1,9 @@
-import { call, entries, listed, linkIn, listIn, moreThan, NARROW, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
+import { call, entries, given, listed, linkIn, listIn, moreThan, NARROW, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, timeIn, when, withLink } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 const OUTLOOK_ID = /^[A-Za-z0-9+/=_-]{1,400}$/;
 // The hosts Outlook on the web serves an email's link from.
 const OUTLOOK_HOSTS = ["outlook.office365.com", "outlook.office.com", "outlook.live.com"];
-const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/;
 const MAX_SUBJECT = 255;
 // One address, no display name, as the Outlook backend takes it.
 const ADDRESS = /^[^\s@<>()[\],;:"\\]+@[^\s@<>()[\],;:"\\]+\.[^\s@<>()[\],;:"\\]+$/;
@@ -42,9 +41,8 @@ const people = (names: string[] | undefined, total: number | undefined) => {
 function messageLine(message: OutlookMessage): string {
   const to = message.to?.length ? ` to ${people(message.to, message.toCount)}` : "";
   const state = [message.isRead === false ? "unread" : "", message.hasAttachments ? "has attachments" : ""].filter(Boolean).join(", ");
-  const link = message.url ? ` | ${message.url}` : "";
   const preview = message.preview ? `\n  ${snip(message.preview, 200)}` : "";
-  return `${message.id} | from ${person(message.from, message.fromAddress)}${to} | ${when(message.receivedAt)}${state ? ` | ${state}` : ""} | ${snip(message.subject, 200)}${link}${preview}`;
+  return `${message.id} | from ${person(message.from, message.fromAddress)}${to} | ${when(message.receivedAt)}${state ? ` | ${state}` : ""} | ${snip(message.subject, 200)}${withLink(message.url)}${preview}`;
 }
 
 // The email a write acted on, for its outcome: by its subject when Outlook gave it back.
@@ -101,11 +99,12 @@ export const OUTLOOK_TOOLS: Tool[] = [
     },
     required: ["folder"],
     async run(args, ctx) {
-      if (args.since !== undefined && !DATE.test(String(args.since))) throw new Error("since must be a date like 2026-12-01 or a time like 2026-12-01T09:00:00Z.");
+      if (args.since !== undefined) timeIn(args.since, "since");
       const since = args.since === undefined ? "" : `?since=${encodeURIComponent(String(args.since))}`;
       const data = await call(ctx, "outlook", `/api/outlook/folders/${args.folder}/messages${since}`);
       const noun = `emails in ${FOLDERS[String(args.folder)]}${args.since === undefined ? "" : ` since ${args.since}`}`;
-      return entries(listIn<OutlookMessage>(data, "messages", "outlook"), messageLine, noun, args.skip, data.more === true ? [moreThan(listIn<OutlookMessage>(data, "messages", "outlook").length, null, "give a later since, or find older mail with outlook.search", "newest")] : []);
+      const messages = listIn<OutlookMessage>(data, "messages", "outlook");
+      return entries(messages, messageLine, noun, args.skip, data.more === true ? [moreThan(messages.length, null, "give a later since, or find older mail with outlook.search", "newest")] : []);
     },
   }),
   paged("characters", {
@@ -124,8 +123,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
           message.cc?.length ? `cc ${people(message.cc, message.ccCount)}` : "",
           message.attachments?.length ? `attachments: ${message.attachments.map((name) => snip(name, 100)).join(", ")}` : "",
         ].filter(Boolean).join("; ");
-        const link = message.url ? ` | ${message.url}` : "";
-        return `${message.id} | from ${person(message.from, message.fromAddress)}, ${when(message.receivedAt)}, "${snip(message.subject, 200)}"${link}:${sent ? `\n  ${sent}` : ""}\n  ${oneLine(message.content)}`;
+        return `${message.id} | from ${person(message.from, message.fromAddress)}, ${when(message.receivedAt)}, "${snip(message.subject, 200)}"${withLink(message.url)}:${sent ? `\n  ${sent}` : ""}\n  ${oneLine(message.content)}`;
       }, "emails in that conversation"), args.skip);
     },
   }),
@@ -143,7 +141,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     check: textWithin("comment"),
     async run(args, ctx) {
       const id = emailId(args.id);
-      const body: Record<string, Json> = args.replyAll === undefined ? { comment: args.comment } : { comment: args.comment, replyAll: args.replyAll };
+      const body = given(args, ["comment", "replyAll"]);
       const result = await send(ctx, "outlook", `/api/outlook/messages/${id}/reply`, body, "Whether the reply was sent is unknown");
       const sent = args.replyAll === true ? "Sent the reply to everyone on the email" : "Sent the reply";
       return result.markedRead === false ? `${sent}, but the email could not be marked read.` : `${sent}.`;
@@ -166,7 +164,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
       ?? (!String(args.subject).trim() || String(args.subject).length > MAX_SUBJECT ? `subject must be 1 to ${MAX_SUBJECT} characters.` : null)
       ?? textWithin("body")(args),
     async run(args, ctx) {
-      const email: Record<string, Json> = { to: args.to, subject: args.subject, body: args.body, ...(args.cc === undefined ? {} : { cc: args.cc }) };
+      const email = given(args, ["to", "subject", "body", "cc"]);
       await send(ctx, "outlook", "/api/outlook/send", email, `Whether the email "${snip(args.subject, 100)}" was sent is unknown`);
       const cc = (args.cc as string[] | undefined)?.length ? `, copying ${(args.cc as string[]).join(", ")}` : "";
       return `Sent the email "${snip(args.subject, 100)}" to ${(args.to as string[]).join(", ")}${cc}. Outlook gives a new email no id; the copy is in Sent Items.`;
@@ -186,7 +184,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     check: (args) => addressProblem(args.to, "to", true) ?? textWithin("comment", { blank: true })(args),
     async run(args, ctx) {
       const id = emailId(args.id);
-      const forward: Record<string, Json> = { to: args.to, ...(args.comment === undefined ? {} : { comment: args.comment }) };
+      const forward = given(args, ["to", "comment"]);
       await send(ctx, "outlook", `/api/outlook/messages/${id}/forward`, forward, "Whether the email was forwarded is unknown");
       return outcome(`Forwarded the email to ${(args.to as string[]).join(", ")}`);
     },
@@ -217,8 +215,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     check: (args) => (args.read === undefined && args.flagged === undefined ? "Give at least one change: read or flagged." : null),
     async run(args, ctx) {
       const id = emailId(args.id);
-      const changes: Record<string, Json> = {};
-      for (const field of ["read", "flagged"]) if (args[field] !== undefined) changes[field] = args[field];
+      const changes = given(args, ["read", "flagged"]);
       const marked = await send(ctx, "outlook", `/api/outlook/messages/${id}/mark`, changes, "Whether the email was changed is unknown");
       const done = [
         ...(args.read === undefined ? [] : [args.read ? "read" : "unread"]),

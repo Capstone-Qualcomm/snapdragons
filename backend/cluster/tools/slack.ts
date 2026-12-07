@@ -1,4 +1,4 @@
-import { call, chatLine, count, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when, youAre } from "./shared.ts";
+import { call, chatLine, count, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, timeIn, when, withLink, youAre } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const SLACK_ID = /^[A-Z0-9]{2,20}:\d{1,12}\.\d{1,8}$/;
@@ -25,13 +25,8 @@ function conversationId(value: Json): string {
   return pathId(conversation, CONVERSATION_ID, "conversation must be a Slack conversation id like C0123ABC (or D… for a direct message), or its Slack link.");
 }
 
-// A time the model gives, like 2026-12-01 or 2026-12-01T09:00:00Z, as Slack's seconds since 1970.
-function slackTime(value: Json | undefined, name: string): string | null {
-  if (value === undefined) return null;
-  const ms = typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value) ? Date.parse(value) : Number.NaN;
-  if (Number.isNaN(ms)) throw new Error(`${name} must be a date or time like 2026-12-01 or 2026-12-01T09:00:00Z.`);
-  return String(ms / 1000);
-}
+// A time the model gives, as Slack's seconds since 1970.
+const slackTime = (value: Json | undefined, name: string) => (value === undefined ? null : String(timeIn(value, name) / 1000));
 
 // A message as the Slack backend's reads give it, and as search gives it: threadId is set on a reply,
 // to its thread's first message.
@@ -62,7 +57,7 @@ export const SLACK_TOOLS: Tool[] = [
     required: [],
     async run(args, ctx) {
       const messages = listIn<ChatMessage & { url?: string }>(await call(ctx, "slack", "/api/slack/messages"), "messages", "slack");
-      return entries(messages, (message) => (message.url ? `${chatLine(message)} | ${message.url}` : chatLine(message)), "Slack messages", args.skip);
+      return entries(messages, (message) => `${chatLine(message)}${withLink(message.url)}`, "Slack messages", args.skip);
     },
   }),
   paged("items", {

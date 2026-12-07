@@ -105,6 +105,21 @@ export const youAre = (name: string, idName: string, id: string) => `You are ${n
 // A write's outcome: what was done, to what by its human name, and the link last when there is one.
 export const outcome = (said: string, url?: unknown) => (typeof url === "string" && url ? `${said}: ${url}` : `${said}.`);
 
+// Only the arguments given, so a field left out is left as it is.
+export const given = (args: Record<string, Json>, names: string[]): Record<string, Json> => Object.fromEntries(names.filter((name) => args[name] !== undefined).map((name) => [name, args[name]]));
+
+// A date or time the model wrote, like 2026-12-01 (midnight UTC) or 2026-12-01T09:00:00Z, as
+// milliseconds since 1970. A time needs its zone, so it means the same to every app.
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/;
+export function timeIn(value: Json, name: string): number {
+  const ms = typeof value === "string" && DATE_TIME.test(value) ? Date.parse(value) : Number.NaN;
+  if (Number.isNaN(ms)) throw new Error(`${name} must be a date like 2026-12-01 or a time like 2026-12-01T09:00:00Z.`);
+  return ms;
+}
+
+// An item's link at the end of its line, when it has one.
+export const withLink = (url: unknown) => (typeof url === "string" && url ? ` | ${url}` : "");
+
 // Whitespace folded, for text shown on one line.
 export const oneLine = (value: unknown) => String(value ?? "").replace(/\s+/g, " ").trim();
 

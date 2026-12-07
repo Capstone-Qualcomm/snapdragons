@@ -110,7 +110,7 @@ test("teams.chat refuses what is not a chat, message or Teams link, and a bad ti
     assert.equal(result.ok, false, id);
     assert.match(result.text, refused, id);
   }
-  assert.deepEqual(await source.run("teams.chat", { id: "19:capstone@thread.v2", before: "last week" }), { ok: false, text: "before must be a time like 2026-12-01T09:00:00.000Z, from the last teams.chat result." });
+  assert.deepEqual(await source.run("teams.chat", { id: "19:capstone@thread.v2", before: "last week" }), { ok: false, text: "before must be a date like 2026-12-01 or a time like 2026-12-01T09:00:00Z." });
   assert.deepEqual(asked(source.seen), []);
 });
 
@@ -143,7 +143,7 @@ test("teams.search says when nothing matched, pages a long result, and refuses a
   assert.deepEqual(asked(blank.seen), []);
 });
 
-test("teams.send posts to a chat by its id or link, and names the chat and the new message", async () => {
+test("teams.send posts to a chat by its id or link, and gives the chat's link", async () => {
   const source = await teams(200, { ok: true, id: "19:capstone@thread.v2:1765000000009" });
 
   const sent = await source.run("teams.send", { chat: "19:capstone@thread.v2", text: "On it." });

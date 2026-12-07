@@ -1,4 +1,4 @@
-import { call, chatLine, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
+import { call, chatLine, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, timeIn, when } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const TEAMS_ID = /^19:[\w.@-]{1,200}:\d{1,20}$/;
@@ -80,7 +80,7 @@ export const TEAMS_TOOLS: Tool[] = [
     required: ["id"],
     async run(args, ctx) {
       const id = chatId(args.id, "id");
-      if (args.before !== undefined && !Number.isFinite(Date.parse(String(args.before)))) throw new Error("before must be a time like 2026-12-01T09:00:00.000Z, from the last teams.chat result.");
+      if (args.before !== undefined) timeIn(args.before, "before");
       const data = await call(ctx, "teams", `/api/teams/chats/${id}/messages${args.before === undefined ? "" : `?before=${encodeURIComponent(String(args.before))}`}`);
       if (!data.chat || typeof data.chat !== "object") throw new SourceError("Teams answered without its chat.", 502);
       const chat = data.chat as TeamsChat;

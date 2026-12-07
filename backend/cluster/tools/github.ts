@@ -1,4 +1,4 @@
-import { call, count, entries, linkIn, listed, listIn, moreThan, NARROW, oneLine, paged, part, queryIn, queryWithin, outcome, send, snip, textWithin, when } from "./shared.ts";
+import { call, count, entries, given, linkIn, listed, listIn, moreThan, NARROW, oneLine, paged, part, queryIn, queryWithin, outcome, send, snip, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // GitHub names have no slashes, and a repository cannot be called "." or "..", which a URL would read as a step up.
@@ -87,8 +87,6 @@ function notSet(args: Record<string, Json>, result: Summary): string {
   return dropped.length ? `; GitHub did not set ${dropped.join(" or ")}, as you may not be allowed to set them there or they do not exist` : "";
 }
 
-// Only the arguments given, so an absent field is left as it is.
-const given = (args: Record<string, Json>, names: string[]): Record<string, Json> => Object.fromEntries(names.filter((name) => args[name] !== undefined).map((name) => [name, args[name]]));
 const CHANGES = ["state", "title", "body", "labels", "assignees"];
 
 const issueFieldParams = {

@@ -1,4 +1,4 @@
-import { call, count, entries, linkIn, listed, listIn, moreThan, NARROW, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, outcome, textWithin, when, youAre } from "./shared.ts";
+import { call, count, entries, given, linkIn, listed, listIn, moreThan, NARROW, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, outcome, textWithin, when, youAre } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // What a drafted change may be, the same whether the Assistant's prepare route drafted it or the agent
@@ -226,8 +226,7 @@ export const JIRA_TOOLS: Tool[] = [
       const key = issueKey(args.key);
       if (args.transitionId !== undefined && !/^\d{1,10}$/.test(String(args.transitionId))) throw new Error("transitionId must be a transition id from jira.transitions.");
       // Only the changes given, as the issue editor sends them: an absent field is left as it is.
-      const fields: Record<string, Json> = {};
-      for (const field of FIELDS) if (args[field] !== undefined) fields[field] = args[field];
+      const fields = given(args, FIELDS);
       if (!Object.keys(fields).length && args.transitionId === undefined) throw new Error(`Give at least one change: transitionId, ${FIELDS.join(", ")}.`);
       const done = FIELDS.filter((field) => fields[field] !== undefined).map((field) => changed(field, fields[field]));
       // Jira changes the fields and then the status in two calls, and the status can fail after the fields
@@ -272,7 +271,7 @@ export const JIRA_TOOLS: Tool[] = [
     },
     async run(args, ctx) {
       // The same ticket the Assistant's Notion-to-Jira action sends, with the optional fields only when given.
-      const optional = Object.fromEntries(["assignee", "labels", "storyPointEstimate", "parentKey"].filter((name) => args[name] !== undefined).map((name) => [name, args[name]]));
+      const optional = given(args, ["assignee", "labels", "storyPointEstimate", "parentKey"]);
       const created = await send(ctx, "jira", "/api/jira/issues/create", { projectKey: args.projectKey, summary: args.summary, description: args.description, issueType: args.issueType ?? "Task", ...optional }, `Whether the issue was created in ${args.projectKey} is unknown`);
       return outcome(`Created ${created.key}`, created.url);
     },
