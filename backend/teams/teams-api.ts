@@ -21,30 +21,54 @@ type GraphChatMessage = {
 
 type TeamsApiOptions = { teamsConnection: TeamsConnection; fetchImpl?: typeof fetch; getAccessToken: () => Promise<string> };
 const graphOrigin = "https://graph.microsoft.com";
+// Chat ids look like 19:abc@thread.v2 or 19:a_b@unq.gbl.spaces.
+const chatIdShape = /^19:[\w.@-]{1,250}$/;
+
+// Why Teams did not do something, with the status a route answers: 400 for input Teams was never
+// sent, Graph's own 4xx when it refused (nothing was done), 502 when it failed or gave no clear answer.
+export class TeamsError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
 const lookbackMs = 7 * 24 * 60 * 60 * 1000;
 const maxChats = 40;
 
 export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, getAccessToken }: TeamsApiOptions) {
-  async function graph(url: URL, accessToken: string): Promise<Record<string, unknown>> {
-    if (url.origin !== graphOrigin) throw new Error("Microsoft Graph returned an unexpected page URL.");
-    const response = await fetchImpl(url, { headers: { Authorization: `Bearer ${accessToken}` } });
-    if (response.status === 401) throw new Error("Teams authorization expired. Reconnect Teams.");
-    if (response.status === 403) throw new Error("Teams denied chat access. Check the delegated Chat.Read permission and reconnect.");
-    if (!response.ok) throw new Error(`Teams could not load chats (HTTP ${response.status}). Please try again.`);
-    return await response.json() as Record<string, unknown>;
+  // Every call to Microsoft Graph. doing names the call in the error, like "send this message".
+  async function graph(url: URL, doing: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (url.origin !== graphOrigin) throw new TeamsError("Microsoft Graph returned an unexpected page URL.", 502);
+    const accessToken = await getAccessToken();
+    let response: Response;
+    try {
+      response = await fetchImpl(url, body
+        ? { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }
+        : { headers: { Authorization: `Bearer ${accessToken}` } });
+    } catch {
+      throw new TeamsError(`Teams could not be reached to ${doing}. Please try again.`, 502);
+    }
+    const result = await response.json().catch(() => null) as Record<string, unknown> | null;
+    if (response.status === 401) throw new TeamsError("Teams authorization expired. Reconnect Teams.", 401);
+    if (response.status >= 400 && response.status < 500) {
+      const reason = (result?.error as { message?: unknown } | undefined)?.message;
+      throw new TeamsError(`Teams refused to ${doing} (HTTP ${response.status})${typeof reason === "string" && reason ? `: ${reason}` : "."}`, response.status);
+    }
+    if (!response.ok || !result) throw new TeamsError(`Teams could not ${doing} (HTTP ${response.status}). Please try again.`, 502);
+    return result;
   }
 
   async function getMessages(): Promise<TeamsMessage[]> {
     if (!teamsConnection.connected) throw new Error("Teams is not connected. Connect Teams.");
     const me = teamsConnection.user?.id;
     if (!me) throw new Error("Teams could not identify the signed-in user. Reconnect Teams.");
-    const accessToken = await getAccessToken();
     const chatsUrl = new URL(`${graphOrigin}/v1.0/me/chats`);
     chatsUrl.searchParams.set("$top", "50");
     chatsUrl.searchParams.set("$select", "id,chatType,topic");
     chatsUrl.searchParams.set("$expand", "lastMessagePreview");
     chatsUrl.searchParams.set("$orderby", "lastMessagePreview/createdDateTime desc");
-    const chatsResponse = await graph(chatsUrl, accessToken);
+    const chatsResponse = await graph(chatsUrl, "load your chats");
     if (!Array.isArray(chatsResponse.value)) throw new Error("Microsoft Graph returned an unexpected Teams chat list.");
     const since = Date.now() - lookbackMs;
     const chats = (chatsResponse.value as GraphChat[])
@@ -70,7 +94,7 @@ export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, 
         while (nextPage) {
           if (visitedPages.has(nextPage.href)) throw new Error("Microsoft Graph returned a repeated Teams message page.");
           visitedPages.add(nextPage.href);
-          const result = await graph(nextPage, accessToken);
+          const result = await graph(nextPage, "load chat messages");
           if (!Array.isArray(result.value)) throw new Error("Microsoft Graph returned an unexpected Teams message list.");
           const pageMessages = result.value as GraphChatMessage[];
           chatMessages.push(...pageMessages);
@@ -107,21 +131,14 @@ export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, 
     return messages.sort((a, b) => b.sentAt.localeCompare(a.sentAt));
   }
 
-  async function sendMessage(chatId: string, text: string) {
-    if (!teamsConnection.connected) throw new Error("Teams is not connected. Connect Teams.");
-    if (!teamsConnection.enabled) throw new Error("Teams is turned off. Turn it on in Connections.");
-    if (!chatId || chatId.length > 512) throw new Error("Teams chat could not be identified.");
-    if (!text.trim()) throw new Error("Message must be text.");
-    const accessToken = await getAccessToken();
-    const response = await fetchImpl(`${graphOrigin}/v1.0/chats/${encodeURIComponent(chatId)}/messages`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ body: { contentType: "text", content: text.trim() } }),
-    });
-    if (response.status === 401) throw new Error("Teams authorization expired. Reconnect Teams.");
-    if (response.status === 403) throw new Error("Teams denied permission to send chat messages. Check the delegated ChatMessage.Send permission and reconnect.");
-    if (!response.ok) throw new Error(`Teams could not send this message (HTTP ${response.status}). Please try again.`);
-    return { ok: true };
+  // The new message's id, as the Today list writes ids: the chat id and message id joined with ":".
+  async function sendMessage(chatId: string, text: string): Promise<string> {
+    if (!teamsConnection.connected) throw new TeamsError("Teams is not connected. Connect Teams.", 401);
+    if (!teamsConnection.enabled) throw new TeamsError("Teams is turned off. Turn it on in Connections.", 403);
+    if (!chatIdShape.test(chatId)) throw new TeamsError("Teams chat could not be identified.", 400);
+    if (!text.trim()) throw new TeamsError("Message must be text.", 400);
+    const sent = await graph(new URL(`${graphOrigin}/v1.0/chats/${encodeURIComponent(chatId)}/messages`), "send this message", { body: { contentType: "text", content: text.trim() } });
+    return typeof sent.id === "string" ? `${chatId}:${sent.id}` : "";
   }
 
   return { getMessages, sendMessage };

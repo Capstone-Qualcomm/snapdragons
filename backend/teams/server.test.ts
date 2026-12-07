@@ -214,7 +214,7 @@ test("posts a message to the Teams chat that owns the selected message", async (
   });
 
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { ok: true });
+  assert.deepEqual(await response.json(), { ok: true, id: "19:chat@thread.v2:sent1" });
   assert.ok(graphCall);
   assert.equal(graphCall.url.pathname, "/v1.0/chats/19%3Achat%40thread.v2/messages");
   assert.equal(new Headers(graphCall.init?.headers).get("Authorization"), "Bearer private-access-token");
@@ -241,4 +241,36 @@ test("rejects a blank Teams message without calling Microsoft Graph", async () =
   assert.equal(response.status, 400);
   assert.deepEqual(await response.json(), { error: "Message must be text." });
   assert.equal(sendCalls, 0);
+});
+
+test("passes on a send Teams refused, and reports a failed send as a failure", async () => {
+  const answers: Record<string, Response> = {
+    "m403": Response.json({ error: { code: "Forbidden", message: "Missing scope permissions on the request." } }, { status: 403 }),
+    "m401": new Response(null, { status: 401 }),
+    "m500": new Response("busy", { status: 500 }),
+  };
+  let current = "";
+  const { fetchImpl } = fakeMicrosoft((url, init) => (url.pathname === "/v1.0/chats/19%3Achat%40thread.v2/messages" && init?.method === "POST" ? answers[current] : undefined));
+  const base = await startServer(fetchImpl);
+  await connectTeams(base);
+  const sendAs = async (messageId: string) => {
+    current = messageId;
+    const response = await fetch(base + `/api/teams/messages/${encodeURIComponent(`19:chat@thread.v2:${messageId}`)}/message`, { method: "POST", body: JSON.stringify({ text: "Hi" }) });
+    return [response.status, ((await response.json()) as { error: string }).error];
+  };
+
+  assert.deepEqual(await sendAs("m403"), [403, "Teams refused to send this message (HTTP 403): Missing scope permissions on the request."]);
+  assert.deepEqual(await sendAs("m401"), [401, "Teams authorization expired. Reconnect Teams."]);
+  assert.deepEqual(await sendAs("m500"), [502, "Teams could not send this message (HTTP 500). Please try again."]);
+});
+
+test("refuses a send to something that is not a Teams chat id without calling Microsoft Graph", async () => {
+  const { fetchImpl } = fakeMicrosoft();
+  const base = await startServer(fetchImpl);
+  await connectTeams(base);
+
+  const response = await fetch(base + `/api/teams/messages/${encodeURIComponent("../../me:1")}/message`, { method: "POST", body: JSON.stringify({ text: "Hi" }) });
+
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "Teams chat could not be identified." });
 });
