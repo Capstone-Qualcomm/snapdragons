@@ -4,6 +4,7 @@ const notionVersion = "2026-03-11";
 const pageSize = 100;
 const maxContent = 50_000;
 const maxDepth = 5;
+const maxQuery = 200;
 
 // A failure with the status the route should answer with.
 export class NotionError extends Error {
@@ -23,6 +24,7 @@ export type NotionPage = {
 
 // parent reads like "page <id>", "database <id>" or "workspace", and is empty when Notion did not say.
 export type NotionPageContent = NotionPage & { parent: string; properties: string[]; content: string };
+export type NotionSearchResult = NotionPage & { kind: "page" | "database"; parent: string };
 
 type RichText = { plain_text?: string; href?: string | null; text?: { content?: string } };
 type Property = { type?: string; has_more?: boolean; [key: string]: unknown };
@@ -35,6 +37,16 @@ type PageObject = {
   in_trash?: boolean;
   parent?: Parent;
   properties?: Record<string, Property>;
+};
+type DataSourceObject = {
+  object?: string;
+  id?: string;
+  url?: string;
+  last_edited_time?: string;
+  in_trash?: boolean;
+  title?: RichText[];
+  database_parent?: Parent;
+  properties?: Record<string, { id?: string; name?: string; type?: string }>;
 };
 type Block = { id?: string; type?: string; has_children?: boolean; [key: string]: unknown };
 type List<T> = { results?: T[]; has_more?: boolean; next_cursor?: string | null };
@@ -184,6 +196,12 @@ function blockLine(block: Block, number: number): string {
   }
 }
 
+function queryText(value: unknown): string {
+  const query = typeof value === "string" ? value.trim() : "";
+  if (query.length > maxQuery) throw new NotionError(`query must be at most ${maxQuery} characters.`, 400);
+  return query;
+}
+
 // Every page of a list Notion hands out a page at a time.
 async function* everyPage<T>(load: (cursor?: string) => Promise<List<T>>): AsyncGenerator<T[]> {
   const seen = new Set<string>();
@@ -254,6 +272,24 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
     return pages;
   }
 
+  // Pages and databases whose titles match, newest edited first when there is no query. One page of
+  // Notion's results.
+  async function search(queryValue: unknown): Promise<{ results: NotionSearchResult[]; hasMore: boolean }> {
+    const query = queryText(queryValue);
+    const result = await call<List<PageObject & DataSourceObject>>("POST", "/v1/search?filter_properties=title", {
+      action: "search",
+      body: { page_size: pageSize, ...(query ? { query } : { sort: { direction: "descending", timestamp: "last_edited_time" } }) },
+    });
+    const results: NotionSearchResult[] = [];
+    for (const item of result.results ?? []) {
+      if (!item.id || item.in_trash) continue;
+      const found = { id: item.id, updatedAt: item.last_edited_time ?? "", url: item.url ?? "" };
+      if (item.object === "page") results.push({ ...found, kind: "page", title: pageTitle(item.properties), parent: parentOf(item.parent) });
+      if (item.object === "data_source") results.push({ ...found, kind: "database", title: plain(item.title).trim() || "Untitled", parent: parentOf(item.database_parent) });
+    }
+    return { results, hasMore: result.has_more === true };
+  }
+
   // A page's properties and its blocks as text, up to 50,000 characters and five levels of nesting.
   // Notion itself refuses a page that is not shared with this connection.
   async function getPageContent(idValue: unknown): Promise<NotionPageContent> {
@@ -297,5 +333,5 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
     };
   }
 
-  return { getPages, getPageContent };
+  return { getPages, search, getPageContent };
 }

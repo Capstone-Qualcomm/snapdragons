@@ -191,3 +191,37 @@ test("read failures: reconnect, busy, not allowed, Notion down, and unreachable"
     assert.deepEqual(await answer(await fetch(base + `/api/notion/pages/${PAGE}/content`)), { status, body: { error } });
   }
 });
+
+test("searches page and database titles with the person's words", async () => {
+  const { base, sent } = await connected(() => Response.json({
+    results: [
+      { object: "page", id: PAGE, url: "https://www.notion.so/p", last_edited_time: "2026-02-01", parent: { type: "page_id", page_id: "parent-page" }, properties: title("Roadmap notes") },
+      { object: "data_source", id: SOURCE, url: "https://www.notion.so/d", last_edited_time: "2026-01-01", title: [text("Roadmap")], database_parent: { type: "workspace", workspace: true } },
+      { object: "page", id: "trashed", in_trash: true, properties: title("Old roadmap") },
+    ],
+    has_more: true,
+  }));
+
+  const { status, body } = await answer(await fetch(base + "/api/notion/search?query=%20roadmap%20"));
+
+  assert.equal(status, 200);
+  assert.deepEqual(sent, [{ method: "POST", path: "/v1/search?filter_properties=title", body: { page_size: 100, query: "roadmap" } }]);
+  assert.deepEqual(body, {
+    results: [
+      { id: PAGE, kind: "page", title: "Roadmap notes", updatedAt: "2026-02-01", url: "https://www.notion.so/p", parent: "page parent-page" },
+      { id: SOURCE, kind: "database", title: "Roadmap", updatedAt: "2026-01-01", url: "https://www.notion.so/d", parent: "workspace" },
+    ],
+    hasMore: true,
+  });
+});
+
+test("search with no words lists the newest edited first, and refuses a long query", async () => {
+  const { base, sent } = await connected(() => Response.json({ results: [] }));
+  assert.deepEqual((await answer(await fetch(base + "/api/notion/search"))).body, { results: [], hasMore: false });
+  assert.deepEqual(sent[0].body, { page_size: 100, sort: { direction: "descending", timestamp: "last_edited_time" } });
+
+  const { status, body } = await answer(await fetch(base + `/api/notion/search?query=${"a".repeat(201)}`));
+  assert.equal(status, 400);
+  assert.equal(body.error, "query must be at most 200 characters.");
+  assert.equal(sent.length, 1);
+});
