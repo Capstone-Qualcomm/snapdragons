@@ -24,6 +24,11 @@ export type TeamsChat = {
 // A message in a chat, with an id like the Today list's: the chat id and message id joined with ":".
 export type TeamsChatMessage = { id: string; from: string; sentAt: string; text: string; mentionsMe: boolean };
 
+// A chat message the search found: its id, its chat, and the matching part of its text.
+export type TeamsSearchHit = { id: string; chatId: string; from: string; sentAt: string | null; text: string };
+
+type GraphSearchHit = { summary?: unknown; resource?: { id?: unknown; chatId?: unknown; createdDateTime?: unknown; from?: { emailAddress?: { name?: unknown } } } };
+
 type GraphChat = {
   id?: unknown;
   chatType?: unknown;
@@ -62,6 +67,8 @@ const maxChats = 40;
 // Graph gives at most 50 chats a page; two pages are the 100 most recently active.
 const maxListedChats = 100;
 const maxQuery = 200;
+const maxSearch = 500;
+const searchSize = 25;
 
 export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, getAccessToken }: TeamsApiOptions) {
   // Every call to Microsoft Graph. doing names the call in the error, like "send this message".
@@ -242,7 +249,36 @@ export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, 
     };
   }
 
-  return { getMessages, sendMessage, listChats, readChat };
+  // Microsoft Search over the person's chat messages, most relevant first, in its query language
+  // (words, "quoted phrases", from:, sent>, IsMentioned:true). Only the first 25 matches. A match in
+  // a team channel has no chat, so it is left out.
+  async function searchMessages(query: string) {
+    const queryString = query.trim();
+    if (!queryString || queryString.length > maxSearch) throw new TeamsError(`query must be 1 to ${maxSearch} characters.`, 400);
+    const result = await graph(new URL(`${graphOrigin}/v1.0/search/query`), "search your chats", {
+      requests: [{ entityTypes: ["chatMessage"], query: { queryString }, from: 0, size: searchSize }],
+    });
+    if (!Array.isArray(result.value)) throw new TeamsError("Microsoft Graph returned an unexpected Teams search result.", 502);
+    const container = (result.value as Array<{ hitsContainers?: Array<{ hits?: unknown; moreResultsAvailable?: unknown }> }>)[0]?.hitsContainers?.[0];
+    const hits = (Array.isArray(container?.hits) ? container.hits : []) as GraphSearchHit[];
+    return {
+      messages: hits
+        .filter((hit) => typeof hit.resource?.id === "string" && typeof hit.resource.chatId === "string" && chatIdShape.test(hit.resource.chatId))
+        .map((hit): TeamsSearchHit => {
+          const resource = hit.resource!;
+          return {
+            id: `${resource.chatId}:${resource.id}`,
+            chatId: resource.chatId as string,
+            from: typeof resource.from?.emailAddress?.name === "string" ? resource.from.emailAddress.name : "Someone",
+            sentAt: typeof resource.createdDateTime === "string" ? resource.createdDateTime : null,
+            text: cleanMessage(typeof hit.summary === "string" ? hit.summary : ""),
+          };
+        }),
+      more: container?.moreResultsAvailable === true,
+    };
+  }
+
+  return { getMessages, sendMessage, listChats, readChat, searchMessages };
 }
 
 // The chat's link in Teams: the one Graph gave, or the documented deep link for the chat.

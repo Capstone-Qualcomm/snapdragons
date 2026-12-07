@@ -466,3 +466,45 @@ test("posts a message to a chat by its id", async () => {
   assert.deepEqual([elsewhere.status, await elsewhere.json()], [400, { error: "Teams chat could not be identified." }]);
   assert.equal(sent, undefined);
 });
+
+test("searches the person's chat messages with Microsoft Search", async () => {
+  let request: { url: URL; init?: RequestInit } | undefined;
+  let answer = () => Response.json({
+    value: [{
+      searchTerms: ["budget"],
+      hitsContainers: [{
+        hits: [
+          { hitId: "a", summary: "...the <c0>budget</c0> is due Friday", resource: { id: "1765", chatId: "19:capstone@thread.v2", createdDateTime: "2026-12-04T15:00:00Z", from: { emailAddress: { name: "Maya Patel" } } } },
+          { hitId: "b", summary: "channel <c0>budget</c0>", resource: { id: "1766", channelIdentity: { teamId: "t", channelId: "c" } } },
+        ],
+        total: 2,
+        moreResultsAvailable: true,
+      }],
+    }],
+  });
+  const { fetchImpl } = fakeMicrosoft((url, init) => {
+    if (url.pathname !== "/v1.0/search/query") return undefined;
+    request = { url, init };
+    return answer();
+  });
+  const base = await startServer(fetchImpl);
+  await connectTeams(base);
+
+  const [status, body] = await getJson(base + `/api/teams/search?query=${encodeURIComponent(" budget from:maya ")}`);
+
+  assert.equal(status, 200);
+  assert.equal(request?.init?.method, "POST");
+  assert.deepEqual(JSON.parse(String(request?.init?.body)), { requests: [{ entityTypes: ["chatMessage"], query: { queryString: "budget from:maya" }, from: 0, size: 25 }] });
+  assert.deepEqual(body, {
+    messages: [{ id: "19:capstone@thread.v2:1765", chatId: "19:capstone@thread.v2", from: "Maya Patel", sentAt: "2026-12-04T15:00:00Z", text: "...the budget is due Friday" }],
+    more: true,
+  });
+
+  answer = () => Response.json({ value: [{ searchTerms: [], hitsContainers: [{ total: 0, moreResultsAvailable: false }] }] });
+  assert.deepEqual(await getJson(base + "/api/teams/search?query=nothing"), [200, { messages: [], more: false }]);
+  answer = () => Response.json({ error: { message: "Access denied." } }, { status: 403 });
+  assert.deepEqual(await getJson(base + "/api/teams/search?query=budget"), [403, { error: "Teams refused to search your chats (HTTP 403): Access denied." }]);
+  answer = () => new Response("", { status: 503 });
+  assert.deepEqual(await getJson(base + "/api/teams/search?query=budget"), [502, { error: "Teams could not search your chats (HTTP 503). Please try again." }]);
+  assert.deepEqual(await getJson(base + "/api/teams/search?query=%20"), [400, { error: "query must be 1 to 500 characters." }]);
+});
