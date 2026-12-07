@@ -74,7 +74,7 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
   },
   {
     tool: "github.item",
-    args: { url: "https://github.com/acme/api/issues/12" },
+    args: { repository: "https://github.com/acme/api/issues/12" },
     path: "/api/github/repos/acme/api/issues/12",
     answer: {
       repository: "acme/api", number: 12, kind: "issue", title: "Webhooks drop", state: "closed", stateReason: "not_planned", draft: false, author: "dana", assignees: [], labels: ["bug"], comments: 1,
@@ -843,4 +843,28 @@ test("a write that sends text never sends it empty, and one that clears a field 
   }
   const cleared = await run("jira.update_issue", { key: "APP-12", description: "" }, 200, {});
   assert.deepEqual([cleared.ok, cleared.seen.length], [true, 1]);
+});
+
+test("a tool reads an item's link only when it is https and on the app's own hosts", async () => {
+  const opened: Array<[string, Record<string, Json>, string]> = [
+    ["jira.issue", { key: "https://acme.atlassian.net/browse/APP-12" }, "/api/jira/issues/APP-12"],
+    ["slack.thread", { id: "https://acme.slack.com/archives/C0123ABC/p1712345678000100" }, "/api/slack/messages/C0123ABC%3A1712345678.000100/thread"],
+    ["outlook.thread", { id: "https://outlook.office.com/owa/?ItemID=AAMk%2Bx%2F%3D" }, "/api/outlook/messages/AAMk_x-%3D/thread"],
+    ["teams.chat", { id: "https://teams.microsoft.com/l/chat/19%3Aabc%40thread.v2/0" }, "/api/teams/chats/19%3Aabc%40thread.v2/messages"],
+    ["notion.page", { id: "https://www.notion.so/acme/Roadmap-1f2e3d4c5b6a47898abcdef012345678" }, "/api/notion/pages/1f2e3d4c5b6a47898abcdef012345678/content"],
+    ["github.item", { repository: "https://github.com/acme/api/issues/12" }, "/api/github/repos/acme/api/issues/12"],
+  ];
+  for (const [tool, args, path] of opened) assert.equal((await run(tool, args, 500, {})).seen[0]?.path, path, tool);
+  const refused: Array<[string, Record<string, Json>]> = [
+    ["jira.issue", { key: "http://acme.atlassian.net/browse/APP-12" }],
+    ["jira.issue", { key: "https://evil.example/browse/APP-12" }],
+    ["slack.thread", { id: "https://slack.com.evil.example/archives/C0123ABC/p1712345678000100" }],
+    ["outlook.thread", { id: "http://outlook.office.com/owa/?ItemID=AAMk" }],
+    ["teams.chat", { id: "https://evil.example/l/chat/19%3Aabc%40thread.v2/0" }],
+    ["notion.page", { id: "http://www.notion.so/Roadmap-1f2e3d4c5b6a47898abcdef012345678" }],
+  ];
+  for (const [tool, args] of refused) {
+    const result = await run(tool, args, 200, {});
+    assert.deepEqual({ tool, ok: result.ok, sent: result.seen.length }, { tool, ok: false, sent: 0 });
+  }
 });

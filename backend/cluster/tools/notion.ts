@@ -1,4 +1,4 @@
-import { call, entries, listIn, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
+import { call, entries, linkIn, listIn, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
 import type { Param } from "../agent.ts";
 import type { Json, Tool } from "./shared.ts";
 
@@ -13,12 +13,11 @@ type NotionRow = { id: string; title: string; updatedAt: string; url: string; pr
 // The id in a Notion id or link, checked like any id before it goes into a path. A notion.so or
 // notion.site link ends its last part with the id, or names a page opened over a database with ?p=.
 function notionId(value: Json, what: string): string {
-  if (typeof value !== "string" || !/^https?:\/\//i.test(value)) return pathId(value, NOTION_ID, what);
-  const url = URL.canParse(value) ? new URL(value) : null;
-  const notion = url && (/(^|\.)notion\.so$/.test(url.hostname) || url.hostname.endsWith(".notion.site"));
-  const opened = url?.searchParams.get("p");
-  const last = /[0-9a-f]{32}$/i.exec(url?.pathname.split("/").filter(Boolean).at(-1) ?? "")?.[0];
-  return pathId(notion ? (opened ?? last ?? "").toLowerCase() : "", NOTION_ID, what);
+  const link = linkIn(value, ["notion.so", ".notion.so", ".notion.site"]);
+  if (!link) return pathId(value, NOTION_ID, what);
+  const opened = link.searchParams.get("p");
+  const last = /[0-9a-f]{32}$/i.exec(link.pathname.split("/").filter(Boolean).at(-1) ?? "")?.[0];
+  return pathId((opened ?? last ?? "").toLowerCase(), NOTION_ID, what);
 }
 
 const PAGE_ID = "id must be a Notion page id or notion.so link, from notion.pages, notion.search or notion.rows.";

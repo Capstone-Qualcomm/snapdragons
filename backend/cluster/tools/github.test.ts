@@ -40,7 +40,7 @@ const pull = {
 };
 
 test("github.item reads a pull request from any link under it, with its branches, reviews, files and what is not shown", async () => {
-  const { text, seen } = await run("github.item", { url: "https://github.com/acme/api/pull/7/files?diff=split" }, 200, pull);
+  const { text, seen } = await run("github.item", { repository: "https://github.com/acme/api/pull/7/files?diff=split" }, 200, pull);
   assert.equal(seen[0].path, "/api/github/repos/acme/api/issues/7");
   assert.equal(text, [
     "acme/api#7 [pull request, open, draft] Retry webhooks",
@@ -75,18 +75,18 @@ test("github.item says when the app may not read a pull request's details", asyn
 test("an issue's repository and number, or its link, never point a GitHub tool anywhere else", async () => {
   const source = await fakeSource(200, pull);
   const cases: Array<[string, Record<string, unknown>, RegExp]> = [
-    ["github.item", {}, /Give repository and number, or the item's url/],
-    ["github.item", { repository: "acme/api" }, /Give repository and number/],
-    ["github.item", { url: "https://github.com/acme/api/issues/7", number: 7 }, /not both/],
-    ["github.item", { url: "https://evil.example/acme/api/issues/7" }, /github\.com issue or pull request link/],
-    ["github.item", { url: "https://github.com/acme/api/commit/7" }, /github\.com issue or pull request link/],
-    ["github.item", { url: "https://github.com/acme/../issues/7" }, /owner\/name/],
-    ["github.item", { url: "http://github.com/acme/api/issues/7" }, /github\.com issue or pull request link/],
+    ["github.item", {}, /github.item needs repository/],
+    ["github.item", { repository: "acme/api" }, /Give number with repository as owner\/name, or give repository as the item's github\.com link/],
+    ["github.item", { repository: "https://github.com/acme/api/issues/7", number: 8 }, /number must be left out/],
+    ["github.item", { repository: "https://evil.example/acme/api/issues/7" }, /Give number/],
+    ["github.item", { repository: "https://github.com/acme/api/commit/7" }, /github\.com issue or pull request link/],
+    ["github.item", { repository: "https://github.com/acme/../issues/7" }, /owner\/name/],
+    ["github.item", { repository: "http://github.com/acme/api/issues/7" }, /Give number/],
     ["github.item", { repository: "acme/api?x=1", number: 7 }, /owner\/name/],
     ["github.item", { repository: "acme/api", number: 0 }, /number must be/],
-    ["github.comment", { url: "https://github.com/acme/api/issues/7/../../../../connection/disconnect", body: "x" }, /owner\/name|link/],
+    ["github.comment", { repository: "https://github.com/acme/api/issues/7/../../../../connection/disconnect", body: "x" }, /owner\/name|link/],
     ["github.update_issue", { repository: "acme/api", number: 7 }, /at least one change/],
-    ["github.update_issue", { url: "https://github.com/acme/api/issues/7", title: " " }, /title must be 1 to 256 characters/],
+    ["github.update_issue", { repository: "https://github.com/acme/api/issues/7", title: " " }, /title must be 1 to 256 characters/],
     ["github.create_issue", { repository: "acme", title: "x" }, /owner\/name/],
     ["github.create_issue", { repository: "acme/api", title: "x".repeat(257) }, /title must be 1 to 256/],
     ["github.create_issue", { repository: "acme/api", title: "x", assignees: ["sam", "a b"] }, /GitHub logins/],
@@ -112,7 +112,7 @@ test("github.repos with no repositories says so", async () => {
 });
 
 test("github.comment takes an item's link, and gives back the new comment's link", async () => {
-  const outcome = await run("github.comment", { url: "https://github.com/acme/api/pull/7", body: "Looks good." }, 200, { ok: true, url: "https://github.com/acme/api/pull/7#issuecomment-9" });
+  const outcome = await run("github.comment", { repository: "https://github.com/acme/api/pull/7", body: "Looks good." }, 200, { ok: true, url: "https://github.com/acme/api/pull/7#issuecomment-9" });
   assert.equal(outcome.seen[0].path, "/api/github/repos/acme/api/issues/7/comments");
   assert.equal(outcome.text, "Commented on acme/api#7: https://github.com/acme/api/pull/7#issuecomment-9");
 });
@@ -125,7 +125,7 @@ test("github.create_issue says which labels and assignees GitHub did not set", a
 
 test("github.update_issue sends only the changes given, and says what the issue now is", async () => {
   const source = await fakeSourceWith(() => ({ status: 200, body: result("acme/api", 7, { labels: ["bug"], assignees: ["sam"] }) }));
-  const outcome = await runTool("github.update_issue", { url: "https://github.com/acme/api/issues/7", state: "open", title: "Webhooks drop", body: "", labels: ["bug", "infra"], assignees: ["sam"] }, source.ctx);
+  const outcome = await runTool("github.update_issue", { repository: "https://github.com/acme/api/issues/7", number: 7, state: "open", title: "Webhooks drop", body: "", labels: ["bug", "infra"], assignees: ["sam"] }, source.ctx);
   assert.deepEqual(JSON.parse(source.seen[0].body), { state: "open", title: "Webhooks drop", body: "", labels: ["bug", "infra"], assignees: ["sam"] });
   assert.equal(outcome.text, "Updated acme/api#7: reopened it, replaced the title, replaced the description, labels now bug, assigned to sam. https://github.com/acme/api/issues/7 GitHub did not set labels infra: you may not be allowed to set them there, or they do not exist.");
 });

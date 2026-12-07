@@ -88,6 +88,16 @@ export function pathId(value: Json, shape: RegExp, what: string): string {
   return encodeURIComponent(value);
 }
 
+// An item's link, parsed as a browser would read it, when it is https and on one of hosts: "slack.com"
+// is that host only, ".slack.com" any host under it. null for anything else, so the caller treats the
+// value as an id, whose shape check then refuses a link to anywhere else.
+export function linkIn(value: Json | undefined, hosts: string[]): URL | null {
+  if (typeof value !== "string" || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  const allowed = hosts.some((host) => (host.startsWith(".") ? url.hostname.endsWith(host) : url.hostname === host));
+  return url.protocol === "https:" && allowed ? url : null;
+}
+
 // Whitespace folded, for text shown on one line.
 export const oneLine = (value: unknown) => String(value ?? "").replace(/\s+/g, " ").trim();
 

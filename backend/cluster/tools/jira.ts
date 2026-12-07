@@ -1,4 +1,4 @@
-import { call, count, entries, listed, listIn, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
+import { call, count, entries, linkIn, listed, listIn, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // What a drafted change may be, the same whether the Assistant's prepare route drafted it or the agent
@@ -6,6 +6,8 @@ import type { Json, Tool } from "./shared.ts";
 export const STORY_POINTS = [1, 2, 3, 5, 8, 13, 21];
 const PROJECT_KEY = /^[A-Za-z][A-Za-z0-9_]{1,19}$/;
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]{1,19}-\d{1,9}$/;
+// Jira Cloud serves every site under atlassian.net.
+const JIRA_HOSTS = [".atlassian.net"];
 
 // Why a ticket is not one Jira will create, or null.
 export function ticketProblem(ticket: unknown): string | null {
@@ -66,15 +68,8 @@ function fieldsProblem(args: Record<string, Json>): string | null {
 // as given; either way checked as a key before it goes into a path. A key has nothing encoding
 // changes, so what is returned is also the key to show.
 function issueKey(value: Json): string {
-  let key = value;
-  if (typeof value === "string" && /^https?:\/\//i.test(value)) {
-    try {
-      const url = new URL(value);
-      key = url.searchParams.get("selectedIssue") ?? url.pathname.match(/\/browse\/([^/]+)\/?$/)?.[1] ?? "";
-    } catch {
-      key = "";
-    }
-  }
+  const link = linkIn(value, JIRA_HOSTS);
+  const key = link ? link.searchParams.get("selectedIssue") ?? link.pathname.match(/\/browse\/([^/]+)\/?$/)?.[1] ?? "" : value;
   return pathId(key, ISSUE_KEY, "key must be a Jira issue key like APP-12, or an issue's link.");
 }
 

@@ -1,4 +1,4 @@
-import { call, entries, listed, listIn, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
+import { call, entries, listed, linkIn, listIn, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 const OUTLOOK_ID = /^[A-Za-z0-9+/=_-]{1,400}$/;
@@ -25,18 +25,8 @@ const ID_HELP = "An email id from outlook.messages, outlook.search, outlook.rece
 // id the way Outlook on the web writes it, with / and + where Graph's id has - and _.
 function emailId(value: Json): string {
   const what = "id must be an email id from outlook.messages, outlook.search, outlook.recent or outlook.thread, or an Outlook email link.";
-  if (typeof value === "string" && value.startsWith("https://")) {
-    let link: URL;
-    try {
-      link = new URL(value);
-    } catch {
-      throw new Error(what);
-    }
-    const itemId = OUTLOOK_HOSTS.includes(link.hostname) ? link.searchParams.get("ItemID") : null;
-    if (!itemId) throw new Error(what);
-    return pathId(itemId.replace(/\//g, "-").replace(/\+/g, "_"), OUTLOOK_ID, what);
-  }
-  return pathId(value, OUTLOOK_ID, what);
+  const link = linkIn(value, OUTLOOK_HOSTS);
+  return pathId(link ? (link.searchParams.get("ItemID") ?? "").replace(/\//g, "-").replace(/\+/g, "_") : value, OUTLOOK_ID, what);
 }
 
 // "Name <address>" when the address adds something to the name.

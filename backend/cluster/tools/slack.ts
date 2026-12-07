@@ -1,4 +1,4 @@
-import { call, chatLine, count, entries, listed, listIn, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
+import { call, chatLine, count, entries, listed, linkIn, listIn, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const SLACK_ID = /^[A-Z0-9]{2,20}:\d{1,12}\.\d{1,8}$/;
@@ -11,10 +11,8 @@ const MESSAGE_ID_HELP = "a Slack message id like C0123ABC:1712345678.000100, or 
 // is the message C0123ABC:1712345678.000100, and https://<team>.slack.com/archives/C0123ABC is the
 // conversation. Anything else is given back as it is, for the id's own check to judge.
 function fromLink(value: Json): Json {
-  if (typeof value !== "string" || !URL.canParse(value)) return value;
-  const url = new URL(value);
-  const match = url.pathname.match(/^\/archives\/([A-Z0-9]{2,20})(?:\/p(\d{10})(\d{6}))?\/?$/);
-  if (url.protocol !== "https:" || !(url.hostname === "slack.com" || url.hostname.endsWith(".slack.com")) || !match) return value;
+  const match = linkIn(value, ["slack.com", ".slack.com"])?.pathname.match(/^\/archives\/([A-Z0-9]{2,20})(?:\/p(\d{10})(\d{6}))?\/?$/);
+  if (!match) return value;
   return match[2] ? `${match[1]}:${match[2]}.${match[3]}` : match[1];
 }
 

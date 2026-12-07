@@ -1,4 +1,4 @@
-import { call, count, entries, listed, listIn, oneLine, paged, part, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
+import { call, count, entries, linkIn, listed, listIn, oneLine, paged, part, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // GitHub names have no slashes, and a repository cannot be called "." or "..", which a URL would read as a step up.
@@ -32,26 +32,25 @@ type Whole = Summary & {
 };
 type Repository = { fullName: string; private: boolean; archived: boolean; description: string; defaultBranch: string; pushedAt: string | null; url: string };
 
-// Which issue or pull request a tool is given: repository and number, or its link.
+// Which issue or pull request a tool is given: repository and number, or repository alone as its link.
 const itemParams = {
-  repository: { type: "string", description: "The repository as owner/name, like the part before # in acme/api#7." },
+  repository: { type: "string", description: "The repository as owner/name, like acme/api in acme/api#7; or, with no number, the item's github.com link." },
   number: { type: "number", description: "The issue or pull request number, like the 7 in acme/api#7." },
-  url: { type: "string", description: "Instead of repository and number: the item's github.com link, like https://github.com/acme/api/pull/7." },
 } as const;
 
 // The item's backend path and its name, like acme/api#7, or why the arguments do not name one.
 function itemIn(args: Record<string, Json>): { path: string; name: string } | string {
   let owner: string, repo: string, number: unknown;
-  if (args.url !== undefined) {
-    if (args.repository !== undefined || args.number !== undefined) return "Give either url, or repository and number, not both.";
-    // Read as a browser would, so a link like .../issues/7/../../x names the page it really opens.
-    const url = URL.canParse(String(args.url)) ? new URL(String(args.url)) : null;
-    const match = url?.protocol === "https:" && url.host === "github.com" ? url.pathname.match(ITEM_PATH) : null;
-    if (!match) return "url must be a github.com issue or pull request link, like https://github.com/owner/name/issues/7.";
+  // Read as a browser would, so a link like .../issues/7/../../x names the page it really opens.
+  const link = linkIn(args.repository, ["github.com"]);
+  if (link) {
+    const match = link.pathname.match(ITEM_PATH);
+    if (!match) return "repository must be owner/name, or a github.com issue or pull request link like https://github.com/acme/api/issues/7.";
+    if (args.number !== undefined && args.number !== Number(match[3])) return "number must be left out when repository is a link: the link names the item.";
     [, owner, repo] = match;
     number = Number(match[3]);
   } else {
-    if (args.repository === undefined || args.number === undefined) return "Give repository and number, or the item's url.";
+    if (args.number === undefined) return "Give number with repository as owner/name, or give repository as the item's github.com link.";
     const parts = String(args.repository).split("/");
     if (parts.length !== 2) return "repository must be owner/name, like acme/api.";
     [owner, repo] = parts;
@@ -179,9 +178,9 @@ export const GITHUB_TOOLS: Tool[] = [
     name: "github.item",
     source: "github",
     write: false,
-    description: "Read one GitHub issue or pull request whole: title, state, author, dates, assignees, labels, milestone, description and comments. For a pull request also its branches, whether and when it was merged, draft, requested reviewers, reviews and changed files (names and line counts, not the changes). Comments, reviews and files are each the first 100. Give repository and number (from github.search or github.my_issues), or the item's github.com link.",
+    description: "Read one GitHub issue or pull request whole: title, state, author, dates, assignees, labels, milestone, description and comments. For a pull request also its branches, whether and when it was merged, draft, requested reviewers, reviews and changed files (names and line counts, not the changes). Comments, reviews and files are each the first 100. Give repository and number (from github.search or github.my_issues), or just repository as the item's github.com link.",
     params: itemParams,
-    required: [],
+    required: ["repository"],
     async run(args, ctx) {
       const { path } = item(args);
       return part(wholeText((await call(ctx, "github", path)) as unknown as Whole), args.skip);
@@ -211,9 +210,9 @@ export const GITHUB_TOOLS: Tool[] = [
     name: "github.comment",
     source: "github",
     write: true,
-    description: "Comment on a GitHub issue or pull request. Give repository and number (from github.search, github.item or github.my_issues), or the item's github.com link.",
+    description: "Comment on a GitHub issue or pull request. Give repository and number (from github.search, github.item or github.my_issues), or just repository as the item's github.com link.",
     params: { ...itemParams, body: { type: "string", description: "The comment, in Markdown." } },
-    required: ["body"],
+    required: ["repository", "body"],
     check: (args) => {
       const found = itemIn(args);
       return typeof found === "string" ? found : textWithin("body")(args);
@@ -246,9 +245,9 @@ export const GITHUB_TOOLS: Tool[] = [
     name: "github.update_issue",
     source: "github",
     write: true,
-    description: "Change a GitHub issue: close or reopen it, or replace its title, description, labels or assignees. Only what you give changes. Give repository and number (from github.search, github.item or github.my_issues), or the issue's github.com link, and at least one change. GitHub says whether this app may change a pull request this way; it cannot merge one.",
+    description: "Change a GitHub issue: close or reopen it, or replace its title, description, labels or assignees. Only what you give changes. Give repository and number (from github.search, github.item or github.my_issues), or just repository as the issue's github.com link; and at least one change. GitHub says whether this app may change a pull request this way; it cannot merge one.",
     params: { ...itemParams, state: { type: "string", description: "open or closed.", enum: ["open", "closed"] }, ...issueFieldParams },
-    required: [],
+    required: ["repository"],
     check: (args) => {
       const found = itemIn(args);
       if (typeof found === "string") return found;

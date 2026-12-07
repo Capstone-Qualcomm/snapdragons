@@ -1,4 +1,4 @@
-import { call, chatLine, entries, listed, listIn, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
+import { call, chatLine, entries, listed, linkIn, listIn, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const TEAMS_ID = /^19:[\w.@-]{1,200}:\d{1,20}$/;
@@ -15,10 +15,10 @@ type SearchHit = { id: string; from: string; sentAt: string | null; text: string
 function chatOf(value: Json): Json {
   if (typeof value !== "string") return value;
   let id = value;
-  if (/^https:\/\//.test(value)) {
-    const url = URL.canParse(value) ? new URL(value) : null;
-    const [, l, kind, segment] = url?.pathname.split("/") ?? [];
-    if (!url || !TEAMS_HOSTS.includes(url.hostname) || l !== "l" || (kind !== "chat" && kind !== "message") || !segment) return value;
+  const link = linkIn(value, TEAMS_HOSTS);
+  if (link) {
+    const [, l, kind, segment] = link.pathname.split("/");
+    if (l !== "l" || (kind !== "chat" && kind !== "message") || !segment) return value;
     try {
       id = decodeURIComponent(segment);
     } catch {
