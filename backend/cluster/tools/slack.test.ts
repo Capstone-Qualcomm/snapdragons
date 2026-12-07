@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runTool } from "../agentTools.ts";
 import type { Json } from "./shared.ts";
+import { SLACK_TOOLS } from "./slack.ts";
 import { fakeSource, run } from "./testing.ts";
 
 // A stand-in Slack backend that answers every request with answer, and a way to run tools against it.
@@ -23,6 +24,14 @@ test("slack.search shows each match with its conversation's id, its thread and i
     "C1:1796000000.000200 | #dev (C1) | Maya | 2026-12-01 09:30 UTC | deploy is done | reply in thread C1:1796000000.000100 | https://x.slack.com/archives/C1/p1796000000000200",
     "D9:1796000000.000100 | direct message with Sam (D9) | Sam | 2026-12-01 09:30 UTC | deploy? | https://x.slack.com/archives/C1/p1796000000000200",
   ].join("\n") });
+});
+
+const description = (name: string) => SLACK_TOOLS.find((tool) => tool.name === name)!.description;
+
+// Slack's search documents phrases, - to leave words out and modifiers, but no OR, so a query
+// that uses OR does not find what it asks for.
+test("slack.search tells the model to search once per word instead of using OR", () => {
+  assert.match(description("slack.search"), /There is no OR: search once for each word or person\./);
 });
 
 test("slack.search with no matches says so", async () => {

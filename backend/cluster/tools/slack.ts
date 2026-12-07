@@ -64,7 +64,7 @@ export const SLACK_TOOLS: Tool[] = [
     name: "slack.search",
     source: "slack",
     write: false,
-    description: "Search the Slack messages you can see with Slack's search syntax, newest first, at most 100. Examples: `in:#dev deploy`, `from:@maya after:2026-12-01`, `\"exact phrase\"`, `has:link in:#general`, `during:today`. `in:#name` alone gives a channel's recent messages and its id: this is how to find a channel's id. Each result starts with its message id, for slack.thread or slack.send. It cannot see private channels or direct messages you are not in.",
+    description: "Search the Slack messages you can see with Slack's search syntax, newest first, at most 100. Examples: `in:#dev deploy`, `from:@maya after:2026-12-01`, `\"exact phrase\"`, `has:link in:#general`, `during:today`. There is no OR: search once for each word or person. `in:#name` alone gives a channel's recent messages and its id: this is how to find a channel's id. Each result starts with its message id, for slack.thread or slack.send. It cannot see private channels or direct messages you are not in.",
     params: { query: { type: "string", description: "A Slack search, like in:#dev deploy or from:@maya after:2026-12-01." } },
     required: ["query"],
     check: queryWithin("query", "search"),
