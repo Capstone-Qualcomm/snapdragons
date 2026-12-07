@@ -3,8 +3,15 @@ import type { OutlookConnection } from "./outlook-auth.ts";
 export type OutlookMessage = {
   id: string;
   from: string;
+  fromAddress: string;
+  // The first recipients, as "Name <address>"; toCount says how many there are in all.
+  to: string[];
+  toCount: number;
   subject: string;
   receivedAt: string;
+  isRead: boolean;
+  hasAttachments: boolean;
+  preview: string;
   url: string;
 };
 
@@ -23,8 +30,11 @@ type GraphMessage = {
   conversationId?: unknown;
   isRead?: unknown;
   from?: GraphAddress;
+  toRecipients?: unknown;
   subject?: unknown;
   receivedDateTime?: unknown;
+  hasAttachments?: unknown;
+  bodyPreview?: unknown;
   webLink?: unknown;
   uniqueBody?: { content?: unknown };
   body?: { content?: unknown };
@@ -48,7 +58,8 @@ export class OutlookError extends Error {
 
 const graphOrigin = "https://graph.microsoft.com";
 const pageSize = 50;
-const summaryFields = "id,isRead,from,subject,receivedDateTime,webLink";
+const shownRecipients = 20;
+const summaryFields = "id,isRead,from,toRecipients,subject,receivedDateTime,hasAttachments,bodyPreview,webLink";
 // Graph's message ids are base64 with these characters. Checked before an id goes into a path, so
 // nothing can turn it into another route (a ".." would).
 const MESSAGE_ID = /^[A-Za-z0-9+/=_-]{1,400}$/;
@@ -193,16 +204,35 @@ function isMessage(value: unknown): value is GraphMessage {
 
 const text = (value: unknown) => typeof value === "string" ? value : "";
 
-function sender(message: GraphMessage): string {
-  return text(message.from?.emailAddress?.name) || text(message.from?.emailAddress?.address) || "Unknown sender";
+function sender(message: GraphMessage) {
+  const name = text(message.from?.emailAddress?.name);
+  const address = text(message.from?.emailAddress?.address);
+  return { from: name || address || "Unknown sender", fromAddress: address };
+}
+
+// "Name <address>" for the first recipients, and how many there are.
+function people(value: unknown): { names: string[]; count: number } {
+  const list = Array.isArray(value) ? value as GraphAddress[] : [];
+  const names = list.slice(0, shownRecipients).map(({ emailAddress }) => {
+    const name = text(emailAddress?.name);
+    const address = text(emailAddress?.address);
+    return name && address && name !== address ? `${name} <${address}>` : name || address;
+  });
+  return { names, count: list.length };
 }
 
 function toMessage(message: GraphMessage): OutlookMessage {
+  const to = people(message.toRecipients);
   return {
     id: message.id as string,
-    from: sender(message),
+    ...sender(message),
+    to: to.names,
+    toCount: to.count,
     subject: text(message.subject) || "(no subject)",
     receivedAt: message.receivedDateTime as string,
+    isRead: message.isRead === true,
+    hasAttachments: message.hasAttachments === true,
+    preview: text(message.bodyPreview),
     url: text(message.webLink),
   };
 }
@@ -210,7 +240,7 @@ function toMessage(message: GraphMessage): OutlookMessage {
 function toThreadMessage(message: GraphMessage): OutlookThreadMessage {
   return {
     id: message.id as string,
-    from: sender(message),
+    from: sender(message).from,
     subject: text(message.subject) || "(no subject)",
     receivedAt: message.receivedDateTime as string,
     content: typeof message.uniqueBody?.content === "string" ? message.uniqueBody.content : text(message.body?.content),
