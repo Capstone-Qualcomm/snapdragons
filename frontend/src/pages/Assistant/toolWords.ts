@@ -1,6 +1,6 @@
 // The words the Assistant page uses for the agent's tools: what each tool does, what each argument of
 // a change is, and what a value means. Plain data and small functions with no imports, so Node can
-// import them as well as the page.
+// import them as well as the page: tests/toolWords.test.ts checks them against the backend's tools.
 
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
