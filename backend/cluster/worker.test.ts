@@ -214,7 +214,8 @@ test("an agent step runs through the gateway's services, shows refusals to the m
       res.end(JSON.stringify(body));
     };
     if (req.url === "/llm") return answer(200, { text: replies.shift() });
-    if (req.url === "/tools?cap=cap-1") return answer(200, { tools: MANIFEST });
+    // What the gateway knows of the person's apps comes with the tools; an entry that is not an app's state is dropped.
+    if (req.url === "/tools?cap=cap-1") return answer(200, { tools: MANIFEST, about: [{ app: "Jira", state: "on", as: ["site: Acme", 7] }, { app: "Outlook", state: "off" }, { app: "Teams", state: "gone" }, "Slack"] });
     // The gateway is restarting the first time it is asked.
     if (req.url === "/tools/jira.my_issues") return ++jiraCalls === 1 ? answer(503, { error: "The gateway is starting." }) : answer(200, { ok: true, text: "QT1S-46: Fix the build" });
     answer(403, { error: "This job may not use notion.pages." });
@@ -246,6 +247,8 @@ test("an agent step runs through the gateway's services, shows refusals to the m
   assert.deepEqual(asked, ["GET /tools?cap=cap-1", "POST /llm", "POST /tools/jira.my_issues", "POST /tools/jira.my_issues", "POST /llm", "POST /tools/notion.pages", "POST /llm"]);
   // Room for a whole answer of about 4,000 characters.
   assert.equal(bodies[0].maxTokens, 2500);
+  const brief = (bodies[0].messages as Array<{ content: string }>)[1].content;
+  assert.match(brief, /<data from="apps">\nJira: connected \(site: Acme\)\nOutlook: connected, but turned off\n<\/data>/);
   assert.deepEqual(bodies[1], { cap: "cap-1", args: {} });
   const turns = calls.filter((call) => call.type === "turn") as Array<{ worker: string; task: string; n: number; rec: { ok?: boolean; observation?: string }; yield?: { answer: string } }>;
   assert.deepEqual(turns.map((turn) => [turn.worker, turn.task, turn.n]), [["Q-02", "T-7", 1], ["Q-02", "T-7", 2], ["Q-02", "T-7", 3]]);
@@ -266,7 +269,7 @@ function scripted(replies: string[], waitMs: number): AgentServices & { modelCal
       await sleep(waitMs, undefined, { signal });
       return replies.shift()!;
     },
-    manifest: async () => MANIFEST,
+    manifest: async () => ({ tools: MANIFEST, about: [] }),
     tool: async (_cap, name) => ({ ok: true, text: `${name} result` }),
   };
 }

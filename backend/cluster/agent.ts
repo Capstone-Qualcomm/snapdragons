@@ -74,6 +74,15 @@ export const MAX_LIST = 50;
 export const typeName = (param: Param) => (param.type === "strings" ? "list of strings" : param.type);
 export type ToolSpec = { name: string; source: string; write: boolean; description: string; params: Record<string, Param>; required: string[] };
 
+// One of the person's apps as it was when the job started: on, connected but turned off, not
+// connected, or unknown when it did not say in time. as is who they are in it ("login: ana-l"), when
+// its status says. It is personal, so it never goes in the log: the gateway keeps it with the job's
+// capability and hands it to each board with the tools, so a board taking a step over has it too.
+export type AppState = { app: string; state: "on" | "off" | "not connected" | "unknown"; as?: string[] };
+export const APP_STATES: Array<AppState["state"]> = ["on", "off", "not connected", "unknown"];
+// What a step is given when it starts: the tools, and who the person is in their apps.
+export type Listing = { tools: ToolSpec[]; about: AppState[] };
+
 // What the job itself carries in the queue. owner is the gateway's tag for the browser that
 // asked; only the gateway can tell whose it is.
 export type AgentJob = {
@@ -174,9 +183,9 @@ export type LoopDeps = {
   // A tool's result as text for the model. ok is false when the tool itself failed (not found,
   // not connected): the model sees why and can try something else.
   tool: (name: string, args: Record<string, Json>, signal: AbortSignal) => Promise<{ ok: boolean; text: string }>;
-  // The tools the gateway knows, asked for once when the step starts. Both this and tool throw
-  // agentLoop's Gone when the job's access to the person's apps has ended.
-  manifest: (signal: AbortSignal) => Promise<ToolSpec[]>;
+  // The tools the gateway knows and what it knows of the person, asked for once when the step starts.
+  // Both this and tool throw agentLoop's Gone when the job's access to the person's apps has ended.
+  manifest: (signal: AbortSignal) => Promise<Listing>;
   // Commits one turn. False means the step is no longer this board's, and the loop stops.
   commit: (turn: Omit<TurnCommand, "type" | "worker" | "task">) => Promise<boolean>;
   now?: () => number;

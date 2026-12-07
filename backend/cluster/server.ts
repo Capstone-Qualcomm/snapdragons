@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hasConnectedSession } from "../sessions.mts";
 import { capRefOf, MAX_TIME_ZONE } from "./agent.ts";
-import type { ActionRecord, AgentJob } from "./agent.ts";
+import type { ActionRecord, AgentJob, AppState } from "./agent.ts";
 import { call, fetchAs, listIn, MAX_TEXT, runTool, SourceError, specsFor, STORY_POINTS, ticketProblem, TITLES, TOOLS } from "./agentTools.ts";
 import { complete, jsonFrom } from "./llm.ts";
 import type { Message } from "./llm.ts";
@@ -158,6 +158,29 @@ function timeZoneOf(value: unknown): string | undefined {
   }
 }
 
+// The fields of each app's connection status (its backend's status()) that say who the person is there.
+const WHO: Record<string, Array<[field: string, label: string]>> = {
+  github: [["user", "login"]],
+  slack: [["team", "workspace"]],
+  outlook: [["email", "email"], ["user", "name"]],
+  teams: [["email", "email"], ["user", "name"]],
+  notion: [["user", "name"], ["workspace", "workspace"]],
+};
+
+// Who the person is in an app, as "label: value", from its connection status. The values are the app's
+// words and go into the agent's prompt, so each is put on one line and cut short. Jira says only which
+// site they are signed in to. A name that is the email again (Outlook and Teams fall back to it) is said once.
+export function whoIn(source: string, status: Record<string, unknown>): string[] {
+  const clean = (value: unknown) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 100) : "");
+  const named = (WHO[source] ?? []).map(([field, label]) => [label, clean(status[field])]);
+  if (source === "jira" && Array.isArray(status.sites)) {
+    const site = (status.sites as Array<Record<string, unknown> | null>).find((entry) => entry?.id === status.cloudId);
+    named.push(["site", [clean(site?.name), clean(site?.url)].filter(Boolean).join(" ")]);
+  }
+  const said = new Set<string>();
+  return named.filter(([, value]) => value && !said.has(value) && said.add(value)).map(([label, value]) => `${label}: ${value}`);
+}
+
 // Someone else's agent job as the shared state shows it. Where the person is, by their time zone, is theirs too,
 // and why a job stopped can quote what a tool last read from their apps.
 // Its capability's reference is of no use to anyone else either.
@@ -265,8 +288,10 @@ export function createClusterServer(options: ServerOptions = {}) {
 
   // What each agent job's boards may do, by a random id its steps carry: use these tools as this browser,
   // until expiresAt. Like the askers, the sid never leaves this process, and the queue never sees it.
+  // about, who the person is in each app, is handed to the boards with the tools and kept out of the log
+  // the same way: it is personal, and every board that writes the job's prompt asks for it here.
   // ponytail: held in memory; a gateway restart loses them, and a running job's tool calls are then refused.
-  type Cap = { sid: string; owner: string; job?: string; tools: string[]; expiresAt: number };
+  type Cap = { sid: string; owner: string; job?: string; tools: string[]; about: AppState[]; expiresAt: number };
   const caps = new Map<string, Cap>();
   // By owner as well as job id: a cluster started over numbers its jobs from J-1 again, and someone
   // else's J-1 must never run as this browser.
@@ -343,18 +368,25 @@ export function createClusterServer(options: ServerOptions = {}) {
   // The tools of the sources this browser has connected and turned on, by each source's own answer, so the
   // model is not offered tools that could only say "not connected". A source that does not answer, or not
   // within CONNECTION_CHECK_MS, is left out, so one hung source does not hold up every request.
-  async function toolsFor(sid: string): Promise<string[]> {
+  // about is the same answers for the prompt: each app's state, and who the person is in the ones that are on.
+  async function appsFor(sid: string): Promise<{ tools: string[]; about: AppState[] }> {
     const fetchSource = fetchAs(sid, sourceUrl, appOrigin, CONNECTION_CHECK_MS);
     const sources = [...new Set(TOOLS.map((tool) => tool.source))];
-    const on = await Promise.all(sources.map(async (source) => {
+    const about = await Promise.all(sources.map(async (source): Promise<AppState> => {
+      const app = TITLES[source];
       try {
-        const status = (await (await fetchSource(source, `/api/${source}/connection`)).json()) as Record<string, { connected?: unknown; enabled?: unknown }> | null;
-        return status?.[source]?.connected === true && status[source].enabled === true;
+        const response = await fetchSource(source, `/api/${source}/connection`);
+        if (!response.ok) return { app, state: "unknown" };
+        const status = ((await response.json()) as Record<string, Record<string, unknown> | undefined> | null)?.[source];
+        if (status?.connected !== true) return { app, state: "not connected" };
+        if (status.enabled !== true) return { app, state: "off" };
+        const as = whoIn(source, status);
+        return { app, state: "on", ...(as.length > 0 && { as }) };
       } catch {
-        return false;
+        return { app, state: "unknown" };
       }
     }));
-    return TOOLS.filter((tool) => on[sources.indexOf(tool.source)]).map((tool) => tool.name);
+    return { tools: TOOLS.filter((tool) => about[sources.indexOf(tool.source)].state === "on").map((tool) => tool.name), about };
   }
 
   // An agent job for the browser that asked, with the tools of the sources it has on.
@@ -370,11 +402,11 @@ export function createClusterServer(options: ServerOptions = {}) {
     count(starting, owner, 1);
     const id = randomUUID();
     try {
-      const tools = await toolsFor(sid);
+      const { tools, about } = await appsFor(sid);
       // The code tells the page to offer the way to Connections, whatever the sentence says.
       if (!tools.length) return [400, { error: "Connect a source and turn it on before asking the agent.", code: "no_source" }];
       if (!makeRoom(owner, jobs)) return [429, { error: "The agent is busy with other people's requests. Try again later." }];
-      const cap: Cap = { sid, owner, tools, expiresAt: Date.now() + CAP_MS };
+      const cap: Cap = { sid, owner, tools, about, expiresAt: Date.now() + CAP_MS };
       caps.set(id, cap);
       const timeZone = timeZoneOf(body.timeZone);
       const job = (await clusterRequest({ type: "agent", owner, cap: id, prompt, tools, ...(timeZone && { timeZone }) })) as { id: string };
@@ -1137,7 +1169,7 @@ export function createClusterServer(options: ServerOptions = {}) {
       }
       if (req.method === "GET" && url.pathname === "/tools") {
         const cap = liveCap(url.searchParams.get("cap"));
-        return cap ? send(res, 200, { tools: specsFor(cap.tools) }) : send(res, 410, { error: "That capability is unknown or has expired." });
+        return cap ? send(res, 200, { tools: specsFor(cap.tools), about: cap.about }) : send(res, 410, { error: "That capability is unknown or has expired." });
       }
       const tool = url.pathname.match(/^\/tools\/([a-z_.]+)$/);
       if (req.method === "POST" && tool) {

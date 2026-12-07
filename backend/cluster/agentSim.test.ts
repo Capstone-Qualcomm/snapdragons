@@ -386,7 +386,7 @@ export async function simulate(seed: number, stats: Stats, profile: Profile = PR
         const taken = messages.filter((m) => m.role === "assistant").length;
         return wait(b, gen, "model", () => modelReply(r, agent, taken, agent.turnsLeft - (taken - before) <= 1), signal);
       },
-      manifest: (signal) => wait(b, gen, "manifest", () => { if (r.chance(0.03)) throw new Error("HTTP 503"); if (r.chance(0.004)) throw new Gone("gone"); return MANIFEST; }, signal),
+      manifest: (signal) => wait(b, gen, "manifest", () => { if (r.chance(0.03)) throw new Error("HTTP 503"); if (r.chance(0.004)) throw new Gone("gone"); return { tools: MANIFEST, about: [] }; }, signal),
       tool: (_name, _args, signal) => wait(b, gen, "tool", () => toolResult(r), signal),
       commit: async (turn) => (await call(b, gen, { type: "turn", worker: b.id, task: task.id, ...turn }, ctrl.signal)) === true,
       now: () => clock,

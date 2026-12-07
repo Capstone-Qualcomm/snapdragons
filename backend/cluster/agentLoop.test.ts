@@ -36,7 +36,7 @@ function fakes(script: Script, { results, ...overrides }: Partial<LoopDeps> & { 
   const commits: Array<Omit<TurnCommand, "type" | "worker" | "task">> = [];
   let clock = 1000;
   const deps: LoopDeps = {
-    manifest: async () => MANIFEST,
+    manifest: async () => ({ tools: MANIFEST, about: [] }),
     model: async (messages, signal) => {
       prompts.push(messages);
       const next = script.shift();
@@ -323,7 +323,7 @@ test("the same loop runs differently shaped tasks with no task-specific code", a
 
 test("the step's tools are asked for once, and a gateway that is down for a moment is waited out", async () => {
   let asks = 0;
-  const { deps, commits, prompts } = fakes([tool("jira.my_issues"), final("Done.")], { manifest: async () => (++asks < 3 ? Promise.reject(new Error("The gateway could not answer (HTTP 503).")) : MANIFEST) });
+  const { deps, commits, prompts } = fakes([tool("jira.my_issues"), final("Done.")], { manifest: async () => (++asks < 3 ? Promise.reject(new Error("The gateway could not answer (HTTP 503).")) : { tools: MANIFEST, about: [] }) });
   await runStep(step(), context(), deps, signal(), { backoffMs: 1 });
   assert.equal(asks, 3);
   assert.equal(prompts.length, 2);

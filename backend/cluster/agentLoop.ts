@@ -167,8 +167,8 @@ export async function runStep(task: ClaimedStep, context: AgentContext, deps: Lo
       const startedAt = now();
       const lastTurn = context.turnsLeft - taken <= 1;
       // Each turn taken since the claim is one the job can no longer give a split or a proposal.
-      const step: Step = { ...waits, context: { ...context, turnsSpare: context.turnsSpare - taken }, deps, manifest: listed.value };
-      const messages = buildMessages(step.context, turns, step.manifest, { lastTurn });
+      const step: Step = { ...waits, context: { ...context, turnsSpare: context.turnsSpare - taken }, deps, manifest: listed.value.tools };
+      const messages = buildMessages(step.context, turns, step.manifest, { lastTurn, about: listed.value.about });
       const asked = await patiently(() => deps.model(messages, signal), step);
       const reply = cut("value" in asked ? asked.value : "", MAX_REPLY);
       const outcome = "error" in asked ? failed(`The model could not be reached: ${asked.error.message}`) : await outcomeOf(asked.value, step, turns, lastTurn, repairs);

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { MAX_ARGS, MAX_LIST, partsPayable, typeName } from "./agent.ts";
-import type { Action, AgentContext, ToolSpec, TurnRec } from "./agent.ts";
+import type { Action, AgentContext, AppState, ToolSpec, TurnRec } from "./agent.ts";
 import { argsLength } from "./agentQueue.ts";
 import { jsonIn } from "./llm.ts";
 import type { Message } from "./llm.ts";
@@ -248,9 +248,26 @@ function when({ askedAt, timeZone }: AgentContext): string[] {
   ];
 }
 
+// Who the person is in each app they connected, and which apps this job cannot reach, so the model
+// knows which account is theirs and can tell them to connect an app instead of saying it cannot help.
+// The names are the apps' own words, so they are data.
+const APP_WORDS: Record<AppState["state"], string> = { on: "connected", off: "connected, but turned off", "not connected": "not connected", unknown: "did not say whether it is connected in time" };
+
+function aboutPerson(about: AppState[]): string[] {
+  if (!about.length) return [];
+  const line = ({ app, state, as = [] }: AppState) => `${app}: ${APP_WORDS[state]}${state === "on" && as.length ? ` (${as.join("; ")})` : ""}`;
+  return [
+    "## About the person",
+    "What their apps said about them when they asked: who they are in each, and which apps this request cannot use. An app that is not connected, or is turned off, has no tools here.",
+    data({ from: "apps" }, about.map(line).join("\n")),
+    "If the request needs an app that is not connected or is turned off, say so and tell them to connect it or turn it on in Connections; never guess what it holds.",
+    "",
+  ];
+}
+
 // The first user message: what to do, how to reply, the rules and the tools, then the request
 // itself and whatever this step was waiting on, last, where the model reads it most closely.
-function brief(context: AgentContext, tools: ToolSpec[], manifest: ToolSpec[], past: string[]): string {
+function brief(context: AgentContext, tools: ToolSpec[], manifest: ToolSpec[], past: string[], about: AppState[]): string {
   const reads = tools.filter((tool) => !tool.write);
   const writes = tools.filter((tool) => tool.write);
   return [
@@ -270,6 +287,7 @@ function brief(context: AgentContext, tools: ToolSpec[], manifest: ToolSpec[], p
     "## Tools",
     ...toolList(reads, writes),
     "",
+    ...aboutPerson(about),
     ...when(context),
     "",
     context.goal === null ? "## The person's request" : "## The person's whole request (for context only: other workers do the rest)",
@@ -283,7 +301,8 @@ function brief(context: AgentContext, tools: ToolSpec[], manifest: ToolSpec[], p
 
 // The messages for the step's next model call: the brief, then the step's own committed turns as
 // the model's replies and what each got back. The last message says whether this is the last turn.
-export function buildMessages(context: AgentContext, turns: TurnRec[], manifest: ToolSpec[], { lastTurn }: { lastTurn: boolean }): Message[] {
+// about is the person's apps as the gateway lists them with the tools.
+export function buildMessages(context: AgentContext, turns: TurnRec[], manifest: ToolSpec[], { lastTurn, about = [] }: { lastTurn: boolean; about?: AppState[] }): Message[] {
   const tools = toolsFor(manifest, context.tools, context.child);
   // Drawn twice: once to measure every earlier text, oldest first, and once with each cut to what the
   // budget allows it. Both draws meet the texts in the same order, so each gets its own allowance.
@@ -301,7 +320,7 @@ export function buildMessages(context: AgentContext, turns: TurnRec[], manifest:
   const room = allowances(lengths, HISTORY_BUDGET - parts);
   let next = 0;
   const { past, replayed } = draw((text) => cut(text, room[next++]));
-  const messages: Message[] = [{ role: "system", content: SYSTEM }, { role: "user", content: brief(context, tools, manifest, past) }, ...replayed];
+  const messages: Message[] = [{ role: "system", content: SYSTEM }, { role: "user", content: brief(context, tools, manifest, past, about) }, ...replayed];
   messages[messages.length - 1].content += `\n\n${lastTurn ? LAST_TURN : NEXT_TURN}`;
   return messages;
 }
