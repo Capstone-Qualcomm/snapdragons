@@ -186,6 +186,35 @@ test("rejects mail changes from other sites", async () => {
   assert.equal(calls.length, before);
 });
 
+test("answers with Outlook's own words and status when it refuses, and 502 when it fails", async () => {
+  const { fetchImpl } = fakeMicrosoft((call) => {
+    if (call.path === "/v1.0/me/messages/gone/reply") return new Response(null, { status: 404 });
+    if (call.path === "/v1.0/me/messages/busy/reply") return Response.json({ error: { message: "Too many requests" } }, { status: 429 });
+    if (call.path === "/v1.0/me/messages/down/reply") return new Response(null, { status: 503 });
+    return undefined;
+  });
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+
+  const gone = await post(base, "/api/outlook/messages/gone/reply", { comment: "hi" });
+  assert.equal(gone.status, 404);
+  const busy = await post(base, "/api/outlook/messages/busy/reply", { comment: "hi" });
+  assert.equal(busy.status, 429);
+  assert.match((await busy.json()).error, /Too many requests/);
+  assert.equal((await post(base, "/api/outlook/messages/down/reply", { comment: "hi" })).status, 502);
+});
+
+test("refuses a message id that is not shaped like Outlook's before asking Outlook", async () => {
+  const { fetchImpl, calls } = fakeMicrosoft();
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+  const before = calls.length;
+
+  assert.equal((await fetch(base + "/api/outlook/messages/a..b/thread")).status, 400);
+  assert.equal((await post(base, "/api/outlook/messages/a%3Fx%3D1/delete")).status, 400);
+  assert.equal(calls.length, before);
+});
+
 test("keeps an Outlook connection after the server restarts", async () => {
   const { fetchImpl } = fakeMicrosoft((call) => call.path === "/v1.0/me/mailFolders/inbox/messages" ? Response.json({ value: [] }) : undefined);
   await connectOutlook(await startServer(fetchImpl));
