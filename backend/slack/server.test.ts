@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { createSlackServer } from "./server.ts";
+import { SLACK_READS } from "./slack-api.ts";
 
 // Save connected sessions in a temp folder instead of the repo's .data.
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "snapdragons-slack-"));
@@ -377,4 +378,67 @@ test("accepts a session cookie the server has not seen and only sets one when mi
   assert.equal(unseen.status, 200);
   assert.equal(unseen.headers.get("set-cookie"), null);
   assert.match(fresh.headers.get("set-cookie") ?? "", /^sid=[0-9a-f]{64}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=31536000$/);
+});
+
+const apiRead = (path: string) => `/api/slack/api?${new URLSearchParams({ path })}`;
+
+test("calls one of Slack's reads with a GET and its parameters, and passes Slack's JSON back", async () => {
+  const history = { ok: true, messages: [{ user: "U2", text: "Shipping today", ts: "1712345678.000100", reactions: [{ name: "tada", users: ["U3"], count: 1 }] }], has_more: false };
+  const slack = await startSlack({ "conversations.history": history });
+  const response = await fetch(slack.base + apiRead("/conversations.history?channel=C0123ABC&latest=1712345678.000100&inclusive=true&limit=1"));
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { answer: history });
+  assert.deepEqual(slack.calls, [{ method: "conversations.history", params: { channel: "C0123ABC", latest: "1712345678.000100", inclusive: "true", limit: "1" }, body: null }]);
+});
+
+test("every allowed Slack read reaches Slack", async () => {
+  const slack = await startSlack(Object.fromEntries(SLACK_READS.map((method) => [method, { ok: true }])));
+  for (const method of SLACK_READS) assert.equal((await fetch(slack.base + apiRead(`/${method}`))).status, 200, method);
+  assert.deepEqual(slack.calls.map((call) => call.method), SLACK_READS);
+});
+
+test("refuses every Slack method that is not an allowed read, before asking Slack, and says it is not a read", async () => {
+  const slack = await startSlack({});
+  const writes = [
+    "chat.postMessage", "chat.postEphemeral", "chat.update", "chat.delete", "chat.meMessage", "chat.scheduleMessage", "chat.deleteScheduledMessage", "chat.unfurl",
+    "conversations.join", "conversations.leave", "conversations.open", "conversations.close", "conversations.create", "conversations.archive", "conversations.invite",
+    "conversations.kick", "conversations.mark", "conversations.rename", "conversations.setTopic", "conversations.setPurpose",
+    "reactions.add", "reactions.remove", "pins.add", "pins.remove", "stars.add", "files.delete", "files.upload", "reminders.add",
+    "users.setPresence", "users.profile.set", "dnd.setSnooze", "auth.revoke", "rtm.connect", "apps.uninstall",
+    // Reads this app's scopes do not cover: left out so the model is not taught to fail.
+    "reactions.get", "reactions.list", "pins.list", "users.profile.get", "users.lookupByEmail", "team.info", "files.list",
+  ];
+  for (const method of writes) {
+    const response = await fetch(slack.base + apiRead(`/${method}?channel=C1&text=hi`));
+    assert.equal(response.status, 400, method);
+    const said = (await response.json()).error;
+    assert.ok(said.startsWith(`"${method}" is not one of the Slack reads allowed here. Only these methods can be called: auth.test, `), said);
+    assert.ok(said.endsWith("A change to Slack goes through slack.send, with the person's approval."), said);
+  }
+  const odd: Array<[string, RegExp]> = [
+    ["/conversations.history/../chat.postMessage", /must not contain \.\./],
+    ["/conversations.history/", /is not one of the Slack reads/],
+    ["/CONVERSATIONS.HISTORY", /is not one of the Slack reads/],
+    ["/conversations.history?token=xoxp-1", /leave token out/],
+    ["https://slack.com/api/chat.postMessage", /not a full address/],
+    ["/chat.postMessage%3Fx", /is not one of the Slack reads/],
+  ];
+  for (const [path, words] of odd) {
+    const response = await fetch(slack.base + apiRead(path));
+    assert.equal(response.status, 400, path);
+    assert.match((await response.json()).error, words, path);
+  }
+  assert.equal(slack.calls.length, 0);
+});
+
+test("a Slack read refused for a missing permission says which one; one that is not JSON is not passed on", async () => {
+  const slack = await startSlack({ "conversations.info": { ok: false, error: "missing_scope", needed: "channels:read" } });
+  const refused = await fetch(slack.base + apiRead("/conversations.info?channel=C1"));
+  assert.deepEqual([refused.status, (await refused.json()).error], [403, "Slack has not given this app the permission it needs for this. It needs channels:read."]);
+
+  const html = await startServer(async (input) => (String(input).includes("oauth.v2.access") ? Response.json({ ok: true, authed_user: { id: "U1", access_token: "t" } }) : new Response("<html>", { headers: { "content-type": "text/html" } })));
+  await connectSlack(html);
+  const response = await fetch(html + apiRead("/auth.test"));
+  assert.deepEqual([response.status, (await response.json()).error], [502, "Slack answered with something other than JSON (text/html), which cannot be passed on: ask for a JSON resource."]);
 });

@@ -1,4 +1,6 @@
 import type { SlackConnection } from "./slack-auth.ts";
+import { apiAnswer, apiPath } from "../source-server.mts";
+import type { ApiRule } from "../source-server.mts";
 
 type SlackApiOptions = {
   slackConnection: SlackConnection;
@@ -54,8 +56,42 @@ const isoTime = (ts: unknown) => new Date(Number(ts ?? 0) * 1000).toISOString();
 
 const lookback = 3 * 24 * 60 * 60;
 
+// Slack's Web API runs any method from a GET, including ones that post, delete or join, so an agent's
+// last-resort read may call only these: each one only reads, and each is covered by the user scopes
+// this app asks for (search:read, the *:history scopes, im:read, users:read, chat:write) or needs none.
+// The conversations.* and users.conversations reads cover direct messages only, as only im:read of the
+// *:read scopes is granted; Slack refuses other kinds itself.
+export const SLACK_READS = [
+  "auth.test", // none: who the token is
+  "bots.info", // users:read
+  "chat.getPermalink", // none: a message's link
+  "chat.scheduledMessages.list", // none: your scheduled messages
+  "conversations.history", // *:history
+  "conversations.replies", // *:history
+  "conversations.info", // im:read
+  "conversations.list", // im:read
+  "conversations.members", // im:read
+  "users.conversations", // im:read
+  "search.messages", // search:read
+  "search.files", // search:read
+  "search.all", // search:read
+  "users.info", // users:read
+  "users.list", // users:read
+  "users.getPresence", // users:read
+];
+
+const readable: ApiRule = (path, query) => {
+  const method = path.slice(1);
+  if (!SLACK_READS.includes(method)) {
+    return `"${method}" is not one of the Slack reads allowed here. Only these methods can be called: ${SLACK_READS.join(", ")}. A change to Slack goes through slack.send, with the person's approval.`;
+  }
+  return query.has("token") ? "The token is sent for you: leave token out." : null;
+};
+
 export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) {
-  async function slackRequest(method: string, params: Record<string, string> = {}, post = false): Promise<Record<string, unknown>> {
+  // read, when given, reads a successful answer in place of reading it whole as JSON, and throws a
+  // SlackError when it cannot be passed on.
+  async function slackRequest(method: string, params: Record<string, string> = {}, post = false, read?: (response: Response) => Promise<unknown>): Promise<Record<string, unknown>> {
     const token = slackConnection.token?.accessToken;
     if (!token) throw new SlackError("Slack is not connected. Connect Slack.", 401);
     const url = new URL(`https://slack.com/api/${method}`);
@@ -67,12 +103,15 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     } else {
       for (const [name, value] of Object.entries(params)) url.searchParams.set(name, String(value));
     }
-    let result: Raw;
+    let response: Response;
+    let answer: unknown;
     try {
-      result = record(await (await fetchImpl(url, init)).json());
+      response = await fetchImpl(url, init);
+      if (!read) answer = await response.json();
     } catch {
       throw new SlackError("Slack could not be reached or did not answer.", 502);
     }
+    const result = record(read ? await read(response) : answer);
     if (!result.ok) {
       const code = String(result.error ?? "an error");
       if (signedOut.includes(code)) throw new SlackError("Slack authorization expired. Reconnect Slack.", 401);
@@ -369,5 +408,20 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     }));
   }
 
-  return { getMessages, getContext, sendMessage, replyInThread, search, getThread, getHistory, findPeople, cleanText, needsReply, toItem };
+  // Anything else in Slack the person can read: one of SLACK_READS, called with a GET and the given
+  // parameters, and Slack's JSON answer as it is, or its refusal in words the agent can act on.
+  async function read(path: unknown): Promise<{ answer: Record<string, unknown> }> {
+    const checked = apiPath(path, "https://slack.com/api", readable);
+    if ("error" in checked) throw new Error(checked.error);
+    const url = new URL(checked.path, "https://slack.com");
+    const method = url.pathname.slice(1);
+    const answer = await slackRequest(method, Object.fromEntries(url.searchParams), false, async (response) => {
+      const read = await apiAnswer(response, "Slack");
+      if ("error" in read) throw new SlackError(read.error, read.status);
+      return read.data;
+    });
+    return { answer };
+  }
+
+  return { read, getMessages, getContext, sendMessage, replyInThread, search, getThread, getHistory, findPeople, cleanText, needsReply, toItem };
 }

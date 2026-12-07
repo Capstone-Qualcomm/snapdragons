@@ -130,6 +130,14 @@ export function createSlackServer(options: ServerOptions = {}) {
         }
         return true;
       }
+      if (req.method === "GET" && url.pathname === "/api/slack/api") {
+        try {
+          send(res, 200, await slackApi.read(url.searchParams.get("path")));
+        } catch (error) {
+          fail(res, error, "Could not read that from Slack.");
+        }
+        return true;
+      }
       if (req.method === "GET" && url.pathname === "/api/slack/people") {
         try {
           const name = (url.searchParams.get("name") ?? "").trim().replace(/^@/, "");
