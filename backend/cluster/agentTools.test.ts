@@ -211,6 +211,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "1 Teams messages matching lunch:\n19:abc_def@unq.gbl.spaces:1712345678901 | from Ana | 2026-11-29 11:00 UTC | Lunch?",
   },
   {
+    tool: "teams.api",
+    args: { path: "/v1.0/chats/19:abc@thread.v2/members" },
+    path: "/api/teams/api?path=%2Fv1.0%2Fchats%2F19%3Aabc%40thread.v2%2Fmembers",
+    answer: { answer: { "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#x", "@odata.count": 1, value: [{ "@odata.type": "#microsoft.graph.aadUserConversationMember", displayName: "Ana", roles: ["owner"], email: null }] } },
+    text: "value:\n  - displayName: Ana\n    roles: owner",
+  },
+  {
     tool: "notion.pages",
     args: {},
     path: "/api/notion/pages",
@@ -604,6 +611,7 @@ const TEXTS: Array<{ tool: string; args: Record<string, Json>; answer: unknown; 
   apiLong("github.api", "/repos/acme/api/pulls/42/commits"),
   apiLong("slack.api", "/conversations.history?channel=C0123ABC&limit=200"),
   apiLong("outlook.api", "/v1.0/me/messages?$select=subject&$top=100"),
+  apiLong("teams.api", "/v1.0/me/chats?$top=50"),
 ];
 
 test("every read whose result can be long takes skip, and is in a paging test below", () => {

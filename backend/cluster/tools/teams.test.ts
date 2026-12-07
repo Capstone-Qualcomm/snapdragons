@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runTool } from "../agentTools.ts";
 import type { Json } from "./shared.ts";
-import { fakeSource } from "./testing.ts";
+import { fakeSource, run } from "./testing.ts";
 import type { Seen } from "./testing.ts";
 
 // Each tool runs against a stand-in Teams backend that answers every request with status and answer.
@@ -179,4 +179,24 @@ test("teams.chats is not sent words longer than 200 characters", async () => {
   const source = await teams(200, { chats: [] });
   assert.deepEqual(await source.run("teams.chats", { query: "x".repeat(201) }), { ok: false, text: "query must be at most 200 characters." });
   assert.deepEqual(source.seen, []);
+});
+
+test("teams.api shows a message's reactions without Graph's metadata, and Graph's refusal in its words", async () => {
+  const path = "/v1.0/chats/19:abc@thread.v2/messages/1712345678901";
+  const message = { "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#x", id: "1712345678901", etag: "1712345678901", from: { user: { "@odata.type": "#microsoft.graph.teamworkUserIdentity", id: "u2", displayName: "Ana" } }, body: { contentType: "text", content: "Lunch?" }, reactions: [{ reactionType: "like", user: { user: { displayName: null, id: "u3" } } }], attachments: [], mentions: [] };
+  const result = await run("teams.api", { path }, 200, { answer: message });
+  assert.deepEqual(result.seen.map((seen) => seen.path), [`/api/teams/api?${new URLSearchParams({ path })}`]);
+  assert.equal(result.text, "id: 1712345678901\netag: 1712345678901\nfrom:\n  user:\n    id: u2\n    displayName: Ana\nbody:\n  contentType: text\n  content: Lunch?\nreactions:\n  - reactionType: like\n    user:\n      user:\n        id: u3");
+  const refused = await run("teams.api", { path: "/v1.0/me/joinedTeams" }, 403, { error: "Teams refused to read that (HTTP 403): Missing scope permissions on the request." });
+  assert.deepEqual({ ok: refused.ok, text: refused.text }, { ok: false, text: "Teams refused to read that (HTTP 403): Missing scope permissions on the request." });
+});
+
+test("teams.api takes Graph's next-page link as it is, and no address on another host", async () => {
+  const next = "https://graph.microsoft.com/v1.0/chats/19:abc@thread.v2/messages?$top=50&$skiptoken=x1";
+  const result = await run("teams.api", { path: next }, 200, { answer: { value: [] } });
+  assert.deepEqual(result.seen.map((seen) => seen.path), [`/api/teams/api?${new URLSearchParams({ path: "/v1.0/chats/19:abc@thread.v2/messages?$top=50&$skiptoken=x1" })}`]);
+  for (const path of ["https://evil.example/v1.0/me/chats", "https://graph.microsoft.com@evil.example/v1.0/me/chats"]) {
+    const refused = await run("teams.api", { path }, 200, { answer: {} });
+    assert.deepEqual({ ok: refused.ok, seen: refused.seen.length }, { ok: false, seen: 0 }, path);
+  }
 });

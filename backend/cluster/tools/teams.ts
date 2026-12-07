@@ -1,4 +1,4 @@
-import { call, chatLine, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, timeIn, when } from "./shared.ts";
+import { apiTool, call, chatLine, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, timeIn, when } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const TEAMS_ID = /^19:[\w.@-]{1,200}:\d{1,20}$/;
@@ -109,6 +109,13 @@ export const TEAMS_TOOLS: Tool[] = [
       const hits = listIn<SearchHit>(data, "messages", "teams");
       return entries(hits, (hit) => `${hit.id} | from ${snip(hit.from, 80)} | ${when(hit.sentAt)} | ${snip(hit.text, 300)}`, `Teams messages matching ${snip(query, 80)}`, args.skip, data.more === true ? [moreThan(hits.length, null, NARROW)] : []);
     },
+  }),
+  apiTool({
+    source: "teams",
+    api: "Graph chats (/v1.0/me/..., /v1.0/chats/...)",
+    small: "$select=, $top=",
+    examples: ["/v1.0/chats/19:abc@thread.v2/members", "/v1.0/chats/19:abc@thread.v2/messages/1712345678901"],
+    base: /^https:\/\/graph\.microsoft\.com(?=\/)/,
   }),
   {
     name: "teams.send",
