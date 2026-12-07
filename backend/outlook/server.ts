@@ -177,10 +177,7 @@ export function createOutlookServer(options: ServerOptions = {}) {
           send(res, 400, { error: "Give read, flagged or both, each true or false." });
           return true;
         }
-        await answer(res, async () => {
-          await outlookApi.markMessage(messageId, { read, flagged });
-          return { ok: true };
-        });
+        await answer(res, async () => ({ ok: true, ...await outlookApi.markMessage(messageId, { read, flagged }) }));
         return true;
       }
       if (!(MOVE_FOLDERS as readonly unknown[]).includes(body.folder)) {

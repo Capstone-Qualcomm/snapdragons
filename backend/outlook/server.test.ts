@@ -399,12 +399,12 @@ test("forwards an email with an optional comment", async () => {
 test("marks an email read or unread and flagged or not", async () => {
   const { fetchImpl, calls } = fakeMicrosoft((call) => {
     if (call.method !== "PATCH") return undefined;
-    return call.path === "/v1.0/me/messages/m1" ? Response.json({}) : new Response(null, { status: 404 });
+    return call.path === "/v1.0/me/messages/m1" ? Response.json({ id: "m1", subject: "Q3 plan" }) : new Response(null, { status: 404 });
   });
   const base = await startServer(fetchImpl);
   await connectOutlook(base);
 
-  assert.equal((await post(base, "/api/outlook/messages/m1/mark", { read: false, flagged: true })).status, 200);
+  assert.deepEqual(await (await post(base, "/api/outlook/messages/m1/mark", { read: false, flagged: true })).json(), { ok: true, subject: "Q3 plan" });
   assert.equal((await post(base, "/api/outlook/messages/m1/mark", { flagged: false })).status, 200);
   assert.deepEqual(calls.filter((call) => call.method === "PATCH").map((call) => JSON.parse(call.body!)), [
     { isRead: false, flag: { flagStatus: "flagged" } },
@@ -418,15 +418,15 @@ test("marks an email read or unread and flagged or not", async () => {
   assert.equal(calls.filter((call) => call.method === "PATCH").length, 3);
 });
 
-test("moves an email to Archive and gives its new id and link", async () => {
+test("moves an email to Archive and gives its new id, link and subject", async () => {
   const { fetchImpl, calls } = fakeMicrosoft((call) => call.path === "/v1.0/me/messages/m1/move"
-    ? Response.json({ id: "m1-archived", webLink: "https://outlook.office365.com/owa/?ItemID=m1-archived" }, { status: 201 })
+    ? Response.json({ id: "m1-archived", subject: "Q3 plan", webLink: "https://outlook.office365.com/owa/?ItemID=m1-archived" }, { status: 201 })
     : undefined);
   const base = await startServer(fetchImpl);
   await connectOutlook(base);
 
   const response = await post(base, "/api/outlook/messages/m1/move", { folder: "archive" });
-  assert.deepEqual(await response.json(), { ok: true, id: "m1-archived", url: "https://outlook.office365.com/owa/?ItemID=m1-archived" });
+  assert.deepEqual(await response.json(), { ok: true, id: "m1-archived", url: "https://outlook.office365.com/owa/?ItemID=m1-archived", subject: "Q3 plan" });
   assert.deepEqual(JSON.parse(calls.find((call) => call.path.endsWith("/move"))!.body!), { destinationId: "archive" });
 
   assert.equal((await post(base, "/api/outlook/messages/m1/move", { folder: "deleteditems" })).status, 400);

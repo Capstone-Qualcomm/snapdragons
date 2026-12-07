@@ -225,21 +225,25 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     await graph("/v1.0/me/sendMail", "send this email", "send", { method: "POST", json: { message, saveToSentItems: true } });
   }
 
-  async function markMessage(messageId: string, { read, flagged }: { read?: boolean; flagged?: boolean }): Promise<void> {
+  // Graph answers a change with the message, so its subject is given back to name it by.
+  async function markMessage(messageId: string, { read, flagged }: { read?: boolean; flagged?: boolean }): Promise<{ subject: string }> {
     const changes = {
       ...(read === undefined ? {} : { isRead: read }),
       ...(flagged === undefined ? {} : { flag: { flagStatus: flagged ? "flagged" : "notFlagged" } }),
     };
-    await graph(`/v1.0/me/messages/${messagePath(messageId)}`, "update this message", "change", { method: "PATCH", json: changes });
+    const response = await graph(`/v1.0/me/messages/${messagePath(messageId)}`, "update this message", "change", { method: "PATCH", json: changes });
+    const changed = await response.json().catch(() => null) as GraphMessage | null;
+    return { subject: text(changed?.subject) };
   }
 
-  // A moved message gets a new id in its new folder, so the new id and link are returned.
-  async function moveMessage(messageId: string, folder: MoveFolder): Promise<{ id: string; url: string }> {
+  // A moved message gets a new id in its new folder, so the new id and link are returned, with its subject.
+  async function moveMessage(messageId: string, folder: MoveFolder): Promise<{ id: string; url: string; subject: string }> {
     const response = await graph(`/v1.0/me/messages/${messagePath(messageId)}/move`, "move this message", "change", { method: "POST", json: { destinationId: folder } });
     const moved = await response.json().catch(() => null) as GraphMessage | null;
     return {
       id: typeof moved?.id === "string" ? moved.id : "",
       url: typeof moved?.webLink === "string" ? moved.webLink : "",
+      subject: text(moved?.subject),
     };
   }
 
