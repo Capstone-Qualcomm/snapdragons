@@ -197,7 +197,7 @@ export const JIRA_TOOLS: Tool[] = [
     name: "jira.people",
     source: "jira",
     write: false,
-    description: "Who you are in Jira, and the people whose name or email starts with name, up to 20: each with the account id that jira.search (assignee = \"<accountId>\") and jira.update_issue (assignee) take. Leave name out to learn only who you are. It finds no one if your Jira account may not browse users.",
+    description: "Who you are in Jira, and the people whose name or email starts with name, up to 20: each with the account id that jira.search (assignee = \"<accountId>\") and jira.update_issue or jira.create_issue (assignee) take. Leave name out to learn only who you are. It finds no one if your Jira account may not browse users.",
     params: { name: { type: "string", description: "The start of a person's name or email, like Sanyam." } },
     required: [],
     check: (args) => (String(args.name ?? "").length > 100 ? "name must be at most 100 characters." : null),
@@ -260,18 +260,26 @@ export const JIRA_TOOLS: Tool[] = [
     name: "jira.create_issue",
     source: "jira",
     write: true,
-    description: "Create a Jira issue in a project. projectKey comes from jira.projects; issueType is Task unless you say otherwise.",
+    description: "Create a Jira issue in a project. projectKey comes from jira.projects; issueType is Task unless you say otherwise. It can also be assigned, labelled, estimated and put under a parent issue (an epic, or a story for a subtask).",
     params: {
       projectKey: { type: "string", description: "A project key from jira.projects, like APP." },
       summary: { type: "string", description: "A one-line title, up to 255 characters." },
       description: { type: "string", description: "The issue's description." },
       issueType: { type: "string", description: "The issue type, like Task, Bug or Story. Task if left out." },
+      assignee: { type: "string", description: "An accountId from jira.people. Unassigned if left out." },
+      labels: { type: "strings", description: "Labels, each one word with no spaces." },
+      storyPointEstimate: { type: "number", description: "Story points.", enum: STORY_POINTS.map(String) },
+      parentKey: { type: "string", description: "The parent issue's key, like APP-3." },
     },
     required: ["projectKey", "summary", "description"],
-    check: (args) => ticketProblem({ ...args, issueType: args.issueType ?? "Task" }),
+    check: (args) => {
+      if (args.parentKey !== undefined && !ISSUE_KEY.test(String(args.parentKey))) return "parentKey must be an issue key like APP-3.";
+      return ticketProblem({ ...args, issueType: args.issueType ?? "Task" }) ?? fieldsProblem(args);
+    },
     async run(args, ctx) {
-      // The same ticket the Assistant's Notion-to-Jira action sends.
-      const created = await send(ctx, "jira", "/api/jira/issues/create", { projectKey: args.projectKey, summary: args.summary, description: args.description, issueType: args.issueType ?? "Task" }, `Whether the issue was created in ${args.projectKey} is unknown`);
+      // The same ticket the Assistant's Notion-to-Jira action sends, with the optional fields only when given.
+      const optional = Object.fromEntries(["assignee", "labels", "storyPointEstimate", "parentKey"].filter((name) => args[name] !== undefined).map((name) => [name, args[name]]));
+      const created = await send(ctx, "jira", "/api/jira/issues/create", { projectKey: args.projectKey, summary: args.summary, description: args.description, issueType: args.issueType ?? "Task", ...optional }, `Whether the issue was created in ${args.projectKey} is unknown`);
       return `Created ${created.key}: ${created.url}`;
     },
   },

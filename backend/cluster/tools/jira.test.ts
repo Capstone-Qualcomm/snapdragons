@@ -173,6 +173,29 @@ test("jira.update_issue says nothing changed when Jira refuses, and may have cha
   assert.deepEqual({ ok: unsure.ok, text: unsure.text }, { ok: null, text: "Whether APP-12 was changed is unknown: check Jira. Jira could not be reached or gave an answer that could not be read." });
 });
 
+test("jira.create_issue sends the optional fields only when given", async () => {
+  const ticket = { projectKey: "APP", summary: "Add search", description: "From the roadmap." };
+  const plain = await run("jira.create_issue", ticket, 201, { key: "APP-13", url: "https://x.atlassian.net/browse/APP-13" });
+  assert.deepEqual(plain.asked[0].body, { ...ticket, issueType: "Task" });
+  const full = await run("jira.create_issue", { ...ticket, issueType: "Story", assignee: "acc-sam", labels: ["search"], storyPointEstimate: 5, parentKey: "APP-3" }, 201, { key: "APP-14", url: "https://x.atlassian.net/browse/APP-14" });
+  assert.deepEqual(full.asked[0].body, { ...ticket, issueType: "Story", assignee: "acc-sam", labels: ["search"], storyPointEstimate: 5, parentKey: "APP-3" });
+  assert.deepEqual({ ok: full.ok, text: full.text }, { ok: true, text: "Created APP-14: https://x.atlassian.net/browse/APP-14" });
+});
+
+test("jira.create_issue is not sent an optional field Jira would not take", async () => {
+  const ticket = { projectKey: "APP", summary: "Add search", description: "" };
+  const cases: Array<[Record<string, Json>, string]> = [
+    [{ parentKey: "../APP-3" }, "parentKey must be an issue key like APP-3."],
+    [{ assignee: "sam@x.test" }, "assignee must be an accountId from jira.people."],
+    [{ labels: ["a b"] }, "each label must be one word with no spaces, up to 255 characters."],
+    [{ storyPointEstimate: 4 }, "storyPointEstimate must be one of: 1, 2, 3, 5, 8, 13, 21."],
+  ];
+  for (const [extra, text] of cases) {
+    const result = await run("jira.create_issue", { ...ticket, ...extra }, 201, {});
+    assert.deepEqual({ ok: result.ok, text: result.text, asked: result.asked }, { ok: false, text, asked: [] }, JSON.stringify(extra));
+  }
+});
+
 test("jira.comment posts the text on the issue and gives the comment's link", async () => {
   const result = await run("jira.comment", { key: "https://x.atlassian.net/browse/APP-12", body: "Fixed in #41." }, 201, { id: "10500", url: "https://x.atlassian.net/browse/APP-12?focusedCommentId=10500" });
   assert.deepEqual(result.asked, [{ path: "/api/jira/issues/APP-12/comments", body: { body: "Fixed in #41." } }]);
