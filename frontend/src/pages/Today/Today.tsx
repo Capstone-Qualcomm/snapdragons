@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "../../components/Icon";
 import { RelativeTime, SkeletonRows, SourceLogo } from "../../components/ui";
 import { api } from "../../lib/api";
@@ -62,11 +62,42 @@ const sorts: Array<{ value: Sort; label: string }> = [
   { value: "updated", label: "Updated" },
 ];
 
+export type Reminder = { id: string; source: "slack" | "outlook" | "teams"; messageId: string; title: string; from: string; url: string; dueAt: number; createdAt: number };
+
+function ReminderMenu({ label, onSelect }: { label: string; onSelect: (dueAt: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const menu = useRef<HTMLSpanElement>(null);
+  const now = Date.now();
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  useEffect(() => {
+    if (!open) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menu.current?.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, [open]);
+  return (
+    <span className="remind-menu" ref={menu}>
+      <button className="button small" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{label}</button>
+      {open && <span className="remind-options" role="group" aria-label="Choose reminder time">
+        <button type="button" onClick={() => { onSelect(Date.now() + 5_000); setOpen(false); }}>In 5 seconds <span className="remind-demo-label">(demo)</span></button>
+        <button type="button" onClick={() => { onSelect(now + 60 * 60_000); setOpen(false); }}>In 1 hour</button>
+        <button type="button" onClick={() => { onSelect(now + 3 * 60 * 60_000); setOpen(false); }}>In 3 hours</button>
+        <button type="button" onClick={() => { onSelect(tomorrow.getTime()); setOpen(false); }}>Tomorrow at 9 AM</button>
+      </span>}
+    </span>
+  );
+}
+
 // Today's work as a table: ranked, filterable by source, sortable by rank,
 // source or time. With nothing connected it shows sample rows, marked as such.
-export function TasksPanel({ items, cleared, loading, sample, checked, rankingMode, onDone, onUndo, onSaved, onOutlookAction, onOutlookReply, onSlackMessage }: {
+export function TasksPanel({ items, cleared, reminders, loading, sample, checked, rankingMode, onDone, onUndo, onSaved, onOutlookAction, onOutlookReply, onSlackMessage, onTeamsMessage, onRemind, onClearReminder, onRescheduleReminder }: {
   items: Item[];
   cleared: Item[];
+  reminders: Reminder[];
   loading: boolean;
   sample: boolean;
   rankingMode: "local" | "updating" | "gcp";
@@ -78,6 +109,10 @@ export function TasksPanel({ items, cleared, loading, sample, checked, rankingMo
   onOutlookAction: (messageId: string) => Promise<void>;
   onOutlookReply: (messageId: string, comment: string) => Promise<boolean>;
   onSlackMessage: (messageId: string, text: string) => Promise<boolean>;
+  onTeamsMessage: (messageId: string, text: string) => Promise<void>;
+  onRemind: (item: Item, dueAt: number) => Promise<void>;
+  onClearReminder: (id: string) => Promise<void>;
+  onRescheduleReminder: (reminder: Reminder, dueAt: number) => Promise<void>;
 }) {
   const [filter, setFilter] = useState<SourceName | "all">("all");
   const [sort, setSort] = useState<Sort>("rank");
@@ -132,11 +167,29 @@ export function TasksPanel({ items, cleared, loading, sample, checked, rankingMo
                 </tr>
               </thead>
               <tbody>
-                {rows.map(({ item, rank }) => <Row key={item.key} item={item} rank={rank} sample={sample} hidden={!shows(item)} onDone={() => onDone(item)} onSaved={onSaved} onOutlookAction={onOutlookAction} onOutlookReply={onOutlookReply} onSlackMessage={onSlackMessage} />)}
+                {rows.map(({ item, rank }) => <Row key={item.key} item={item} rank={rank} sample={sample} hidden={!shows(item)} reminder={item.source === "slack" || item.source === "outlook" || item.source === "teams" ? reminders.find((reminder) => reminder.id === `${item.source}:${item.data.id}`) : undefined} onDone={() => onDone(item)} onSaved={onSaved} onOutlookAction={onOutlookAction} onOutlookReply={onOutlookReply} onSlackMessage={onSlackMessage} onTeamsMessage={onTeamsMessage} onRemind={onRemind} />)}
               </tbody>
             </table>
           )}
         </>
+      )}
+
+      {reminders.length > 0 && (
+        <section className="reminders" aria-labelledby="reminders-title">
+          <h3 id="reminders-title">Reminders <span className="count">{reminders.length}</span></h3>
+          <ul>
+            {[...reminders].sort((a, b) => a.dueAt - b.dueAt).map((reminder) => (
+              <li key={reminder.id}>
+                <span className="reminder-due">{reminder.dueAt <= Date.now() ? "Due now" : new Date(reminder.dueAt).toLocaleString()}</span>
+                <SourceLogo name={reminder.source} />
+                <span className="reminder-copy"><strong>{reminder.from}</strong><span>{reminder.title}</span></span>
+                {reminder.url && <a className="button small quiet" href={reminder.url} target="_blank" rel="noreferrer">Open message</a>}
+                <button className="button small" type="button" onClick={() => void onClearReminder(reminder.id)}>Done</button>
+                <ReminderMenu label="Reschedule" onSelect={(dueAt) => void onRescheduleReminder(reminder, dueAt)} />
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {cleared.length > 0 && (
@@ -184,7 +237,7 @@ export function textOf(item: Item) {
 type OutlookThreadMessage = { id: string; from: string; subject: string; receivedAt: string; content: string };
 type SlackContextMessage = { id: string; from: string; sentAt: string; text: string };
 
-function Row({ item, rank, sample, hidden, onDone, onSaved, onOutlookAction, onOutlookReply, onSlackMessage }: { item: Item; rank: number; sample: boolean; hidden: boolean; onDone: () => void; onSaved: () => Promise<void>; onOutlookAction: (messageId: string) => Promise<void>; onOutlookReply: (messageId: string, comment: string) => Promise<boolean>; onSlackMessage: (messageId: string, text: string) => Promise<boolean> }) {
+function Row({ item, rank, sample, hidden, reminder, onDone, onSaved, onOutlookAction, onOutlookReply, onSlackMessage, onTeamsMessage, onRemind }: { item: Item; rank: number; sample: boolean; hidden: boolean; reminder?: Reminder; onDone: () => void; onSaved: () => Promise<void>; onOutlookAction: (messageId: string) => Promise<void>; onOutlookReply: (messageId: string, comment: string) => Promise<boolean>; onSlackMessage: (messageId: string, text: string) => Promise<boolean>; onTeamsMessage: (messageId: string, text: string) => Promise<void>; onRemind: (item: Item, dueAt: number) => Promise<void> }) {
   const [editing, setEditing] = useState(false);
   const [githubPosting, setGithubPosting] = useState(false);
   const [replying, setReplying] = useState(false);
@@ -199,6 +252,10 @@ function Row({ item, rank, sample, hidden, onDone, onSaved, onOutlookAction, onO
   const [slackDraft, setSlackDraft] = useState("");
   const [slackBusy, setSlackBusy] = useState(false);
   const [slackStatus, setSlackStatus] = useState({ text: "", isError: false });
+  const [teamsReplying, setTeamsReplying] = useState(false);
+  const [teamsDraft, setTeamsDraft] = useState("");
+  const [teamsBusy, setTeamsBusy] = useState(false);
+  const [teamsStatus, setTeamsStatus] = useState({ text: "", isError: false });
   const editorId = `edit-${item.key}`;
   const link = sample ? undefined : item.data.url;
 
@@ -270,6 +327,22 @@ function Row({ item, rank, sample, hidden, onDone, onSaved, onOutlookAction, onO
     }
   }
 
+  async function sendTeamsMessage() {
+    if (item.source !== "teams" || !teamsDraft.trim()) return;
+    setTeamsBusy(true);
+    setTeamsStatus({ text: "", isError: false });
+    try {
+      await onTeamsMessage(item.data.id, teamsDraft);
+      setTeamsDraft("");
+      setTeamsReplying(false);
+      setTeamsStatus({ text: "Message sent to Teams.", isError: false });
+    } catch (cause) {
+      setTeamsStatus({ text: (cause as Error).message, isError: true });
+    } finally {
+      setTeamsBusy(false);
+    }
+  }
+
   function toggleReply() {
     const open = !replying;
     setReplying(open);
@@ -282,7 +355,7 @@ function Row({ item, rank, sample, hidden, onDone, onSaved, onOutlookAction, onO
       <tr className={`task-row is-${item.source}${sample ? " is-sample" : ""}${isWaiting(item) ? " is-waiting" : ""}`} aria-label={textOf(item)} hidden={hidden}>
         <td className="col-done">
           {!sample && (
-            <button className="done-button" type="button" aria-label="Done" title="Mark done" disabled={githubPosting} onClick={onDone}>
+              <button className="done-button" type="button" aria-label="Done" title="Mark done" disabled={githubPosting || teamsBusy} onClick={onDone}>
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 8.5 2.5 2.5L12 5.5" /></svg>
             </button>
           )}
@@ -311,6 +384,7 @@ function Row({ item, rank, sample, hidden, onDone, onSaved, onOutlookAction, onO
             </>
           ) : item.source === "outlook" ? (
             <div className="outlook-row-actions">
+              <ReminderMenu label={reminder ? "Remind again" : "Remind me"} onSelect={(dueAt) => void onRemind(item, dueAt)} />
               <button className={replying ? "button small is-on" : "button small"} type="button" aria-expanded={replying} aria-controls={`${editorId}-reply`} disabled={outlookBusy || replyBusy} onClick={toggleReply}>Reply</button>
               <button className="button small outlook-icon-button is-delete" type="button" aria-label="Delete email" title="Delete email" disabled={outlookBusy} onClick={() => void deleteOutlook()}>
                 <Icon name="trash" size={15} />
@@ -321,9 +395,17 @@ function Row({ item, rank, sample, hidden, onDone, onSaved, onOutlookAction, onO
             </div>
           ) : item.source === "slack" ? (
             <div className="outlook-row-actions">
+              <ReminderMenu label={reminder ? "Remind again" : "Remind me"} onSelect={(dueAt) => void onRemind(item, dueAt)} />
               <button className={slackReplying ? "button small is-on" : "button small"} type="button" aria-expanded={slackReplying} aria-controls={`${editorId}-reply`} onClick={() => { const open = !slackReplying; setSlackReplying(open); setSlackStatus({ text: "", isError: false }); if (open) void loadSlackContext(); }}>Reply</button>
               {link && <a className="button small quiet" href={link} target="_blank" rel="noreferrer" aria-label="Open in app" title="Open in app"><Icon name="launch" size={15} /></a>}
               {slackStatus.text && <span className={slackStatus.isError ? "outlook-action-error" : "outlook-action-status"} role={slackStatus.isError ? "alert" : "status"}>{slackStatus.text}</span>}
+            </div>
+          ) : item.source === "teams" ? (
+            <div className="outlook-row-actions">
+              <ReminderMenu label={reminder ? "Remind again" : "Remind me"} onSelect={(dueAt) => void onRemind(item, dueAt)} />
+              <button className={teamsReplying ? "button small is-on" : "button small"} type="button" aria-expanded={teamsReplying} aria-controls={`${editorId}-reply`} disabled={teamsBusy} onClick={() => { setTeamsReplying(!teamsReplying); setTeamsStatus({ text: "", isError: false }); }}>Reply</button>
+              {link && <a className="button small quiet" href={link} target="_blank" rel="noreferrer" aria-label="Open in app" title="Open in app"><Icon name="launch" size={15} /></a>}
+              {teamsStatus.text && <span className={teamsStatus.isError ? "outlook-action-error" : "outlook-action-status"} role={teamsStatus.isError ? "alert" : "status"}>{teamsStatus.text}</span>}
             </div>
           ) : (
             link && <a className="button small quiet" href={link} target="_blank" rel="noreferrer" aria-label="Open in app" title="Open in app"><Icon name="launch" size={15} /></a>
@@ -391,6 +473,21 @@ function Row({ item, rank, sample, hidden, onDone, onSaved, onOutlookAction, onO
               <div className="jira-actions">
                 <button className="button small primary" type="button" disabled={slackBusy || !slackDraft.trim()} onClick={() => void sendSlackMessage()}>{slackBusy ? "Sending…" : "Send reply"}</button>
                 <button className="button small quiet" type="button" disabled={slackBusy} onClick={() => setSlackReplying(false)}>Cancel</button>
+              </div>
+            </div>
+          </td>
+        </tr>
+      )}
+      {item.source === "teams" && teamsReplying && (
+        <tr className="editor-row" hidden={hidden}>
+          <td colSpan={8}>
+            <div className="jira-details outlook-reply-editor" id={`${editorId}-reply`}>
+              <label className="outlook-reply-label">Message in {item.data.where}
+                <textarea autoFocus rows={3} value={teamsDraft} onChange={(event) => setTeamsDraft(event.target.value)} placeholder="Write a message…" disabled={teamsBusy} />
+              </label>
+              <div className="jira-actions">
+                <button className="button small primary" type="button" disabled={teamsBusy || !teamsDraft.trim()} onClick={() => void sendTeamsMessage()}>{teamsBusy ? "Sending…" : "Send message"}</button>
+                <button className="button small quiet" type="button" disabled={teamsBusy} onClick={() => setTeamsReplying(false)}>Cancel</button>
               </div>
             </div>
           </td>

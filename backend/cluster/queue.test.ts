@@ -171,6 +171,50 @@ test("unfinished jobs are kept however many are queued", () => {
   assert.deepEqual(q.queue.state().jobs.map((job) => job.id), Array.from({ length: 35 }, (_, n) => `J-${n + 1}`));
 });
 
+test("reminders prune abandoned and long-expired entries, replace existing items, and enforce limits", () => {
+  const queue = createQueue();
+  const now = 1_000_000_000_000;
+  const active = "a".repeat(64);
+  const abandoned = "b".repeat(64);
+  const expired = "c".repeat(64);
+  const add = (sid: string, id: string, createdAt: number, dueAt: number) => queue.apply({
+    type: "reminder-save",
+    sid,
+    reminder: { id, source: "teams", messageId: id, title: id, from: "Sam", url: "", dueAt, createdAt },
+    at: now,
+  });
+
+  add(abandoned, "teams:abandoned", now - 181 * 24 * 60 * 60_000, now + 60_000);
+  add(expired, "teams:expired", now - 10_000, now - 31 * 24 * 60 * 60_000);
+  add(active, "teams:active", now, now + 60_000);
+  assert.deepEqual(queue.reminders(abandoned), []);
+  assert.deepEqual(queue.reminders(expired), []);
+  assert.equal(queue.reminders(active).length, 1);
+
+  for (let index = 0; index < 99; index++) add(active, `teams:${index}`, now, now + 60_000);
+  assert.equal(queue.reminders(active).length, 100);
+  assert.equal(add(active, "teams:over-limit", now, now + 60_000), false);
+  assert.notEqual(add(active, "teams:0", now, now + 120_000), false, "updating an existing reminder is allowed at the limit");
+  assert.equal(queue.reminders(active).length, 100);
+});
+
+test("reminder storage enforces a global limit across sessions", () => {
+  const queue = createQueue();
+  const saved = queue.save() as { reminders: Record<string, Array<{ id: string; createdAt: number; dueAt: number }>> };
+  for (let session = 0; session < 100; session++) {
+    const sid = session.toString(16).padStart(64, "0");
+    saved.reminders[sid] = Array.from({ length: 100 }, (_, index) => ({ id: `teams:${session}:${index}`, createdAt: 1_000_000_000_000, dueAt: 1_000_000_060_000 }));
+  }
+  queue.load(saved);
+
+  assert.equal(queue.apply({
+    type: "reminder-save",
+    sid: "f".repeat(64),
+    at: 1_000_000_000_000,
+    reminder: { id: "teams:new", source: "teams", messageId: "new", title: "new", from: "Sam", url: "", dueAt: 1_000_000_060_000, createdAt: 1_000_000_000_000 },
+  }), false);
+});
+
 test("a saved copy loads into another queue unchanged", () => {
   const q = testQueue();
   q.job(["a", "b"]);

@@ -11,7 +11,7 @@ This backend connects to Jira Cloud using Atlassian OAuth 2.0 (3LO). The client 
 
    - `read:jira-work` — read assigned issues and their fields.
    - `read:jira-user` — read Jira user information such as reporter names.
-   - `write:jira-work` — update issue descriptions, story points, and status.
+   - `write:jira-work` — update issue descriptions, story points, and status, and create tickets from Assistant proposals.
    - `offline_access` — receive refresh tokens so the connection can renew access without asking you to log in each time.
 
    Save the permission changes. Existing grants may need to be renewed after scopes change; reconnect Jira on the Connections page.
@@ -48,6 +48,10 @@ Open `backend/.env` and set the values as follows:
 | `ATLASSIAN_SCOPES` | `read:jira-work read:jira-user write:jira-work offline_access` | Space-separated list of the scopes added under **Permissions**. Keep the names exact. |
 
 The repository's `backend/.env.example` already contains the local values for all entries other than the client ID and secret. Replace the two placeholders and save the file. Do not add quotes around values or put commas between scopes.
+
+The Assistant can create reviewed tickets with `POST /api/jira/issues/create`. It uses the connected user's Jira permissions and the existing `write:jira-work` scope. The request contains `projectKey`, `summary`, `description`, and optional `issueType` (defaults to `Task`).
+
+`GET /api/jira/projects` returns the projects visible to the connected user so the Assistant can resolve or clarify a ticket destination.
 
 For a deployed setup, set `APP_URL` to the app's public address (for the live site, `https://qualcomm.sanyamgarg.com/snapdragons`) and `ATLASSIAN_REDIRECT_URI` to the backend's public HTTPS callback URL. Register that same HTTPS callback in the Atlassian app's **Authorization** settings. Keep `PORT` aligned with the backend hosting configuration. Never use the local callback URL for a deployed backend.
 

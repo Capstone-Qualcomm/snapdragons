@@ -58,9 +58,10 @@ export type ClusterEvent = { at: number; text: string };
 // When each orchestrator took over, from the empty entry it commits first.
 export type Term = { term: number; orchestrator: string; at: number };
 export type ClaimResult = { task: Task | null; leave?: boolean };
+export type Reminder = { id: string; source: "slack" | "outlook" | "teams"; messageId: string; title: string; from: string; url: string; dueAt: number; createdAt: number };
 
 // requests are the gateway's last few job and plan requests, by the id it gave each, and the job each made.
-type Data = { nextTask: number; nextJob: number; tasks: Task[]; jobs: Job[]; workers: Worker[]; events: ClusterEvent[]; terms: Term[]; requests: Array<{ id: string; job: string }> };
+type Data = { nextTask: number; nextJob: number; tasks: Task[]; jobs: Job[]; workers: Worker[]; events: ClusterEvent[]; terms: Term[]; requests: Array<{ id: string; job: string }>; reminders: Record<string, Reminder[]> };
 
 // Old finished work is dropped past these, so an always-on cluster does not grow forever.
 // The last two plans and their steps are kept, so their results stay on screen.
@@ -69,11 +70,16 @@ const KEEP_JOBS = 30;
 const KEEP_EVENTS = 60;
 const KEEP_PLANS = 2;
 const KEEP_REQUESTS = 20;
+// Bound the replicated reminder state, then trim abandoned or long-expired entries on writes.
+const MAX_REMINDERS_PER_SESSION = 100;
+const MAX_REMINDERS_TOTAL = 10_000;
+const REMINDER_MAX_AGE_MS = 180 * 24 * 60 * 60_000;
+const REMINDER_EXPIRED_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 const percent = (progress: number) => `${Math.round(progress * 100)}%`;
 
 export function createQueue() {
-  let data: Data = { nextTask: 1, nextJob: 1, tasks: [], jobs: [], workers: [], events: [], terms: [], requests: [] };
+  let data: Data = { nextTask: 1, nextJob: 1, tasks: [], jobs: [], workers: [], events: [], terms: [], requests: [], reminders: {} };
 
   function log(at: number, text: string): void {
     data.events.push({ at, text });
@@ -83,6 +89,20 @@ export function createQueue() {
   const workerById = (id: string) => data.workers.find((worker) => worker.id === id);
   const held = (worker: string) => data.tasks.filter((task) => task.status === "claimed" && task.worker === worker);
   const currentRun = (task: Task) => task.runs.at(-1)!;
+
+  function pruneReminders(at: number): void {
+    for (const [sid, reminders] of Object.entries(data.reminders)) {
+      const kept = reminders.filter((reminder) =>
+        reminder.createdAt >= at - REMINDER_MAX_AGE_MS && reminder.dueAt >= at - REMINDER_EXPIRED_RETENTION_MS,
+      );
+      if (kept.length) data.reminders[sid] = kept;
+      else delete data.reminders[sid];
+    }
+  }
+
+  function reminderCount(): number {
+    return Object.values(data.reminders).reduce((count, reminders) => count + reminders.length, 0);
+  }
 
   // A step waiting on others can be claimed once they are all done. A task
   // dropped from the history was done, so a missing id counts as done.
@@ -412,6 +432,28 @@ export function createQueue() {
         return expire(worker, at);
       case "leave":
         return leave(worker, at);
+      case "reminder-save": {
+        const sid = command.sid as string;
+        const reminder = command.reminder as Reminder;
+        if (!/^[0-9a-f]{64}$/.test(sid) || !reminder || typeof reminder.id !== "string") return false;
+        pruneReminders(at);
+        const reminders = data.reminders[sid] ?? [];
+        const index = reminders.findIndex((entry) => entry.id === reminder.id);
+        if (index < 0 && (reminders.length >= MAX_REMINDERS_PER_SESSION || reminderCount() >= MAX_REMINDERS_TOTAL)) return false;
+        if (index >= 0) reminders[index] = reminder;
+        else reminders.push(reminder);
+        data.reminders[sid] = reminders;
+        return reminder;
+      }
+      case "reminder-clear": {
+        const sid = command.sid as string;
+        const id = command.reminderId as string;
+        if (!/^[0-9a-f]{64}$/.test(sid) || typeof id !== "string") return false;
+        pruneReminders(at);
+        data.reminders[sid] = (data.reminders[sid] ?? []).filter((entry) => entry.id !== id);
+        if (!data.reminders[sid].length) delete data.reminders[sid];
+        return true;
+      }
       default:
         return null;
     }
@@ -444,7 +486,9 @@ export function createQueue() {
       data = structuredClone(saved as Data);
       // A queue saved before requests were kept has none.
       data.requests ??= [];
+      data.reminders ??= {};
     },
+    reminders: (sid: string) => structuredClone(data.reminders[sid] ?? []),
   };
 }
 

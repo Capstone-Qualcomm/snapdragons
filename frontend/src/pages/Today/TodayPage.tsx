@@ -9,12 +9,15 @@ import { rank, rankWithGcp, rankingSignature, toItems } from "./rank";
 import type { Item } from "./rank";
 import type { Refresh, Source, SourceName } from "./sources";
 import { titles } from "./sources";
-import { isWaiting, TasksPanel, useDone } from "./Today";
+import { isWaiting, TasksPanel, textOf, useDone } from "./Today";
+import type { Reminder } from "./Today";
 
 // How long Today waits for a refresh before loading the sources itself. tests/integration/boards.test.ts checks a refresh
 // with a board dying mid-fetch finishes well inside it.
 // ponytail: a fixed wait; follow the job's progress instead if refreshes on the boards get slower.
 const REFRESH_WAIT_MS = 30_000;
+// How often Today refreshes while someone is looking at it.
+const REFRESH_EVERY_MS = 5 * 60_000;
 
 const off = (source: Source<any>) => ["unconfigured", "disconnected", "disabled"].includes(source.status);
 
@@ -34,7 +37,73 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
   const followedAt = useRef(0);
   const [signInErrors, setSignInErrors] = useState<string[]>([]);
   const [handledOutlookIds, setHandledOutlookIds] = useState<Set<string>>(() => new Set());
+  const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [reminderError, setReminderError] = useState("");
+  const reminderRevision = useRef(0);
   const lastRefreshAt = useRef(Date.now());
+
+  const loadReminders = useCallback(async () => {
+    const revision = ++reminderRevision.current;
+    const result = await api<{ reminders: Reminder[] }>("/api/cluster/reminders");
+    if (revision === reminderRevision.current) setReminders(result.reminders);
+  }, []);
+
+  const saveReminder = useCallback(async (item: Item, dueAt: number) => {
+    if (item.source !== "slack" && item.source !== "outlook" && item.source !== "teams") return;
+    setReminderError("");
+    try {
+      const result = await api<{ reminder: Reminder }>("/api/cluster/reminders", {
+        source: item.source,
+        messageId: item.data.id,
+        title: textOf(item).slice(0, 600),
+        from: item.data.from,
+        url: item.data.url,
+        dueAt,
+      });
+      reminderRevision.current++;
+      setReminders((current) => [...current.filter((reminder) => reminder.id !== result.reminder.id), result.reminder]);
+      window.dispatchEvent(new Event("reminders-updated"));
+    } catch (cause) { setReminderError((cause as Error).message); }
+  }, []);
+
+  const clearReminder = useCallback(async (id: string) => {
+    setReminderError("");
+    try {
+      await api("/api/cluster/reminders/clear", { id });
+      reminderRevision.current++;
+      setReminders((current) => current.filter((reminder) => reminder.id !== id));
+      window.dispatchEvent(new Event("reminders-updated"));
+    } catch (cause) { setReminderError((cause as Error).message); }
+  }, []);
+
+  const clearReminderForMessage = useCallback(async (source: "slack" | "outlook" | "teams", messageId: string) => {
+    const id = `${source}:${messageId}`;
+    if (reminders.some((reminder) => reminder.id === id)) await clearReminder(id);
+  }, [clearReminder, reminders]);
+
+  const rescheduleReminder = useCallback(async (reminder: Reminder, dueAt: number) => {
+    setReminderError("");
+    try {
+      const result = await api<{ reminder: Reminder }>("/api/cluster/reminders", { ...reminder, dueAt });
+      reminderRevision.current++;
+      setReminders((current) => current.map((entry) => entry.id === reminder.id ? result.reminder : entry));
+      window.dispatchEvent(new Event("reminders-updated"));
+    } catch (cause) { setReminderError((cause as Error).message); }
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    const refreshReminders = () => {
+      if (document.visibilityState === "visible") void loadReminders().catch(() => {});
+    };
+    refreshReminders();
+    const timer = setInterval(refreshReminders, 30_000);
+    document.addEventListener("visibilitychange", refreshReminders);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshReminders);
+    };
+  }, [active, loadReminders]);
 
   useEffect(() => {
     if (syncingSources || requestedSignature.current === signature) return;
@@ -114,7 +183,7 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
       setJobId(null);
       return reloadAll(done ? { job: jobId, since: followedAt.current } : undefined);
     }
-    // An orchestrator left with too few boards still answers, but cannot finish the job.
+    // A job can also be slow without the cluster going away, say a source that takes its time to answer.
     const timer = setTimeout(() => {
       setJobId(null);
       reloadAll();
@@ -132,16 +201,24 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
 
   const replyToOutlook = useCallback(async (messageId: string, comment: string) => {
     const result = await api<{ markedRead: boolean }>(`/api/outlook/messages/${encodeURIComponent(messageId)}/reply`, { comment });
+    void clearReminderForMessage("outlook", messageId).catch(() => {});
     if (result.markedRead) setHandledOutlookIds((current) => new Set(current).add(messageId));
     await outlook.reload();
     return result.markedRead;
-  }, [outlook.reload]);
+  }, [clearReminderForMessage, outlook.reload]);
 
   const sendSlackMessage = useCallback(async (messageId: string, text: string) => {
     const result = await api<{ markedRead: boolean }>(`/api/slack/messages/${encodeURIComponent(messageId)}/message`, { text });
+    void clearReminderForMessage("slack", messageId).catch(() => {});
     await slack.reload();
     return result.markedRead;
-  }, [slack.reload]);
+  }, [clearReminderForMessage, slack.reload]);
+
+  const sendTeamsMessage = useCallback(async (messageId: string, text: string) => {
+    await api(`/api/teams/messages/${encodeURIComponent(messageId)}/message`, { text });
+    void clearReminderForMessage("teams", messageId).catch(() => {});
+    await teams.reload();
+  }, [clearReminderForMessage, teams.reload]);
 
   useEffect(() => {
     const currentIds = new Set(outlook.items.map((item) => item.id));
@@ -166,19 +243,21 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
     return () => window.removeEventListener("outlook-message-deleted", deleted);
   }, []);
 
-  // Opening Today is a refresh too: the sources load on their own, and the
-  // cluster gets a job, unless one is already running for Today to follow, or
-  // the boards are busy with an Assistant job.
-  // ponytail: on opening, each source is loaded twice, once by the page and once by the boards; drop this opening job if a source's rate limits bite.
+  // Opening Today is a refresh too: the sources load on their own, and the cluster gets a job,
+  // unless one is already running for Today to follow, the cluster finished one less than
+  // REFRESH_EVERY_MS ago (say with auto refresh on), or the boards are busy with an Assistant job.
+  // ponytail: when it does get a job, each source is loaded twice, once by the page and once by the boards.
   const followed = useRef(false);
   useEffect(() => {
     if (followed.current || !cluster || !active) return;
     followed.current = true;
     const running = refreshes(cluster.jobs).find((candidate) => candidate.doneAt === null);
+    const finished = lastRefresh(cluster);
+    const recent = finished && cluster.now - finished.doneAt! < REFRESH_EVERY_MS;
     if (running) {
       followedAt.current = Date.now();
       setJobId(running.id);
-    } else if (!cluster.jobs.some((candidate) => candidate.plan && candidate.doneAt === null)) void startJob();
+    } else if (!recent && !cluster.jobs.some((candidate) => candidate.plan && candidate.doneAt === null)) void startJob();
   }, [cluster, active, startJob]);
 
   useEffect(() => {
@@ -188,11 +267,11 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
     setSignInErrors(errors);
   }, []);
 
-  // Refresh again after five minutes, but only while someone is looking, and on coming back to Today.
+  // Refresh again after REFRESH_EVERY_MS, but only while someone is looking, and on coming back to Today.
   useEffect(() => {
     if (!active) return;
     function refreshIfDue() {
-      if (document.visibilityState === "visible" && Date.now() - lastRefreshAt.current >= 5 * 60_000) refresh();
+      if (document.visibilityState === "visible" && Date.now() - lastRefreshAt.current >= REFRESH_EVERY_MS) refresh();
     }
     refreshIfDue();
     const timer = setInterval(refreshIfDue, 30_000);
@@ -242,6 +321,7 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
       </header>
 
       {signInErrors.map((message) => <ErrorBanner key={message} message={message} />)}
+      {reminderError && <ErrorBanner message={reminderError} />}
       {sources.map((source) => source.status === "error" && <ErrorBanner key={source.name} message={`${source.title}: ${source.error}`} onRetry={() => void source.reload()} />)}
 
       <ul className="stats is-4" aria-label="Summary">
@@ -256,7 +336,7 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
       </ul>
 
       <div className="page-body">
-        <TasksPanel items={open} cleared={cleared} loading={loading} sample={sample} checked={checked} rankingMode={rankingMode} onDone={markDone} onUndo={undo} onSaved={jira.reload} onOutlookAction={deleteOutlook} onOutlookReply={replyToOutlook} onSlackMessage={sendSlackMessage} />
+        <TasksPanel items={open} cleared={cleared} reminders={reminders} loading={loading} sample={sample} checked={checked} rankingMode={rankingMode} onDone={markDone} onUndo={undo} onSaved={jira.reload} onOutlookAction={deleteOutlook} onOutlookReply={replyToOutlook} onSlackMessage={sendSlackMessage} onTeamsMessage={sendTeamsMessage} onRemind={saveReminder} onClearReminder={clearReminder} onRescheduleReminder={rescheduleReminder} />
       </div>
     </div>
   );
