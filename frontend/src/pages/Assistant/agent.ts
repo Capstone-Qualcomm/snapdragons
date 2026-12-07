@@ -242,7 +242,10 @@ const ARG_WORDS: Record<string, Record<string, string>> = {
 export const argWords = (tool: string, arg: string) => ARG_WORDS[tool]?.[arg] ?? arg;
 
 // A null argument takes a value away, so the card says what goes rather than showing "null".
-const CLEARED: Record<string, Record<string, string>> = { "jira.update_issue": { storyPointEstimate: "The estimate will be removed" } };
+// These are every argument a tool takes null for.
+const CLEARED: Record<string, Record<string, string>> = {
+  "jira.update_issue": { assignee: "Nobody: it will be unassigned", dueDate: "The due date will be removed", storyPointEstimate: "The estimate will be removed" },
+};
 
 export const clearedWords = (tool: string, arg: string) => CLEARED[tool]?.[arg] ?? "Nothing: it will be cleared";
 

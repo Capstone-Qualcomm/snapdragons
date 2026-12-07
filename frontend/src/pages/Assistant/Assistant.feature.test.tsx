@@ -757,14 +757,14 @@ describe("Assistant: agent jobs", () => {
     expect([...fields.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(labels);
   });
 
-  it("says a Jira estimate will be removed rather than showing null", async () => {
+  it("says what a Jira change removes rather than showing null", async () => {
     state = waitingState();
-    detail = waitingDetail(proposal({ tool: "jira.update_issue", args: { key: "APP-12", storyPointEstimate: null } }));
+    detail = waitingDetail(proposal({ tool: "jira.update_issue", args: { key: "APP-12", assignee: null, dueDate: null, storyPointEstimate: null } }));
     open();
     const card = await screen.findByRole("region", { name: "Change a Jira issue" });
     const fields = within(card).getByLabelText("What will be sent");
-    expect([...fields.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["Jira issue", "Story points"]);
-    expect([...fields.querySelectorAll("dd")].map((dd) => dd.textContent)).toEqual(["APP-12", "The estimate will be removed"]);
+    expect([...fields.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["Jira issue", "Assign to (Jira account id)", "Due date", "Story points"]);
+    expect([...fields.querySelectorAll("dd")].map((dd) => dd.textContent)).toEqual(["APP-12", "Nobody: it will be unassigned", "The due date will be removed", "The estimate will be removed"]);
     expect(within(card).queryByText("null")).toBeNull();
   });
 
