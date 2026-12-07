@@ -95,7 +95,7 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     args: {},
     path: "/api/slack/messages",
     answer: { messages: [{ id: "C0123ABC:1712345678.000100", kind: "mention", from: "Priya", where: "#launch", text: "@you can you   check the deck?", sentAt: "2026-11-29T09:30:00.000Z", url: "https://slack.com/x" }] },
-    text: "1 Slack messages:\nC0123ABC:1712345678.000100 | mention from Priya in #launch | 2026-11-29 09:30 UTC | @you can you check the deck?",
+    text: "1 Slack messages:\nC0123ABC:1712345678.000100 | mention from Priya in #launch | 2026-11-29 09:30 UTC | @you can you check the deck? | https://slack.com/x",
   },
   {
     tool: "slack.thread",

@@ -8,11 +8,12 @@ export const SLACK_TOOLS: Tool[] = [
     name: "slack.messages",
     source: "slack",
     write: false,
-    description: "Slack messages from the last three days that may need you: mentions of you and direct messages you have not answered, newest first. Each starts with its id (like C0123ABC:1712345678.000100), for slack.thread or slack.send.",
+    description: "Slack messages from the last three days that may need you: mentions of you and direct messages you have not answered, newest first, each with its link. Each starts with its id (like C0123ABC:1712345678.000100), for slack.thread or slack.send.",
     params: {},
     required: [],
     async run(args, ctx) {
-      return entries(listIn<ChatMessage>(await call(ctx, "slack", "/api/slack/messages"), "messages", "slack"), chatLine, "Slack messages", args.skip);
+      const messages = listIn<ChatMessage & { url?: string }>(await call(ctx, "slack", "/api/slack/messages"), "messages", "slack");
+      return entries(messages, (message) => (message.url ? `${chatLine(message)} | ${message.url}` : chatLine(message)), "Slack messages", args.skip);
     },
   }),
   paged("characters", {
