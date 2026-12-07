@@ -466,7 +466,7 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
   // first fields is created exactly as before.
   async function createIssue(input: {
     projectKey: string; summary: string; description: string; issueType?: string;
-    assignee?: unknown; labels?: unknown; storyPointEstimate?: unknown; parentKey?: unknown;
+    assignee?: unknown; priority?: unknown; dueDate?: unknown; labels?: unknown; storyPointEstimate?: unknown; parentKey?: unknown;
   }): Promise<Failure | { key: string; url: string }> {
     if (!jiraConnection.connected || !jiraConnection.cloudId) throw new InputError("Jira is not connected. Connect Jira.");
     const projectKey = input.projectKey.trim().toUpperCase();
@@ -484,6 +484,8 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
         description: descriptionDocument(input.description),
         issuetype: { name: issueType },
         ...(input.assignee !== undefined ? { assignee: assigneeField(input.assignee) } : {}),
+        ...(input.priority !== undefined ? { priority: priorityField(input.priority) } : {}),
+        ...(input.dueDate !== undefined ? { duedate: dueDateField(input.dueDate) } : {}),
         ...(input.labels !== undefined ? { labels: labelsField(input.labels) } : {}),
         ...(input.parentKey !== undefined ? { parent: { key: input.parentKey } } : {}),
         ...(input.storyPointEstimate !== undefined ? await storyPointsField(input.storyPointEstimate) : {}),

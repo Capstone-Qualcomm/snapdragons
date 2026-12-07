@@ -796,19 +796,19 @@ test("creates an issue with only the four first fields exactly as before", async
   assert.deepEqual(created, [{ fields: { project: { key: "SD" }, summary: "New thing", description: adf("Why"), issuetype: { name: "Bug" } } }]);
 });
 
-test("creates an issue with an assignee, labels, story points and a parent", async () => {
+test("creates an issue with an assignee, priority, due date, labels, story points and a parent", async () => {
   const created: Array<{ fields: Record<string, unknown> }> = [];
   const baseUrl = await startServer({ fetch: createsSent(created) });
   await connectJira(baseUrl);
   const { response } = await post(baseUrl, "/api/jira/issues/create", {
-    projectKey: "SD", summary: "Child", description: "", assignee: "acc-sam", labels: ["auth"], storyPointEstimate: 3, parentKey: "SD-1",
+    projectKey: "SD", summary: "Child", description: "", assignee: "acc-sam", priority: " High ", dueDate: "2026-12-11", labels: ["auth"], storyPointEstimate: 3, parentKey: "SD-1",
   });
 
   assert.equal(response.status, 201);
   const { fields } = created[0];
   assert.deepEqual(
-    { assignee: fields.assignee, labels: fields.labels, parent: fields.parent, points: fields.customfield_10016 },
-    { assignee: { accountId: "acc-sam" }, labels: ["auth"], parent: { key: "SD-1" }, points: 3 },
+    { assignee: fields.assignee, priority: fields.priority, duedate: fields.duedate, labels: fields.labels, parent: fields.parent, points: fields.customfield_10016 },
+    { assignee: { accountId: "acc-sam" }, priority: { name: "High" }, duedate: "2026-12-11", labels: ["auth"], parent: { key: "SD-1" }, points: 3 },
   );
 });
 
@@ -818,7 +818,7 @@ test("does not create an issue with an extra field Jira cannot take", async () =
   await connectJira(baseUrl);
   const ticket = { projectKey: "SD", summary: "New", description: "" };
 
-  for (const extra of [{ assignee: null }, { labels: ["a b"] }, { storyPointEstimate: 4 }, { parentKey: "SD-1/../2" }]) {
+  for (const extra of [{ assignee: null }, { priority: "" }, { dueDate: null }, { dueDate: "2026-02-30" }, { labels: ["a b"] }, { storyPointEstimate: 4 }, { parentKey: "SD-1/../2" }]) {
     const { response } = await post(baseUrl, "/api/jira/issues/create", { ...ticket, ...extra });
     assert.equal(response.status, 400, JSON.stringify(extra));
   }

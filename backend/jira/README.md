@@ -49,7 +49,7 @@ Open `backend/.env` and set the values as follows:
 
 The repository's `backend/.env.example` already contains the local values for all entries other than the client ID and secret. Replace the two placeholders and save the file. Do not add quotes around values or put commas between scopes.
 
-The Assistant can create reviewed tickets with `POST /api/jira/issues/create`. It uses the connected user's Jira permissions and the existing `write:jira-work` scope. The request contains `projectKey`, `summary`, `description`, and optional `issueType` (defaults to `Task`), `assignee` (an account id), `labels`, `storyPointEstimate` and `parentKey`.
+The Assistant can create reviewed tickets with `POST /api/jira/issues/create`. It uses the connected user's Jira permissions and the existing `write:jira-work` scope. The request contains `projectKey`, `summary`, `description`, and optional `issueType` (defaults to `Task`), `assignee` (an account id), `priority`, `dueDate` (YYYY-MM-DD), `labels`, `storyPointEstimate` and `parentKey`.
 
 `GET /api/jira/projects` returns the projects visible to the connected user so the Assistant can resolve or clarify a ticket destination.
 

@@ -147,6 +147,8 @@ export function createJiraServer(options: ServerOptions = {}) {
             description: typeof body.description === "string" ? body.description : "",
             issueType: typeof body.issueType === "string" ? body.issueType : "Task",
             assignee: body.assignee,
+            priority: body.priority,
+            dueDate: body.dueDate,
             labels: body.labels,
             storyPointEstimate: body.storyPointEstimate,
             parentKey: body.parentKey,
