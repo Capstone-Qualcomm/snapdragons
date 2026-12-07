@@ -119,7 +119,13 @@ export function createJiraServer(options: ServerOptions = {}) {
         return true;
       }
 
-      const issueEditPath = req.method === "POST" && url.pathname.match(/^\/api\/jira\/issues\/(?!create$)([^/]+)$/);
+      const commentPath = req.method === "POST" && url.pathname.match(/^\/api\/jira\/issues\/([^/]+)\/comments$/);
+      if (commentPath) {
+        await respond(res, async () => jiraApi.addComment(decodeURIComponent(commentPath[1]), (await readBody(req)).body), 201);
+        return true;
+      }
+
+      const issueEditPath =req.method === "POST" && url.pathname.match(/^\/api\/jira\/issues\/(?!create$)([^/]+)$/);
       if (issueEditPath) {
         await respond(res, async () => jiraApi.updateIssue(decodeURIComponent(issueEditPath[1]), await readBody(req)));
         return true;

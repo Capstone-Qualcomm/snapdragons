@@ -679,6 +679,54 @@ test("passes on Jira's refusal to search people, and does not send an overlong n
   assert.equal(searched, 1);
 });
 
+test("comments on a Jira issue as plain text, a paragraph per line", async () => {
+  const sent: Array<{ path: string; method?: string; body: unknown }> = [];
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: ({ url, init }) => {
+      if (!url.pathname.endsWith("/comment")) return undefined;
+      sent.push({ path: url.pathname, method: init.method, body: JSON.parse(String(init.body)) });
+      return Response.json({ id: "10500" }, { status: 201 });
+    },
+  }) });
+  await connectJira(baseUrl);
+  const { response, body } = await post(baseUrl, "/api/jira/issues/SD-7/comments", { body: "Looks good.\nShipping today." });
+
+  assert.equal(response.status, 201);
+  assert.deepEqual(body, { id: "10500", url: "https://example.atlassian.net/browse/SD-7?focusedCommentId=10500" });
+  assert.deepEqual(sent, [{
+    path: "/ex/jira/cloud-1/rest/api/3/issue/SD-7/comment",
+    method: "POST",
+    body: { body: { type: "doc", version: 1, content: [
+      { type: "paragraph", content: [{ type: "text", text: "Looks good." }] },
+      { type: "paragraph", content: [{ type: "text", text: "Shipping today." }] },
+    ] } },
+  }]);
+});
+
+test("does not send Jira an empty comment", async () => {
+  let commented = false;
+  const baseUrl = await startServer({ fetch: createJiraFetch({ onRequest: ({ url }) => { commented ||= url.pathname.endsWith("/comment"); } }) });
+  await connectJira(baseUrl);
+
+  assert.equal((await post(baseUrl, "/api/jira/issues/SD-7/comments", { body: "  " })).response.status, 400);
+  assert.equal((await post(baseUrl, "/api/jira/issues/SD-7/comments", {})).response.status, 400);
+  assert.equal(commented, false);
+});
+
+test("tells a refused comment from one that may have been posted", async () => {
+  let status = 403;
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: ({ url }) => url.pathname.endsWith("/comment") ? jiraError(status, "You do not have permission to add comments.") : undefined,
+  }) });
+  await connectJira(baseUrl);
+
+  const refused = await post(baseUrl, "/api/jira/issues/SD-7/comments", { body: "Hi" });
+  assert.equal(refused.response.status, 403);
+  assert.equal(refused.body.error, "You do not have permission to add comments.");
+  status = 504;
+  assert.equal((await post(baseUrl, "/api/jira/issues/SD-7/comments", { body: "Hi" })).response.status, 502);
+});
+
 test("listens on loopback only", async () => {
   await startServer();
   assert.equal(([...servers][0].address() as { address: string }).address, "127.0.0.1");

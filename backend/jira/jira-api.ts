@@ -356,6 +356,17 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return { ok: true };
   }
 
+  // Plain text as the comment, a paragraph per line, the way descriptions are sent.
+  async function addComment(issueKey: string, body: unknown): Promise<Failure | { id: string; url: string }> {
+    const path = issuePath(issueKey, "/comment");
+    if (typeof body !== "string" || !body.trim()) throw new InputError("A comment needs some text.");
+    const response = await jiraRequest(path, { method: "POST", body: JSON.stringify({ body: descriptionDocument(body) }) });
+    if (!response.ok) return failure(response);
+    const result = await response.json() as { id?: unknown };
+    const id = text(result.id) ?? "";
+    return { id, url: id ? `${issueUrl(issueKey)}?${new URLSearchParams({ focusedCommentId: id })}` : issueUrl(issueKey) };
+  }
+
   async function createIssue(input: { projectKey: string; summary: string; description: string; issueType?: string }): Promise<Failure | { key: string; url: string }> {
     if (!jiraConnection.connected || !jiraConnection.cloudId) throw new InputError("Jira is not connected. Connect Jira.");
     const projectKey = input.projectKey.trim().toUpperCase();
@@ -379,5 +390,5 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return { key: result.key, url: issueUrl(result.key) };
   }
 
-  return { getAssignedIssues, search, getIssue, findPeople, getProjects, getTransitions, updateIssue, createIssue };
+  return { getAssignedIssues, search, getIssue, findPeople, getProjects, getTransitions, updateIssue, addComment, createIssue };
 }
