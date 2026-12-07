@@ -1,4 +1,4 @@
-import { call, entries, listed, linkIn, listIn, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
+import { call, entries, listed, linkIn, listIn, moreThan, NARROW, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 const OUTLOOK_ID = /^[A-Za-z0-9+/=_-]{1,400}$/;
@@ -90,7 +90,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     async run(args, ctx) {
       const query = queryIn(args, "query", "search");
       const data = await call(ctx, "outlook", `/api/outlook/search?q=${encodeURIComponent(query)}`);
-      return entries(listIn<OutlookMessage>(data, "messages", "outlook"), messageLine, `emails matching ${snip(query, 100)}${mailbox(data.me as Me | undefined)}`, args.skip);
+      return entries(listIn<OutlookMessage>(data, "messages", "outlook"), messageLine, `emails matching ${snip(query, 100)}${mailbox(data.me as Me | undefined)}`, args.skip, data.more === true ? [moreThan(listIn<OutlookMessage>(data, "messages", "outlook").length, null, NARROW, "newest")] : []);
     },
   }),
   paged("items", {
@@ -108,7 +108,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
       const since = args.since === undefined ? "" : `?since=${encodeURIComponent(String(args.since))}`;
       const data = await call(ctx, "outlook", `/api/outlook/folders/${args.folder}/messages${since}`);
       const noun = `emails in ${FOLDERS[String(args.folder)]}${args.since === undefined ? "" : ` since ${args.since}`}${mailbox(data.me as Me | undefined)}`;
-      return entries(listIn<OutlookMessage>(data, "messages", "outlook"), messageLine, noun, args.skip);
+      return entries(listIn<OutlookMessage>(data, "messages", "outlook"), messageLine, noun, args.skip, data.more === true ? [moreThan(listIn<OutlookMessage>(data, "messages", "outlook").length, null, "give a later since, or find older mail with outlook.search", "newest")] : []);
     },
   }),
   paged("characters", {

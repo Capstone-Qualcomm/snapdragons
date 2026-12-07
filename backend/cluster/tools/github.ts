@@ -1,4 +1,4 @@
-import { call, count, entries, linkIn, listed, listIn, oneLine, paged, part, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
+import { call, count, entries, linkIn, listed, listIn, moreThan, NARROW, oneLine, paged, part, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // GitHub names have no slashes, and a repository cannot be called "." or "..", which a URL would read as a step up.
@@ -169,9 +169,11 @@ export const GITHUB_TOOLS: Tool[] = [
       const found = await call(ctx, "github", `/api/github/search?q=${encodeURIComponent(query)}`);
       const results = listIn<Summary>(found, "results", "github");
       const total = Number(found.total) || results.length;
-      const of = total > results.length ? `, the first ${count(results.length)} of ${count(total)} GitHub has` : "";
-      const partial = found.incomplete === true ? " (GitHub stopped the search early, so some may be missing)" : "";
-      return entries(results, searchLine, `GitHub matches${of}${partial}`, args.skip);
+      const notes = [
+        ...(total > results.length ? [moreThan(results.length, total, NARROW)] : []),
+        ...(found.incomplete === true ? ["GitHub stopped the search early, so some may be missing."] : []),
+      ];
+      return entries(results, searchLine, "GitHub matches", args.skip, notes);
     },
   }),
   paged("characters", {
@@ -197,13 +199,12 @@ export const GITHUB_TOOLS: Tool[] = [
       const found = await call(ctx, "github", "/api/github/repositories");
       const repositories = listIn<Repository>(found, "repositories", "github");
       const total = Number(found.total) || repositories.length;
-      const of = total > repositories.length ? `, the ${count(repositories.length)} most recent of ${count(total)}` : "";
       const login = typeof found.login === "string" ? `you are ${found.login} on GitHub` : "your GitHub login is not known";
       return entries(repositories, (repository) => {
         const flags = [repository.private ? "private" : "public", ...(repository.archived ? ["archived"] : [])].join(", ");
         const description = repository.description ? `\n  ${snip(repository.description, 200)}` : "";
         return `${repository.fullName} [${flags}] default branch ${repository.defaultBranch} | ${repository.pushedAt ? `pushed ${when(repository.pushedAt)}` : "never pushed"} | ${repository.url}${description}`;
-      }, `GitHub repositories this app can reach${of} (${login})`, args.skip);
+      }, `GitHub repositories this app can reach (${login})`, args.skip, total > repositories.length ? [moreThan(repositories.length, total, "name another with repo:owner/name in github.search", "most recently pushed")] : []);
     },
   }),
   {

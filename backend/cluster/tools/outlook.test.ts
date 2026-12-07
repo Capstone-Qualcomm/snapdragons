@@ -156,3 +156,12 @@ test("outlook.search sends a query written on several lines as one line", async 
   const result = await run("outlook.search", { query: "from:lee\n  subject:x" }, 200, { messages: [], me });
   assert.deepEqual(requests(result.seen), [{ method: "GET", path: "/api/outlook/search?q=from%3Alee%20subject%3Ax" }]);
 });
+
+test("outlook.search and outlook.recent say when Outlook has more than the 50 they show", async () => {
+  const search = await run("outlook.search", { query: "plan" }, 200, { messages: [found], more: true, me });
+  assert.equal(search.text.split("\n")[1], "These are only the newest 1; there are more: narrow the search to see the others.");
+  const recent = await run("outlook.recent", { folder: "inbox" }, 200, { messages: [found], more: true, me });
+  assert.equal(recent.text.split("\n")[1], "These are only the newest 1; there are more: give a later since, or find older mail with outlook.search.");
+  const all = await run("outlook.recent", { folder: "inbox" }, 200, { messages: [found], more: false, me });
+  assert.equal(all.text.split("\n")[1].startsWith("AAMkAGI2= |"), true);
+});

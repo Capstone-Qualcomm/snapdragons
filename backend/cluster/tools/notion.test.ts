@@ -46,7 +46,7 @@ test("notion.search finds pages and databases by title, saying what each is and 
 test("notion.search says when nothing matched, and when Notion had more than it gave", async () => {
   assert.deepEqual(await notion(200, { results: [], hasMore: false }).run("notion.search", { query: "zebra" }), { ok: true, text: 'No Notion pages and databases with "zebra" in the title.' });
   const many = notion(200, { results: [{ id: PAGE, kind: "page", title: "A", updatedAt: EDITED, url: "", parent: "" }], hasMore: true });
-  assert.equal((await many.run("notion.search", {})).text, `1 Notion pages and databases (Notion's first 100; use more words to narrow it):\n${PAGE} | page | A | edited 2026-12-01 09:30 UTC`);
+  assert.equal((await many.run("notion.search", {})).text, `1 Notion pages and databases:\nThese are only the first 1; there are more: use more words to narrow it.\n${PAGE} | page | A | edited 2026-12-01 09:30 UTC`);
   assert.deepEqual(await many.asked(), [{ method: "GET", path: "/api/notion/search" }]);
 });
 
@@ -124,7 +124,7 @@ test("notion.rows lists a database's rows with their properties", async () => {
   assert.deepEqual(await source.run("notion.rows", { id: "https://www.notion.so/acme/aaaaaaaabbbbccccddddeeeeeeeeeeee?v=0123", query: "login" }), {
     ok: true,
     text: [
-      `1 rows in Notion database "Tasks" with "login" in the title, the 100 most recently edited; the database also holds "Archive" (id ${PAGE}):`,
+      `1 rows in Notion database "Tasks" with "login" in the title; the database also holds "Archive" (id ${PAGE}):\nThese are only the most recently edited 1; there are more: give a query to narrow them.`,
       "00000001-0000-0000-0000-000000000000 | Task 1 | edited 2026-12-01 09:30 UTC | https://www.notion.so/task-1",
       "  Status: Blocked",
       "  Owner: Person 1",

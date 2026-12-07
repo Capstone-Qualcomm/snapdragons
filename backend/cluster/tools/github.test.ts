@@ -14,7 +14,7 @@ const result = (repository: string, number: number, extra: Record<string, unknow
 test("github.search says how many GitHub has beyond the first 100, and when it stopped early", async () => {
   const results = Array.from({ length: 3 }, (_, index) => result("acme/api", index + 1));
   const { text } = await run("github.search", { query: "is:issue repo:acme/api" }, 200, { total: 240, incomplete: true, results });
-  assert.equal(text.split("\n")[0], "3 GitHub matches, the first 3 of 240 GitHub has (GitHub stopped the search early, so some may be missing):");
+  assert.deepEqual(text.split("\n").slice(0, 3), ["3 GitHub matches:", "These are only the first 3 of 240: narrow the search to see the others.", "GitHub stopped the search early, so some may be missing."]);
 });
 
 test("github.search with no matches says so", async () => {
@@ -104,7 +104,7 @@ test("an issue's repository and number, or its link, never point a GitHub tool a
 test("github.repos says when the login is not known, and when a repository was never pushed", async () => {
   const repository = { fullName: "dana/notes", private: false, archived: true, description: "", defaultBranch: "trunk", pushedAt: null, url: "https://github.com/dana/notes" };
   const { text } = await run("github.repos", {}, 200, { login: null, total: 3, repositories: [repository] });
-  assert.equal(text, "1 GitHub repositories this app can reach, the 1 most recent of 3 (your GitHub login is not known):\ndana/notes [public, archived] default branch trunk | never pushed | https://github.com/dana/notes");
+  assert.equal(text, "1 GitHub repositories this app can reach (your GitHub login is not known):\nThese are only the most recently pushed 1 of 3: name another with repo:owner/name in github.search.\ndana/notes [public, archived] default branch trunk | never pushed | https://github.com/dana/notes");
 });
 
 test("github.repos with no repositories says so", async () => {

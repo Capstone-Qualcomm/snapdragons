@@ -171,13 +171,26 @@ export function paged(unit: Unit, tool: Tool): Tool {
   };
 }
 
-// One entry per item from skip on, as many as fit in what the model is shown. When it stops short,
-// or starts past the first, the last line says which items these are and how to read on.
-export function entries<T>(items: T[], entry: (item: T) => string, noun: string, skip: Json = 0): string {
+// What a list the app cut short says under its count: which items these are, and how to reach the
+// rest. total is how many there are in all, or null when the app says only that there are more.
+export function moreThan(shown: number, total: number | null, reach: string, which = "first"): string {
+  return `These are only the ${which} ${count(shown)}${total === null ? "; there are more" : ` of ${count(total)}`}: ${reach}.`;
+}
+
+// How a search cut short reaches the rest.
+export const NARROW = "narrow the search to see the others";
+
+// What a time-paged read says when there are older messages than it gave.
+export const older = (before: string) => `There are older messages: call again with "before": "${before}" to read them.`;
+
+// One entry per item from skip on, as many as fit in what the model is shown, under the count and any
+// notes (like moreThan's). When it stops short, or starts past the first, the last line says which
+// items these are and how to read on.
+export function entries<T>(items: T[], entry: (item: T) => string, noun: string, skip: Json = 0, notes: string[] = []): string {
   const from = Number(skip);
-  if (!items.length) return `No ${noun}.`;
-  if (from >= items.length) return `There are only ${count(items.length)} ${noun}.`;
-  const header = from ? `${count(items.length)} ${noun}, from item ${count(from + 1)}:` : `${count(items.length)} ${noun}:`;
+  if (!items.length) return [`No ${noun}.`, ...notes].join("\n");
+  if (from >= items.length) return [`There are only ${count(items.length)} ${noun}.`, ...notes].join("\n");
+  const header = [from ? `${count(items.length)} ${noun}, from item ${count(from + 1)}:` : `${count(items.length)} ${noun}:`, ...notes].join("\n");
   let room = MAX_OBSERVATION - header.length - partLineRoom("items", items.length);
   const shown: string[] = [];
   let read = 0;

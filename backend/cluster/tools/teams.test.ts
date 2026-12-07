@@ -70,7 +70,7 @@ test("teams.chat reads a chat's messages whole, and says how to read further bac
       "2 messages, newest first:",
       "19:capstone@thread.v2:1765000000002 | Maya Patel, 2026-12-06 10:00 UTC (mentions you): Sam, can you review the deck?",
       "19:capstone@thread.v2:1765000000001 | Jordan Lee, 2026-12-06 09:00 UTC: Deck is up.",
-      "There are older messages: call again with \"before\": \"2026-12-06T09:00:00.000Z\".",
+      "There are older messages: call again with \"before\": \"2026-12-06T09:00:00.000Z\" to read them.",
     ].join("\n"),
   });
   assert.deepEqual(asked(source.seen), [{ path: "/api/teams/chats/19%3Acapstone%40thread.v2/messages" }]);
@@ -126,7 +126,7 @@ test("teams.search lists matches by message id, and says when there are more", a
 
   assert.deepEqual(await source.run("teams.search", { query: "budget from:maya" }), {
     ok: true,
-    text: "1 Teams messages matching budget from:maya, the first 25 (there are more: narrow the query to find others):\n19:capstone@thread.v2:1765 | from Maya Patel | 2026-12-04 15:00 UTC | ...the budget is due Friday",
+    text: "1 Teams messages matching budget from:maya:\nThese are only the first 1; there are more: narrow the search to see the others.\n19:capstone@thread.v2:1765 | from Maya Patel | 2026-12-04 15:00 UTC | ...the budget is due Friday",
   });
   assert.deepEqual(asked(source.seen), [{ path: "/api/teams/search?query=budget%20from%3Amaya" }]);
 });

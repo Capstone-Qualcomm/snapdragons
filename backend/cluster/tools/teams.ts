@@ -1,4 +1,4 @@
-import { call, chatLine, entries, listed, linkIn, listIn, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
+import { call, chatLine, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const TEAMS_ID = /^19:[\w.@-]{1,200}:\d{1,20}$/;
@@ -88,11 +88,11 @@ export const TEAMS_TOOLS: Tool[] = [
       const chat = data.chat as TeamsChat;
       const messages = listIn<ChatMessageFull>(data, "messages", "teams");
       const earlier = args.before === undefined ? "" : ` before ${when(args.before)}`;
-      const older = typeof data.olderBefore === "string" ? `There are older messages: call again with "before": "${data.olderBefore}".` : "These go back to the start of the chat.";
+      const earliest = typeof data.olderBefore === "string" ? older(data.olderBefore) : "These go back to the start of the chat.";
       const text = [
         `${chat.id} | ${chatName(chat)} | ${chat.url}`,
         listed(messages, (message) => `${message.id} | ${message.from}, ${when(message.sentAt)}${message.mentionsMe ? " (mentions you)" : ""}: ${oneLine(message.text)}`, `messages${earlier}, newest first`),
-        older,
+        earliest,
       ].join("\n");
       return part(text, args.skip);
     },
@@ -109,8 +109,7 @@ export const TEAMS_TOOLS: Tool[] = [
       const query = queryIn(args, "query", "search");
       const data = await call(ctx, "teams", `/api/teams/search?query=${encodeURIComponent(query)}`);
       const hits = listIn<SearchHit>(data, "messages", "teams");
-      const more = data.more === true ? ", the first 25 (there are more: narrow the query to find others)" : "";
-      return entries(hits, (hit) => `${hit.id} | from ${snip(hit.from, 80)} | ${when(hit.sentAt)} | ${snip(hit.text, 300)}`, `Teams messages matching ${snip(query, 80)}${more}`, args.skip);
+      return entries(hits, (hit) => `${hit.id} | from ${snip(hit.from, 80)} | ${when(hit.sentAt)} | ${snip(hit.text, 300)}`, `Teams messages matching ${snip(query, 80)}`, args.skip, data.more === true ? [moreThan(hits.length, null, NARROW)] : []);
     },
   }),
   {

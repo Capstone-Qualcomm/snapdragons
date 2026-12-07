@@ -39,7 +39,7 @@ test("jira.search sends the JQL as it is and shows one line per issue, key first
 test("jira.search says when nothing matches, and when Jira has more than the 100 shown", async () => {
   assert.equal((await run("jira.search", { jql: "project = APP" }, 200, { issues: [], more: false })).text, "No Jira issues found.");
   const more = await run("jira.search", { jql: "project = APP" }, 200, { issues: [BARE], more: true });
-  assert.equal(more.text, `1 Jira issues (only the first 100 matches: there are more, so narrow the query to see the rest):\n${BARE_LINE}`);
+  assert.equal(more.text, `1 Jira issues found:\nThese are only the first 1; there are more: narrow the search to see the others.\n${BARE_LINE}`);
 });
 
 test("jira.search gives Jira's own words for a query it cannot run, so it can be fixed", async () => {
@@ -54,7 +54,7 @@ test("jira.search gives a long result a part at a time", async () => {
   const next = first.text.match(/Call again with "skip": (\d+) to read on\.$/);
   assert.ok(next, first.text.slice(-200));
   const second = await run("jira.search", { jql: "project = APP", skip: Number(next[1]) }, 200, { issues, more: true });
-  assert.ok(second.text.split("\n")[1].startsWith(`APP-${Number(next[1]) + 1} `));
+  assert.ok(second.text.split("\n")[2].startsWith(`APP-${Number(next[1]) + 1} `));
 });
 
 test("jira.search is not sent an empty or overlong query", async () => {

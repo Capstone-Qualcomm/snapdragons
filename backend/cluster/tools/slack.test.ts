@@ -18,8 +18,8 @@ test("slack.search shows each match with its conversation's id, its thread and i
   const result = await source.run("slack.search", { query: ' from:@maya "deploy" ' });
   assert.deepEqual(source.seen.map((seen) => seen.path), ["/api/slack/search?query=from%3A%40maya%20%22deploy%22"]);
   assert.deepEqual(result, { ok: true, text: [
-    "Slack found 240 matches; these are the newest 2. Narrow the search (in:, from:, after:) to reach the others.",
     "2 Slack messages matching from:@maya \"deploy\":",
+    "These are only the newest 2 of 240: narrow the search to see the others (in:, from:, after:).",
     "C1:1796000000.000200 | #dev (C1) | Maya | 2026-12-01 09:30 UTC | deploy is done | reply in thread C1:1796000000.000100 | https://x.slack.com/archives/C1/p1796000000000200",
     "D9:1796000000.000100 | direct message with Sam (D9) | Sam | 2026-12-01 09:30 UTC | deploy? | https://x.slack.com/archives/C1/p1796000000000200",
   ].join("\n") });
@@ -55,7 +55,8 @@ test("slack.thread reads the thread from a message id or the message's Slack lin
   const source = await slack({ threaded: true, more: true, url: "https://x.slack.com/archives/C1/p1796000000000100", messages: [post("C1:1796000000.000100", "Maya", "Ship it?", 140), post("C1:1796000000.000200", "you", "Yes")] });
   const byLink = await source.run("slack.thread", { id: "https://x.slack.com/archives/C1/p1796000000000200?thread_ts=1796000000.000100&cid=C1" });
   assert.deepEqual(byLink, { ok: true, text: [
-    "The thread (https://x.slack.com/archives/C1/p1796000000000100), its first 100 messages:",
+    "The thread (https://x.slack.com/archives/C1/p1796000000000100):",
+    "These are only the first 2; there are more: the later replies cannot be read here.",
     "2 messages:",
     "C1:1796000000.000100 | Maya | 2026-12-01 09:30 UTC | Ship it? | 140 replies",
     "C1:1796000000.000200 | you | 2026-12-01 09:30 UTC | Yes",
@@ -82,8 +83,8 @@ test("slack.history reads a conversation between two times, and says how to read
   const result = await source.run("slack.history", { conversation: "C1", before: "2026-12-02", after: "2026-11-30T12:00:00Z" });
   assert.deepEqual(source.seen.map((seen) => seen.path), ["/api/slack/conversations/C1/messages?before=1796169600&after=1796040000"]);
   assert.deepEqual(result, { ok: true, text: [
-    `There are older messages: call again with before ${SENT} to read them.`,
     "2 messages in C1:",
+    `There are older messages: call again with "before": "${SENT}" to read them.`,
     "C1:1796000000.000300 | Sam | 2026-12-01 09:30 UTC | second | 4 replies",
     "C1:1796000000.000100 | Maya | 2026-12-01 09:30 UTC | first",
   ].join("\n") });
@@ -126,9 +127,9 @@ test("slack.people shows who you are, each match with your direct message if any
   assert.deepEqual(source.seen.map((seen) => seen.path), ["/api/slack/people?name=Maya%20Patel"]);
   assert.deepEqual(result, { ok: true, text: [
     "You are U1 | Pranav Karthik, shown as Pranav, @pranav.",
-    "57 people match; these are the first 2. Give more of the name to narrow it.",
-    "The workspace is large, so only its first 2,000 accounts were searched.",
     "2 Slack people matching Maya Patel:",
+    "These are only the first 2 of 57: give more of the name to narrow it.",
+    "The workspace is large, so only its first 2,000 accounts were searched.",
     "U2 | Maya Patel, shown as Maya, @maya | Designer | direct message D2",
     "U4 | Maya Chen, @mchen | no direct message with you yet",
   ].join("\n") });

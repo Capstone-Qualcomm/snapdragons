@@ -1,4 +1,4 @@
-import { call, count, entries, linkIn, listed, listIn, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
+import { call, count, entries, linkIn, listed, listIn, moreThan, NARROW, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // What a drafted change may be, the same whether the Assistant's prepare route drafted it or the agent
@@ -171,8 +171,7 @@ export const JIRA_TOOLS: Tool[] = [
     async run(args, ctx) {
       const result = await call(ctx, "jira", `/api/jira/search?${new URLSearchParams({ jql: queryIn(args, "jql", "search") })}`);
       const issues = listIn<JiraIssue>(result, "issues", "jira");
-      const noun = result.more ? "Jira issues (only the first 100 matches: there are more, so narrow the query to see the rest)" : "Jira issues found";
-      return entries(issues, issueLine, noun, args.skip);
+      return entries(issues, issueLine, "Jira issues found", args.skip, result.more ? [moreThan(issues.length, null, NARROW)] : []);
     },
   }),
   paged("characters", {
