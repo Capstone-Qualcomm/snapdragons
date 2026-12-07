@@ -66,6 +66,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "1 open GitHub issues and pull requests:\nacme/api#7 [pull request] Retry webhooks | updated 2026-11-28 08:00 UTC | https://github.com/acme/api/pull/7",
   },
   {
+    tool: "github.search",
+    args: { query: "is:pr author:@me" },
+    path: "/api/github/search?q=is%3Apr%20author%3A%40me",
+    answer: { total: 1, incomplete: false, results: [{ repository: "acme/api", number: 7, kind: "pull_request", title: "Retry webhooks", state: "merged", draft: false, author: "dana", assignees: ["sam"], labels: ["infra"], comments: 2, updatedAt: "2026-11-28T08:00:00Z", url: "https://github.com/acme/api/pull/7" }] },
+    text: "1 GitHub matches:\nacme/api#7 [pull request, merged] Retry webhooks | by dana | assigned sam | labels infra | 2 comments | updated 2026-11-28 08:00 UTC | https://github.com/acme/api/pull/7",
+  },
+  {
     tool: "slack.messages",
     args: {},
     path: "/api/slack/messages",
@@ -340,6 +347,7 @@ const LISTS: Array<{ tool: string; args: Record<string, Json>; key: string; item
   { tool: "jira.transitions", args: { key: "APP-12" }, key: "transitions", item: (index) => ({ id: `${index}${pad(index)}`, name: `Step ${index}`, status: "Done" }) },
   { tool: "jira.search", args: { jql: "project = APP" }, key: "issues", item: (index) => ({ key: `APP-${index + 1}`, summary: `Issue ${index + 1}`, status: "To Do", issueType: "Task", updated: SENT, url: `https://x.atlassian.net/browse/APP-${index + 1}`, sprints: [], labels: [pad(index)], storyPointEstimate: null, reporter: "Dana", assignee: null }) },
   { tool: "github.my_issues", args: {}, key: "issues", item: (index) => ({ kind: "issue", repository: `acme/r${index}`, number: index + 1, title: `Title ${index}`, updatedAt: SENT, url: `https://github.com/acme/r${index}/issues/${index + 1}${pad(index)}` }) },
+  { tool: "github.search", args: { query: "is:issue" }, key: "results", item: (index) => ({ repository: `acme/r${index}`, number: index + 1, kind: "issue", title: `Title ${index}`, state: "open", draft: false, author: "dana", assignees: [], labels: [], comments: index, updatedAt: SENT, url: `https://github.com/acme/r${index}/issues/${index + 1}${pad(index)}` }) },
   { tool: "slack.messages", args: {}, key: "messages", item: (index) => ({ id: `C1:${index}.1`, kind: "mention", from: `Person ${index}`, where: `#c${pad(index)}`, text: `hello ${index}`, sentAt: SENT }) },
   { tool: "outlook.messages", args: {}, key: "messages", item: (index) => ({ id: `M${index}`, from: `Sender ${index}${pad(index)}`, subject: `Subject ${index}`, receivedAt: SENT }) },
   { tool: "teams.messages", args: {}, key: "messages", item: (index) => ({ id: `19:a@b:${index}`, kind: "dm", from: `Person ${index}`, where: `Chat ${pad(index)}`, text: `hi ${index}`, sentAt: SENT }) },
