@@ -101,6 +101,7 @@ test("Notion tools refuse ids and links that are not Notion's, without asking th
   const cases: Array<[string, Record<string, Json>, RegExp]> = [
     ["notion.page", { id: "https://evil.example/Page-1f2e3d4c5b6a47898abcdef012345678" }, /Notion page id or notion\.so link/],
     ["notion.page", { id: "https://www.notion.so/acme/settings" }, /Notion page id or notion\.so link/],
+    ["notion.rows", { id: "../pages" }, /Notion database id or notion\.so link/],
   ];
   for (const [name, args, error] of cases) {
     const result = await source.run(name, args);
@@ -108,4 +109,31 @@ test("Notion tools refuse ids and links that are not Notion's, without asking th
     assert.match(result.text, error);
   }
   assert.deepEqual(await source.asked(), []);
+});
+
+const row = (index: number) => ({ id: `0000000${index}-0000-0000-0000-000000000000`.slice(-36), title: `Task ${index}`, updatedAt: EDITED, url: `https://www.notion.so/task-${index}`, properties: ["Status: Blocked", `Owner: Person ${index}`] });
+
+test("notion.rows lists a database's rows with their properties", async () => {
+  const source = notion(200, { id: SOURCE, title: "Tasks", url: "https://www.notion.so/tasks", rows: [row(1)], hasMore: true, otherSources: [{ id: PAGE, name: "Archive" }] });
+
+  assert.deepEqual(await source.run("notion.rows", { id: "https://www.notion.so/acme/aaaaaaaabbbbccccddddeeeeeeeeeeee?v=0123", query: "login" }), {
+    ok: true,
+    text: [
+      `1 rows in Notion database "Tasks" with "login" in the title, the 100 most recently edited; the database also holds "Archive" (id ${PAGE}):`,
+      "00000001-0000-0000-0000-000000000000 | Task 1 | edited 2026-12-01 09:30 UTC | https://www.notion.so/task-1",
+      "  Status: Blocked",
+      "  Owner: Person 1",
+    ].join("\n"),
+  });
+  assert.deepEqual(await source.asked(), [{ method: "GET", path: "/api/notion/databases/aaaaaaaabbbbccccddddeeeeeeeeeeee/rows?query=login" }]);
+  assert.deepEqual(await notion(200, { id: SOURCE, title: "Tasks", url: "", rows: [], hasMore: false, otherSources: [] }).run("notion.rows", { id: SOURCE }), { ok: true, text: 'No rows in Notion database "Tasks".' });
+});
+
+test("notion.rows gives a long list a part at a time", async () => {
+  const source = notion(200, { id: SOURCE, title: "Tasks", url: "", rows: Array.from({ length: 100 }, (_, index) => row(index)), hasMore: false, otherSources: [] });
+  const first = await source.run("notion.rows", { id: SOURCE });
+  const shown = Number(/Call again with "skip": (\d+) to read on\.$/.exec(first.text)?.[1]);
+  assert.ok(shown > 0 && shown < 100);
+  const next = await source.run("notion.rows", { id: SOURCE, skip: shown });
+  assert.match(next.text, new RegExp(`^100 rows in Notion database "Tasks", from item ${shown + 1}:\\n[0-9-]+ \\| Task ${shown} `));
 });

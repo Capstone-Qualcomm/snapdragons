@@ -202,6 +202,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     answer: { id: "1f2e3d4c-5b6a-4789-8abc-def012345678", title: "Roadmap", updatedAt: "2026-11-20T12:00:00.000Z", url: "https://notion.so/x", content: "Q1: ship search\nQ2: offline mode" },
     text: "Roadmap (edited 2026-11-20 12:00 UTC) | https://notion.so/x\nQ1: ship search\nQ2: offline mode",
   },
+  {
+    tool: "notion.rows",
+    args: { id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" },
+    path: "/api/notion/databases/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/rows",
+    answer: { id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", title: "Roadmap", url: "https://notion.so/d", rows: [{ id: "1f2e3d4c-5b6a-4789-8abc-def012345678", title: "Search", updatedAt: "2026-11-20T12:00:00.000Z", url: "https://notion.so/r", properties: ["Status: In progress"] }], hasMore: false, otherSources: [] },
+    text: "1 rows in Notion database \"Roadmap\":\n1f2e3d4c-5b6a-4789-8abc-def012345678 | Search | edited 2026-11-20 12:00 UTC | https://notion.so/r\n  Status: In progress",
+  },
 ];
 
 for (const read of READS) {
@@ -498,6 +505,7 @@ const LISTS: Array<{ tool: string; args: Record<string, Json>; key: string; item
   { tool: "teams.search", args: { query: "hi" }, key: "messages", item: (index) => ({ id: `19:a@b:${index}${pad(index)}`, chatId: "19:a@b", from: `Person ${index}`, sentAt: SENT, text: `hi ${index}` }) },
   { tool: "notion.pages", args: {}, key: "pages", item: (index) => ({ id: `page-${index}${pad(index)}`, title: `Page ${index}`, updatedAt: SENT }) },
   { tool: "notion.search", args: {}, key: "results", item: (index) => ({ id: `${index}`, kind: "page", title: `Page ${index}`, updatedAt: SENT, url: `https://notion.so/${pad(index)}`, parent: "workspace" }) },
+  { tool: "notion.rows", args: { id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" }, key: "rows", item: (index) => ({ id: `${index}`, title: `Row ${index}`, updatedAt: SENT, url: `https://notion.so/${pad(index)}`, properties: [`Status: Step ${index}`] }) },
 ];
 
 // Lines of varied length, one longer than everything the model can be shown at once.
