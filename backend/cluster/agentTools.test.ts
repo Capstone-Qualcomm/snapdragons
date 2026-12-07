@@ -168,6 +168,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "1 Teams chats matching \"ana\" (you are Sam):\n19:abc_def@unq.gbl.spaces | chat with Ana | last active 2026-11-29 11:00 UTC | https://teams.microsoft.com/x",
   },
   {
+    tool: "teams.chat",
+    args: { id: "19:abc_def@unq.gbl.spaces" },
+    path: "/api/teams/chats/19%3Aabc_def%40unq.gbl.spaces/messages",
+    answer: { chat: { id: "19:abc_def@unq.gbl.spaces", kind: "oneOnOne", topic: null, members: ["Ana"], lastActivity: null, preview: null, url: "https://teams.microsoft.com/x" }, messages: [{ id: "19:abc_def@unq.gbl.spaces:1712345678901", from: "Ana", sentAt: "2026-11-29T11:00:00Z", text: "Lunch?", mentionsMe: false }], olderBefore: null },
+    text: "19:abc_def@unq.gbl.spaces | chat with Ana | https://teams.microsoft.com/x\n1 messages, newest first:\n19:abc_def@unq.gbl.spaces:1712345678901 | Ana, 2026-11-29 11:00 UTC: Lunch?\nThese go back to the start of the chat.",
+  },
+  {
     tool: "notion.pages",
     args: {},
     path: "/api/notion/pages",
@@ -505,6 +512,11 @@ const TEXTS: Array<{ tool: string; args: Record<string, Json>; answer: unknown; 
   (() => {
     const messages = Array.from({ length: 80 }, (_, index) => ({ id: `M${index}`, from: `P${index}`, subject: `S${index}`, receivedAt: SENT, content: words(index) }));
     return { tool: "outlook.thread", args: { id: "AAMkAGI2=" }, answer: { messages }, full: ["80 emails in that conversation:", ...messages.map((message) => `${message.id} | from ${message.from}, 2026-11-29 09:30 UTC, "${message.subject}":\n  ${message.content}`)].join("\n") };
+  })(),
+  (() => {
+    const chat = { id: "19:c@thread.v2", kind: "group", topic: "Plan", members: ["Ana"], lastActivity: null, preview: null, url: "https://teams.microsoft.com/c" };
+    const messages = Array.from({ length: 50 }, (_, index) => ({ id: `19:c@thread.v2:${index}`, from: `P${index}`, sentAt: SENT, text: words(index), mentionsMe: false }));
+    return { tool: "teams.chat", args: { id: "19:c@thread.v2" }, answer: { chat, messages, olderBefore: null }, full: ["19:c@thread.v2 | group chat \"Plan\" with Ana | https://teams.microsoft.com/c", "50 messages, newest first:", ...messages.map((message) => `${message.id} | ${message.from}, 2026-11-29 09:30 UTC: ${message.text}`), "These go back to the start of the chat."].join("\n") };
   })(),
 ];
 

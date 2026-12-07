@@ -1,9 +1,33 @@
-import { call, chatLine, entries, listIn, paged, pathId, send, snip, textWithin, when } from "./shared.ts";
-import type { ChatMessage, Tool } from "./shared.ts";
+import { call, chatLine, entries, listed, listIn, oneLine, paged, part, pathId, send, snip, SourceError, textWithin, when } from "./shared.ts";
+import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const TEAMS_ID = /^19:[\w.@-]{1,200}:\d{1,20}$/;
+const CHAT_ID = /^19:[\w.@-]{1,250}$/;
+const TEAMS_HOSTS = ["teams.microsoft.com", "teams.cloud.microsoft"];
 
 type TeamsChat = { id: string; kind: string; topic: string | null; members: string[]; lastActivity: string | null; preview: { from: string; text: string } | null; url: string };
+type ChatMessageFull = { id: string; from: string; sentAt: string; text: string; mentionsMe: boolean };
+
+// A chat id, from a chat id, a message id (its chat part), or a Teams link to a chat or a message:
+// https://teams.microsoft.com/l/chat/19%3A…/0 or https://teams.microsoft.com/l/message/19%3A…/1712345678901.
+// Anything else is left as it is, for the shape check to refuse.
+function chatOf(value: Json): Json {
+  if (typeof value !== "string") return value;
+  let id = value;
+  if (/^https:\/\//.test(value)) {
+    const url = URL.canParse(value) ? new URL(value) : null;
+    const [, l, kind, segment] = url?.pathname.split("/") ?? [];
+    if (!url || !TEAMS_HOSTS.includes(url.hostname) || l !== "l" || (kind !== "chat" && kind !== "message") || !segment) return value;
+    try {
+      id = decodeURIComponent(segment);
+    } catch {
+      return value;
+    }
+  }
+  return TEAMS_ID.test(id) ? id.slice(0, id.lastIndexOf(":")) : id;
+}
+
+const chatId = (value: Json, name: string) => pathId(chatOf(value), CHAT_ID, `${name} must be a Teams chat id from teams.chats (like 19:abc@thread.v2), a message id from teams.messages, or a Teams link to either.`);
 
 // What the chat is, for a person: who it is with, and its topic if it has one.
 function chatName(chat: TeamsChat): string {
@@ -18,7 +42,7 @@ export const TEAMS_TOOLS: Tool[] = [
     name: "teams.messages",
     source: "teams",
     write: false,
-    description: "Teams chat messages from the last seven days that may need you: direct messages and mentions of you, newest first. Each starts with its id (like 19:abc@thread.v2:1712345678901), for teams.send.",
+    description: "Teams chat messages from the last seven days that may need you: direct messages and mentions of you, newest first. Each starts with its id (like 19:abc@thread.v2:1712345678901), for teams.send or teams.chat. Text is cut at 300 characters: teams.chat reads the whole chat.",
     params: {},
     required: [],
     async run(args, ctx) {
@@ -29,7 +53,7 @@ export const TEAMS_TOOLS: Tool[] = [
     name: "teams.chats",
     source: "teams",
     write: false,
-    description: "Your 100 most recently active Teams chats (one-on-one, group and meeting chats), newest first: chat id, who it is with, topic, last activity, link and the start of the last message. query keeps the chats whose topic or people's names contain every word, like \"maya\" or \"capstone\". It cannot see team channels, or chats older than those 100.",
+    description: "Your 100 most recently active Teams chats (one-on-one, group and meeting chats), newest first: chat id, who it is with, topic, last activity, link and the start of the last message. query keeps the chats whose topic or people's names contain every word, like \"maya\" or \"capstone\". Use a chat id with teams.chat to read it. It cannot see team channels, or chats older than those 100.",
     params: { query: { type: "string", description: "Words that must all appear in the chat's topic or its people's names, like \"maya\". Leave out for all." } },
     required: [],
     async run(args, ctx) {
@@ -42,6 +66,33 @@ export const TEAMS_TOOLS: Tool[] = [
         const preview = chat.preview ? `\n  last: ${snip(chat.preview.from, 60)}: ${snip(chat.preview.text, 200)}` : "";
         return `${chat.id} | ${chatName(chat)} | last active ${when(chat.lastActivity)} | ${chat.url}${preview}`;
       }, `Teams chats${query ? ` matching "${snip(query, 60)}"` : ""}${you}`, args.skip);
+    },
+  }),
+  paged("characters", {
+    name: "teams.chat",
+    source: "teams",
+    write: false,
+    description: "Read one Teams chat: who it is with and its 50 latest messages, newest first, each with its id, author, time and whole text, marked when it mentions you. id is a chat id from teams.chats, a message id from teams.messages (its chat is read), or a Teams link to a chat or message. To read further back, pass the before time the result gives.",
+    params: {
+      id: { type: "string", description: "A chat id from teams.chats, a message id from teams.messages, or a Teams chat or message link." },
+      before: { type: "string", description: "Read the 50 messages sent before this time, like 2026-12-01T09:00:00.000Z, as the last result's \"before\" line gives. Leave out for the latest." },
+    },
+    required: ["id"],
+    async run(args, ctx) {
+      const id = chatId(args.id, "id");
+      if (args.before !== undefined && !Number.isFinite(Date.parse(String(args.before)))) throw new Error("before must be a time like 2026-12-01T09:00:00.000Z, from the last teams.chat result.");
+      const data = await call(ctx, "teams", `/api/teams/chats/${id}/messages${args.before === undefined ? "" : `?before=${encodeURIComponent(String(args.before))}`}`);
+      if (!data.chat || typeof data.chat !== "object") throw new SourceError("Teams answered without its chat.", 502);
+      const chat = data.chat as TeamsChat;
+      const messages = listIn<ChatMessageFull>(data, "messages", "teams");
+      const earlier = args.before === undefined ? "" : ` before ${when(args.before)}`;
+      const older = typeof data.olderBefore === "string" ? `There are older messages: call again with "before": "${data.olderBefore}".` : "These go back to the start of the chat.";
+      const text = [
+        `${chat.id} | ${chatName(chat)} | ${chat.url}`,
+        listed(messages, (message) => `${message.id} | ${message.from}, ${when(message.sentAt)}${message.mentionsMe ? " (mentions you)" : ""}: ${oneLine(message.text)}`, `messages${earlier}, newest first`),
+        older,
+      ].join("\n");
+      return part(text, args.skip);
     },
   }),
   {

@@ -50,3 +50,73 @@ test("teams.chats gives a long list a part at a time", async () => {
   const next = await source.run("teams.chats", { skip: shown });
   assert.match(next.text, new RegExp(`^100 Teams chats \\(you are Sam Tester\\), from item ${shown + 1}:\\n19:chat${shown}@thread\\.v2 `));
 });
+
+const chatAnswer = {
+  chat: capstone,
+  messages: [
+    { id: "19:capstone@thread.v2:1765000000002", from: "Maya Patel", sentAt: "2026-12-06T10:00:00Z", text: "Sam, can you\nreview the deck?", mentionsMe: true },
+    { id: "19:capstone@thread.v2:1765000000001", from: "Jordan Lee", sentAt: "2026-12-06T09:00:00Z", text: "Deck is up.", mentionsMe: false },
+  ],
+  olderBefore: "2026-12-06T09:00:00.000Z",
+};
+
+test("teams.chat reads a chat's messages whole, and says how to read further back", async () => {
+  const source = await teams(200, chatAnswer);
+
+  assert.deepEqual(await source.run("teams.chat", { id: "19:capstone@thread.v2" }), {
+    ok: true,
+    text: [
+      "19:capstone@thread.v2 | group chat \"Capstone team\" with Maya Patel, Jordan Lee | https://teams.microsoft.com/l/chat/19%3Acapstone%40thread.v2/0",
+      "2 messages, newest first:",
+      "19:capstone@thread.v2:1765000000002 | Maya Patel, 2026-12-06 10:00 UTC (mentions you): Sam, can you review the deck?",
+      "19:capstone@thread.v2:1765000000001 | Jordan Lee, 2026-12-06 09:00 UTC: Deck is up.",
+      "There are older messages: call again with \"before\": \"2026-12-06T09:00:00.000Z\".",
+    ].join("\n"),
+  });
+  assert.deepEqual(asked(source.seen), [{ path: "/api/teams/chats/19%3Acapstone%40thread.v2/messages" }]);
+});
+
+test("teams.chat takes a message id or a Teams link, and a time to read before", async () => {
+  const source = await teams(200, { chat: maya, messages: [], olderBefore: null });
+
+  const quiet = await source.run("teams.chat", { id: "19:u1_u2@unq.gbl.spaces:1765000000002", before: "2026-12-01T00:00:00Z" });
+  assert.equal(quiet.text, "19:u1_u2@unq.gbl.spaces | chat with Maya Patel | https://teams.microsoft.com/l/chat/19%3Au1_u2%40unq.gbl.spaces/0\nNo messages before 2026-12-01 00:00 UTC, newest first.\nThese go back to the start of the chat.");
+  await source.run("teams.chat", { id: "https://teams.microsoft.com/l/chat/19%3Au1_u2%40unq.gbl.spaces/0?tenantId=t1" });
+  await source.run("teams.chat", { id: "https://teams.microsoft.com/l/message/19:u1_u2@unq.gbl.spaces/1765000000002?context=%7B%7D" });
+  assert.deepEqual(asked(source.seen).map((call) => call.path), [
+    "/api/teams/chats/19%3Au1_u2%40unq.gbl.spaces/messages?before=2026-12-01T00%3A00%3A00Z",
+    "/api/teams/chats/19%3Au1_u2%40unq.gbl.spaces/messages",
+    "/api/teams/chats/19%3Au1_u2%40unq.gbl.spaces/messages",
+  ]);
+});
+
+test("teams.chat gives a long chat a part at a time", async () => {
+  const messages = Array.from({ length: 50 }, (_, index) => ({ ...chatAnswer.messages[1], id: `19:capstone@thread.v2:${1765000000000 + index}`, text: `Note ${index} ${"word ".repeat(30)}` }));
+  const source = await teams(200, { ...chatAnswer, messages });
+
+  const first = await source.run("teams.chat", { id: "19:capstone@thread.v2" });
+  const shown = Number(/Call again with "skip": (\d+) to read on\.$/.exec(first.text)?.[1]);
+  assert.ok(shown > 0);
+  const next = await source.run("teams.chat", { id: "19:capstone@thread.v2", skip: shown });
+  assert.match(next.text, /^19:capstone@thread\.v2:\d+ \| Jordan Lee/);
+});
+
+test("teams.chat refuses what is not a chat, message or Teams link, and a bad time, without asking Teams", async () => {
+  const source = await teams(200, chatAnswer);
+  const refused = /^id must be a Teams chat id from teams\.chats/;
+
+  for (const id of ["../../connection/disconnect", "https://evil.example/l/chat/19%3Aa%40thread.v2/0", "https://teams.microsoft.com/l/chat/..%2F..%2Fme/0", "19:a@thread.v2/../x"]) {
+    const result = await source.run("teams.chat", { id });
+    assert.equal(result.ok, false, id);
+    assert.match(result.text, refused, id);
+  }
+  assert.deepEqual(await source.run("teams.chat", { id: "19:capstone@thread.v2", before: "last week" }), { ok: false, text: "before must be a time like 2026-12-01T09:00:00.000Z, from the last teams.chat result." });
+  assert.deepEqual(asked(source.seen), []);
+});
+
+test("teams.chat passes on Teams' own reason, and says when the answer has no chat", async () => {
+  const source = await teams(404, { error: "Teams refused to load this chat (HTTP 404): Chat not found." });
+
+  assert.deepEqual(await source.run("teams.chat", { id: "19:gone@thread.v2" }), { ok: false, text: "Teams refused to load this chat (HTTP 404): Chat not found." });
+  assert.deepEqual(await (await teams(200, { messages: [] })).run("teams.chat", { id: "19:gone@thread.v2" }), { ok: false, text: "Teams answered without its chat." });
+});
