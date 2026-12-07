@@ -1,8 +1,10 @@
-import { call, entries, listIn, paged, part, pathId, snip, when } from "./shared.ts";
+import { call, entries, listIn, paged, part, pathId, send, snip, textWithin, when } from "./shared.ts";
 import type { Param } from "../agent.ts";
 import type { Json, Tool } from "./shared.ts";
 
 const NOTION_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/;
+// Notion takes a title of at most 2,000 characters.
+const MAX_TITLE = 2_000;
 
 type NotionPage = { id: string; title: string; updatedAt: string; url?: string; parent?: string; properties?: string[]; content?: string };
 type NotionFound = { id: string; kind: string; title: string; updatedAt: string; url: string; parent: string };
@@ -88,4 +90,24 @@ export const NOTION_TOOLS: Tool[] = [
         `rows in Notion database "${snip(data.title, 100)}"${query ? ` with "${snip(query, 60)}" in the title` : ""}${more}${others}`, args.skip);
     },
   }),
+  {
+    name: "notion.create_page",
+    source: "notion",
+    write: true,
+    description: "Create a Notion page inside a page, or a new row in a database, with a title and a body. In text, lines starting \"# \" or \"## \" become headings, \"- \" bullets and \"[ ] \" to-dos; other lines, split at blank lines, become paragraphs; at most 100 of them. Notion may not allow this app to write: then nothing is made and the answer says so.",
+    params: {
+      parent: { type: "string", description: "The id of the page or database to create it in, from notion.search or notion.page, or its notion.so link." },
+      parentKind: { type: "string", description: "Whether parent is a page or a database.", enum: ["page", "database"] },
+      title: { type: "string", description: "The new page's title." },
+      text: { type: "string", description: "The page's body as plain text. Leave out for an empty page." },
+    },
+    required: ["parent", "parentKind", "title"],
+    check: (args) => (String(args.title).trim() && String(args.title).length <= MAX_TITLE ? textWithin("text")(args) : `title must be 1 to ${MAX_TITLE.toLocaleString("en-US")} characters.`),
+    async run(args, ctx) {
+      const parentId = notionId(args.parent, "parent must be a Notion page or database id, or a notion.so link, from notion.search or notion.page.");
+      const where = args.parentKind === "database" ? "row" : "page";
+      const created = await send(ctx, "notion", "/api/notion/pages", { parentId, parentKind: args.parentKind, title: args.title, text: args.text ?? "" }, `Whether the Notion ${where} "${snip(args.title, 100)}" was created is unknown`);
+      return `Created the Notion ${where} "${snip(args.title, 100)}": ${created.url}`;
+    },
+  },
 ];

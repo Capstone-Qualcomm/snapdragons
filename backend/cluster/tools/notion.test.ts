@@ -102,6 +102,9 @@ test("Notion tools refuse ids and links that are not Notion's, without asking th
     ["notion.page", { id: "https://evil.example/Page-1f2e3d4c5b6a47898abcdef012345678" }, /Notion page id or notion\.so link/],
     ["notion.page", { id: "https://www.notion.so/acme/settings" }, /Notion page id or notion\.so link/],
     ["notion.rows", { id: "../pages" }, /Notion database id or notion\.so link/],
+    ["notion.create_page", { parent: "root", parentKind: "page", title: "T" }, /parent must be a Notion page or database id/],
+    ["notion.create_page", { parent: PAGE, parentKind: "workspace", title: "T" }, /parentKind must be one of: page, database/],
+    ["notion.create_page", { parent: PAGE, parentKind: "page", title: "   " }, /title must be 1 to 2,000 characters/],
   ];
   for (const [name, args, error] of cases) {
     const result = await source.run(name, args);
@@ -136,4 +139,31 @@ test("notion.rows gives a long list a part at a time", async () => {
   assert.ok(shown > 0 && shown < 100);
   const next = await source.run("notion.rows", { id: SOURCE, skip: shown });
   assert.match(next.text, new RegExp(`^100 rows in Notion database "Tasks", from item ${shown + 1}:\\n[0-9-]+ \\| Task ${shown} `));
+});
+
+test("notion.create_page makes a page or a row, and names its link", async () => {
+  const source = notion(201, { id: "new", url: "https://www.notion.so/Retro-new" });
+  assert.deepEqual(await source.run("notion.create_page", { parent: "https://www.notion.so/Team-1f2e3d4c5b6a47898abcdef012345678", parentKind: "page", title: "Retro", text: "## Went well\n- shipping" }), {
+    ok: true,
+    text: 'Created the Notion page "Retro": https://www.notion.so/Retro-new',
+  });
+  assert.deepEqual(await source.run("notion.create_page", { parent: SOURCE, parentKind: "database", title: "Fix signup" }), {
+    ok: true,
+    text: 'Created the Notion row "Fix signup": https://www.notion.so/Retro-new',
+  });
+  assert.deepEqual((await source.asked()).map((request) => request.body), [
+    { parentId: "1f2e3d4c5b6a47898abcdef012345678", parentKind: "page", title: "Retro", text: "## Went well\n- shipping" },
+    { parentId: SOURCE, parentKind: "database", title: "Fix signup", text: "" },
+  ]);
+  assert.deepEqual((await source.asked()).map(({ path }) => path), ["/api/notion/pages", "/api/notion/pages"]);
+});
+
+test("a Notion write the connection may not make is a refusal in plain words", async () => {
+  const error = 'This Notion connection is not allowed to create a page there: Notion has not given it the "insert content" capability. Nothing was changed.';
+  assert.deepEqual(await notion(403, { error }).run("notion.create_page", { parent: PAGE, parentKind: "page", title: "Retro" }), { ok: false, text: error });
+});
+
+test("a Notion write with no clear answer says it may have been made", async () => {
+  const error = "Notion did not confirm the change, so the change may or may not have been made. Check Notion before trying again.";
+  assert.deepEqual(await notion(502, { error }).run("notion.create_page", { parent: PAGE, parentKind: "page", title: "Retro" }), { ok: null, text: `Whether the Notion page "Retro" was created is unknown: check Notion. ${error}` });
 });

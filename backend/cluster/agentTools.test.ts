@@ -333,6 +333,14 @@ const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; bo
     answer: { ok: true },
     text: "Sent the Teams message.",
   },
+  {
+    tool: "notion.create_page",
+    args: { parent: "1f2e3d4c-5b6a-4789-8abc-def012345678", parentKind: "page", title: "Retro", text: "- shipped" },
+    path: "/api/notion/pages",
+    body: { parentId: "1f2e3d4c-5b6a-4789-8abc-def012345678", parentKind: "page", title: "Retro", text: "- shipped" },
+    answer: { id: "9f2e3d4c-5b6a-4789-8abc-def012345678", url: "https://notion.so/retro" },
+    text: "Created the Notion page \"Retro\": https://notion.so/retro",
+  },
 ];
 
 for (const write of WRITES) {
@@ -398,7 +406,7 @@ test("every write the source refuses is failed, and every write sent without a c
     for (const failure of UNCLEAR) {
       const unclear = await failWrite(write.tool, write.args, failure);
       assert.deepEqual([unclear.ok, unclear.seen.length], [null, 1], `${write.tool} ${failure}`);
-      assert.match(unclear.text, /^Whether .+ is unknown: check (Jira|GitHub|Slack|Outlook|Teams)\. /, `${write.tool} ${failure}`);
+      assert.match(unclear.text, /^Whether .+ is unknown: check (Jira|GitHub|Slack|Outlook|Teams|Notion)\. /, `${write.tool} ${failure}`);
     }
   }
 });
