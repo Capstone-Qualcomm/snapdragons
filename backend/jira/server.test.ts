@@ -19,6 +19,8 @@ async function fetch(input: string | URL | Request, init: RequestInit = {}) {
 
 type JiraFetchOptions = {
   onRequest?: (request: { url: URL; init: RequestInit }) => void;
+  // Jira's answer to a request, in place of the usual one; undefined keeps the usual one.
+  answer?: (request: { url: URL; init: RequestInit }) => Response | undefined;
   fields?: Array<{ id: string; name: string }>;
   issues?: Array<{ key: string; fields: Record<string, unknown> }>;
   transitions?: Array<{ id: string; name: string; to?: { name?: string } }>;
@@ -28,10 +30,12 @@ type StartServerOptions = { fetch?: typeof fetch; configured?: boolean };
 
 const servers = new Set<Server>();
 
-function createJiraFetch({ onRequest, fields, issues, transitions }: JiraFetchOptions = {}): typeof fetch {
+function createJiraFetch({ onRequest, answer, fields, issues, transitions }: JiraFetchOptions = {}): typeof fetch {
   return async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(input instanceof Request ? input.url : input);
     onRequest?.({ url, init });
+    const answered = answer?.({ url, init });
+    if (answered) return answered;
 
     if (url.hostname === "auth.atlassian.com") {
       return Response.json({ access_token: "test-access", refresh_token: "test-refresh", expires_in: 3600 });
@@ -364,6 +368,71 @@ test("does not edit an issue while Jira is turned off", async () => {
 
   assert.equal(response.status, 403);
   assert.equal(issueWasUpdated, false);
+});
+
+function post(baseUrl: string, path: string, body: unknown) {
+  return request(baseUrl, path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+const jiraError = (status: number, message: string) => Response.json({ errorMessages: [message], errors: {} }, { status });
+
+test("passes Jira's refusal of an edit on as a refusal, in Jira's words", async () => {
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: ({ init }) => init.method === "PUT" ? jiraError(400, "Field 'description' cannot be set.") : undefined,
+  }) });
+  await connectJira(baseUrl);
+  const { response, body } = await post(baseUrl, "/api/jira/issues/SD-7", { description: "New" });
+
+  assert.equal(response.status, 400);
+  assert.equal(body.error, "Field 'description' cannot be set.");
+});
+
+test("reports a Jira failure while editing as a failure, not a refusal", async () => {
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: ({ init }) => init.method === "PUT" ? jiraError(503, "Service unavailable") : undefined,
+  }) });
+  await connectJira(baseUrl);
+  const { response } = await post(baseUrl, "/api/jira/issues/SD-7", { description: "New" });
+
+  assert.equal(response.status, 502);
+});
+
+test("reports an edit as failed, not refused, when Jira cannot be reached", async () => {
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: ({ init }) => {
+      if (init.method === "PUT") throw new TypeError("fetch failed");
+      return undefined;
+    },
+  }) });
+  await connectJira(baseUrl);
+  const { response, body } = await post(baseUrl, "/api/jira/issues/SD-7", { description: "New" });
+
+  assert.equal(response.status, 502);
+  assert.match(body.error, /could not be reached/);
+});
+
+test("reports a Jira failure while creating an issue as a failure, not a refusal", async () => {
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: ({ url, init }) => url.pathname.endsWith("/rest/api/3/issue") && init.method === "POST" ? jiraError(500, "Internal error") : undefined,
+  }) });
+  await connectJira(baseUrl);
+  const { response } = await post(baseUrl, "/api/jira/issues/create", { projectKey: "SD", summary: "New", description: "" });
+
+  assert.equal(response.status, 502);
+});
+
+test("does not send Jira a request for something that is not an issue key", async () => {
+  const sent: string[] = [];
+  const baseUrl = await startServer({ fetch: createJiraFetch({ onRequest: ({ url }) => sent.push(url.pathname) }) });
+  await connectJira(baseUrl);
+  const before = sent.length;
+
+  for (const key of ["SD-7%2F..%2F..%2Fmyself", "SD", "%E0%A4%A"]) {
+    const { response } = await request(baseUrl, `/api/jira/issues/${key}/transitions`);
+    assert.equal(response.status, 400);
+  }
+  assert.equal((await post(baseUrl, "/api/jira/issues/SD-7%3Fx", { description: "x" })).response.status, 400);
+  assert.equal(sent.length, before);
 });
 
 test("listens on loopback only", async () => {

@@ -1,5 +1,7 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
-import { createJiraApi } from "./jira-api.ts";
+import { createJiraApi, InputError } from "./jira-api.ts";
+import type { Failure } from "./jira-api.ts";
 import { createJiraAuth } from "./jira-auth.ts";
 import type { JiraConnection } from "./jira-auth.ts";
 import { createSourceActivity } from "../source-activity.mts";
@@ -15,6 +17,30 @@ type ServerOptions = {
   scopes?: string;
   fetch?: typeof fetch;
 };
+
+// The request body, or a 400 when it is not a JSON object: nothing was sent to Jira.
+async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  try {
+    return await readJson(req);
+  } catch (error) {
+    throw new InputError(error instanceof Error && !(error instanceof SyntaxError) ? error.message : "The request body must be JSON.");
+  }
+}
+
+// Answers with Jira's result or its refusal. A thrown InputError was never sent to Jira (400); any
+// other throw means Jira could not be reached or answered with something unreadable (502), so a
+// change may or may not have been made.
+async function respond(res: ServerResponse, work: () => Promise<Failure | object>, okStatus = 200): Promise<void> {
+  try {
+    const result = await work();
+    if ("error" in result) send(res, result.status, { error: result.error });
+    else send(res, okStatus, result);
+  } catch (error) {
+    if (error instanceof InputError) send(res, 400, { error: error.message });
+    else if (error instanceof URIError) send(res, 400, { error: "The issue key in the address is not valid." });
+    else send(res, 502, { error: "Jira could not be reached or gave an answer that could not be read." });
+  }
+}
 
 export function createJiraServer(options: ServerOptions = {}) {
   const port = Number(options.port ?? process.env.PORT ?? 3001);
@@ -73,49 +99,26 @@ export function createJiraServer(options: ServerOptions = {}) {
 
       const transitionsPath = req.method === "GET" && url.pathname.match(/^\/api\/jira\/issues\/([^/]+)\/transitions$/);
       if (transitionsPath) {
-        try {
-          const result = await jiraApi.getTransitions(decodeURIComponent(transitionsPath[1]));
-          if ("error" in result) {
-            send(res, result.status, { error: result.error });
-            return true;
-          }
-          send(res, 200, result);
-        } catch (error) {
-          send(res, 502, { error: error instanceof Error ? error.message : "Could not load Jira status transitions." });
-        }
+        await respond(res, () => jiraApi.getTransitions(decodeURIComponent(transitionsPath[1])));
         return true;
       }
 
       const issueEditPath = req.method === "POST" && url.pathname.match(/^\/api\/jira\/issues\/(?!create$)([^/]+)$/);
       if (issueEditPath) {
-        try {
-          const issueKey = decodeURIComponent(issueEditPath[1]);
-          const changes = await readJson(req);
-          const result = await jiraApi.updateIssue(issueKey, changes);
-          if ("error" in result) {
-            send(res, result.status, { error: result.error });
-            return true;
-          }
-          send(res, 200, result);
-        } catch (error) {
-          send(res, 400, { error: error instanceof Error ? error.message : "Could not update the Jira issue." });
-        }
+        await respond(res, async () => jiraApi.updateIssue(decodeURIComponent(issueEditPath[1]), await readBody(req)));
         return true;
       }
 
       if (req.method === "POST" && url.pathname === "/api/jira/issues/create") {
-        try {
-          const body = await readJson(req);
-          const result = await jiraApi.createIssue({
+        await respond(res, async () => {
+          const body = await readBody(req);
+          return jiraApi.createIssue({
             projectKey: typeof body.projectKey === "string" ? body.projectKey : "",
             summary: typeof body.summary === "string" ? body.summary : "",
             description: typeof body.description === "string" ? body.description : "",
             issueType: typeof body.issueType === "string" ? body.issueType : "Task",
           });
-          send(res, 201, result);
-        } catch (error) {
-          send(res, 400, { error: error instanceof Error ? error.message : "Could not create the Jira issue." });
-        }
+        }, 201);
         return true;
       }
 

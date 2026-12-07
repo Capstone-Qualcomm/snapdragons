@@ -6,6 +6,21 @@ type JiraApiOptions = {
   getAccessToken: (forceRefresh?: boolean) => Promise<string>;
 };
 
+// A request that was not sent to Jira because what was asked is not valid.
+export class InputError extends Error {}
+
+// Jira's refusal or failure in its own words, with the status the route answers with.
+export type Failure = { status: number; error: string };
+
+const ISSUE_KEY = /^[A-Za-z][A-Za-z0-9_]{1,19}-\d{1,9}$/;
+
+// The path of one issue, or of something under it. The key is checked first, so nothing a caller
+// passes can point the request at a different path.
+function issuePath(issueKey: string, rest = ""): string {
+  if (!ISSUE_KEY.test(issueKey)) throw new InputError("Enter a Jira issue key like APP-12.");
+  return `/rest/api/3/issue/${encodeURIComponent(issueKey)}${rest}`;
+}
+
 type JiraIssue = { key: string; fields?: Record<string, unknown> };
 type JiraSearchResult = { issues?: JiraIssue[]; nextPageToken?: string; isLast?: boolean };
 type JiraTransition = { id: string; name: string; to?: { name?: string } };
@@ -48,6 +63,11 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return response.status === 401 ? makeRequest(true) : response;
   }
 
+  function issueUrl(key: string): string {
+    const site = jiraConnection.sites.find(({ id }) => id === jiraConnection.cloudId);
+    return `${(site?.url ?? "https://jira.atlassian.com").replace(/\/$/, "")}/browse/${encodeURIComponent(key)}`;
+  }
+
   async function errorMessage(response: Response): Promise<string> {
     try {
       const result = await response.json();
@@ -55,6 +75,13 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     } catch {
       return `Jira request failed (${response.status}).`;
     }
+  }
+
+  // 401 means the person must reconnect (the token was already refreshed once). Any other 4xx is Jira
+  // refusing, so nothing was done, and is passed on as it is. Anything else is Jira failing: 502.
+  async function failure(response: Response): Promise<Failure> {
+    if (response.status === 401) return { status: 401, error: "Jira authorization expired. Reconnect Jira." };
+    return { status: response.status >= 400 && response.status < 500 ? response.status : 502, error: await errorMessage(response) };
   }
 
   async function getCustomFieldIds() {
@@ -126,8 +153,6 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
       if (result.isLast || !nextPageToken) break;
     }
 
-    const site = jiraConnection.sites.find(({ id }) => id === jiraConnection.cloudId);
-    const siteUrl = site?.url ?? "https://jira.atlassian.com";
     return issues.map(({ key, fields = {} }) => {
       const status = fields.status as { name?: string } | undefined;
       const issueType = fields.issuetype as { name?: string } | undefined;
@@ -138,7 +163,7 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
         status: status?.name ?? "Unknown",
         issueType: issueType?.name ?? "Issue",
         updated: typeof fields.updated === "string" ? fields.updated : null,
-        url: `${siteUrl.replace(/\/$/, "")}/browse/${encodeURIComponent(key)}`,
+        url: issueUrl(key),
         description: toPlainText(fields.description).trim(),
         sprints: sprintNames(customFields.sprintId ? fields[customFields.sprintId] : null),
         labels: Array.isArray(fields.labels) ? fields.labels.filter((label): label is string => typeof label === "string") : [],
@@ -170,9 +195,9 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return projects;
   }
 
-  async function getTransitions(issueKey: string): Promise<{ status: number; error: string } | { transitions: Array<{ id: string; name: string; status: string }> }> {
-    const response = await jiraRequest(`/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`);
-    if (!response.ok) return { status: response.status === 401 ? 401 : 502, error: await errorMessage(response) };
+  async function getTransitions(issueKey: string): Promise<Failure | { transitions: Array<{ id: string; name: string; status: string }> }> {
+    const response = await jiraRequest(issuePath(issueKey, "/transitions"));
+    if (!response.ok) return failure(response);
     const result = await response.json() as { transitions?: JiraTransition[] };
     return { transitions: (result.transitions ?? []).map(({ id, name, to }) => ({ id, name, status: to?.name ?? name })) };
   }
@@ -185,54 +210,55 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return { type: "doc", version: 1, content: paragraphs.length ? paragraphs : [{ type: "paragraph", content: [] }] };
   }
 
-  async function updateIssue(issueKey: string, changes: Record<string, unknown>): Promise<{ status: number; error: string } | { ok: true }> {
+  async function updateIssue(issueKey: string, changes: Record<string, unknown>): Promise<Failure | { ok: true }> {
+    const path = issuePath(issueKey);
     const fields: Record<string, unknown> = {};
     if (Object.hasOwn(changes, "description")) {
-      if (typeof changes.description !== "string") throw new Error("Description must be text.");
+      if (typeof changes.description !== "string") throw new InputError("Description must be text.");
       fields.description = descriptionDocument(changes.description);
     }
     if (Object.hasOwn(changes, "storyPointEstimate")) {
       const customFields = await getCustomFieldIds();
-      if (!customFields.storyPointsId) throw new Error("A story point estimate field is not configured in this Jira site.");
+      if (!customFields.storyPointsId) throw new InputError("A story point estimate field is not configured in this Jira site.");
       const value = changes.storyPointEstimate;
       if (value !== null && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) {
-        throw new Error("Story point estimate must be a non-negative number or blank.");
+        throw new InputError("Story point estimate must be a non-negative number or blank.");
       }
       if (value !== null && ![1, 2, 3, 5, 8, 13, 21].includes(value)) {
-        throw new Error("Story point estimate must use a Fibonacci value: 1, 2, 3, 5, 8, 13, or 21.");
+        throw new InputError("Story point estimate must use a Fibonacci value: 1, 2, 3, 5, 8, 13, or 21.");
       }
       fields[customFields.storyPointsId] = value;
     }
 
     if (Object.keys(fields).length) {
-      const response = await jiraRequest(`/rest/api/3/issue/${encodeURIComponent(issueKey)}`, {
+      const response = await jiraRequest(path, {
         method: "PUT",
         body: JSON.stringify({ fields }),
       });
-      if (!response.ok) return { status: response.status === 401 ? 401 : 502, error: await errorMessage(response) };
+      if (!response.ok) return failure(response);
     }
 
     if (changes.transitionId !== undefined && changes.transitionId !== "") {
-      if (typeof changes.transitionId !== "string") throw new Error("Choose a valid status transition.");
-      const response = await jiraRequest(`/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`, {
+      if (typeof changes.transitionId !== "string") throw new InputError("Choose a valid status transition.");
+      const response = await jiraRequest(`${path}/transitions`, {
         method: "POST",
         body: JSON.stringify({ transition: { id: changes.transitionId } }),
       });
-      if (!response.ok) return { status: response.status === 401 ? 401 : 502, error: await errorMessage(response) };
+      if (!response.ok) return failure(response);
     }
 
     if (!Object.keys(fields).length && !changes.transitionId) return { status: 400, error: "No changes were provided." };
     return { ok: true };
   }
 
-  async function createIssue(input: { projectKey: string; summary: string; description: string; issueType?: string }): Promise<{ key: string; url: string }> {
-    if (!jiraConnection.connected || !jiraConnection.cloudId) throw new Error("Jira is not connected. Connect Jira.");
+  async function createIssue(input: { projectKey: string; summary: string; description: string; issueType?: string }): Promise<Failure | { key: string; url: string }> {
+    if (!jiraConnection.connected || !jiraConnection.cloudId) throw new InputError("Jira is not connected. Connect Jira.");
     const projectKey = input.projectKey.trim().toUpperCase();
     const summary = input.summary.trim();
     const issueType = (input.issueType || "Task").trim();
-    if (!/^[A-Z][A-Z0-9_]{1,19}$/.test(projectKey)) throw new Error("Enter a valid Jira project key, such as APP.");
-    if (!summary || summary.length > 255) throw new Error("A Jira ticket summary is required (up to 255 characters).");
-    if (typeof input.description !== "string" || input.description.length > 20_000) throw new Error("Ticket description must be text up to 20,000 characters.");
+    if (!/^[A-Z][A-Z0-9_]{1,19}$/.test(projectKey)) throw new InputError("Enter a valid Jira project key, such as APP.");
+    if (!summary || summary.length > 255) throw new InputError("A Jira ticket summary is required (up to 255 characters).");
+    if (typeof input.description !== "string" || input.description.length > 20_000) throw new InputError("Ticket description must be text up to 20,000 characters.");
     const response = await jiraRequest("/rest/api/3/issue", {
       method: "POST",
       body: JSON.stringify({ fields: {
@@ -242,11 +268,10 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
         issuetype: { name: issueType },
       } }),
     });
-    if (!response.ok) throw new Error(await errorMessage(response));
+    if (!response.ok) return failure(response);
     const result = await response.json() as { key?: string };
-    if (!result.key) throw new Error("Jira created the ticket but did not return its key.");
-    const site = jiraConnection.sites.find(({ id }) => id === jiraConnection.cloudId);
-    return { key: result.key, url: `${(site?.url ?? "https://jira.atlassian.com").replace(/\/$/, "")}/browse/${encodeURIComponent(result.key)}` };
+    if (!result.key) return { status: 502, error: "Jira created the ticket but did not return its key." };
+    return { key: result.key, url: issueUrl(result.key) };
   }
 
   return { getAssignedIssues, getProjects, getTransitions, updateIssue, createIssue };
