@@ -202,3 +202,8 @@ test("slack.api gives back the refusal of a method that is not a read, in the ba
   const bad = await run("slack.api", { path: "chat.postMessage" }, 200, {});
   assert.deepEqual({ ok: bad.ok, seen: bad.seen.length }, { ok: false, seen: 0 });
 });
+
+// With im:read the only *:read scope granted, Slack answers these for direct messages alone.
+test("slack.api's path says which of its methods see only direct messages, and where to find a channel instead", () => {
+  assert.match(SLACK_TOOLS.find((tool) => tool.name === "slack.api")!.params.path.description, /conversations\.info, conversations\.list, conversations\.members and users\.conversations see only direct messages; find a channel with slack\.search\.$/);
+});

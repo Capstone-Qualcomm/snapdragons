@@ -140,11 +140,14 @@ export const SLACK_TOOLS: Tool[] = [
       return entries(people, personLine, `Slack people matching ${snip(name, 100)}`, args.skip, notes);
     },
   }),
+  // Of the *:read scopes only im:read is granted, so Slack answers the methods that list or describe
+  // conversations for direct messages alone.
   apiTool({
     source: "slack",
     api: "Web API (read methods only)",
     small: "limit=",
     examples: ["/conversations.history?channel=C0123ABC&latest=1712345678.000100&inclusive=true&limit=1", "/users.info?user=U0123ABC"],
+    note: "conversations.info, conversations.list, conversations.members and users.conversations see only direct messages; find a channel with slack.search.",
   }),
   {
     name: "slack.send",

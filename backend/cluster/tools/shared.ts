@@ -309,7 +309,7 @@ export function apiText(data: unknown): string {
 // What a last-resort read tool is made from: the app, what its API is called, how to ask it for few
 // fields and a small page, two real paths it takes, and, for an app whose answers link to their next
 // page by full address, the start of that address (the API's own origin and base) to take off.
-export type ApiReach = { source: string; api: string; small: string; examples: [string, string]; base?: RegExp };
+export type ApiReach = { source: string; api: string; small: string; examples: [string, string]; base?: RegExp; note?: string };
 
 // The path to send: as given, or a full address on the app's own API with its origin and base taken
 // off. null when it is neither, so nothing is sent; the backend checks the rest.
@@ -320,8 +320,9 @@ function apiPathIn(value: Json | undefined, base?: RegExp): string | null {
 }
 
 // One app's last-resort read: any GET path in its API that the app's backend allows, fetched as the
-// person, the answer trimmed by apiText and given a part at a time.
-export function apiTool({ source, api, small, examples, base }: ApiReach): Tool {
+// person, the answer trimmed by apiText and given a part at a time. note is anything the model
+// should know about which paths answer, added to the path's description.
+export function apiTool({ source, api, small, examples, base, note }: ApiReach): Tool {
   const title = TITLES[source];
   const owns = title.endsWith("s") ? `${title}'` : `${title}'s`;
   const next = base ? " A next-page link from an answer can be given as it is." : "";
@@ -330,7 +331,7 @@ export function apiTool({ source, api, small, examples, base }: ApiReach): Tool 
     source,
     write: false,
     description: `Last resort, when no other ${source} tool has it: GET a path in ${owns} ${api}, the answer trimmed to its facts. Only reads. Ask for little (${small}), like "${examples[0]}" or "${examples[1]}".${next} A wrong path gets ${owns} own error.`,
-    params: { path: { type: "string", description: `The path and query in the ${api}, starting with /.` } },
+    params: { path: { type: "string", description: `The path and query in the ${api}, starting with /.${note ? ` ${note}` : ""}` } },
     required: ["path"],
     check: (args) => (apiPathIn(args.path, base) ? null : `path must start with / and be at most 2,000 characters${base ? ", or be a next-page link from an answer" : ""}.`),
     async run(args, ctx) {
