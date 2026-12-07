@@ -252,9 +252,10 @@ export function textBlocks(text: string): NewBlock[] {
 }
 
 // Text for a change, checked against what Notion takes in one request.
-function changeBlocks(text: unknown): NewBlock[] {
+function changeBlocks(text: unknown, required: boolean): NewBlock[] {
   if (typeof text !== "string" || text.length > maxText) throw new NotionError(`text must be at most ${maxText.toLocaleString("en-US")} characters.`, 400);
   const blocks = textBlocks(text);
+  if (required && !blocks.length) throw new NotionError("text must not be empty.", 400);
   if (blocks.length > maxBlocks) throw new NotionError(`That text makes ${blocks.length} paragraphs, headings and list items; Notion takes at most ${maxBlocks} at once.`, 400);
   return blocks;
 }
@@ -462,7 +463,7 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
     if (input.parentKind !== "page" && input.parentKind !== "database") throw new NotionError('parentKind must be "page" or "database".', 400);
     const title = typeof input.title === "string" ? input.title.trim() : "";
     if (!title || title.length > maxRichText) throw new NotionError(`title must be 1 to ${maxRichText.toLocaleString("en-US")} characters.`, 400);
-    const children = changeBlocks(input.text ?? "");
+    const children = changeBlocks(input.text ?? "", false);
     const action = input.parentKind === "page" ? "create a page there" : "add a row to this database";
     let parent: Record<string, string> = { type: "page_id", page_id: parentId };
     let titleKey = "title";
@@ -480,5 +481,13 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
     return { id: page.id, url: page.url ?? pageUrl(page.id) };
   }
 
-  return { getPages, search, getPageContent, getRows, createPage };
+  // text added to the end of a page.
+  async function appendToPage(idValue: unknown, text: unknown): Promise<NotionChange & { added: number }> {
+    const id = notionId(idValue);
+    const children = changeBlocks(text, true);
+    await call<List<Block>>("PATCH", `/v1/blocks/${id}/children`, { action: "add to this page", capability: "insert content", body: { children } });
+    return { id, url: pageUrl(id), added: children.length };
+  }
+
+  return { getPages, search, getPageContent, getRows, createPage, appendToPage };
 }

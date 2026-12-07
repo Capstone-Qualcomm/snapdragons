@@ -339,3 +339,22 @@ test("says plainly when the connection may not write, and when a change may or m
     assert.deepEqual(await answer(await post(base + "/api/notion/pages", { parentId: PAGE, parentKind: "page", title: "T" })), { status, body: { error } });
   }
 });
+
+test("adds text to the end of a page", async () => {
+  const { base, sent } = await connected(() => Response.json({ object: "list", results: [] }));
+
+  const { status, body } = await answer(await post(base + `/api/notion/pages/${PAGE}/append`, { text: "[ ] Book the room\n\nThanks all" }));
+
+  assert.equal(status, 200);
+  assert.deepEqual(body, { id: PAGE, url: "https://www.notion.so/11111111222233334444555555555555", added: 2 });
+  assert.deepEqual(sent, [{
+    method: "PATCH",
+    path: `/v1/blocks/${PAGE}/children`,
+    body: { children: [
+      { object: "block", type: "to_do", to_do: { rich_text: [{ type: "text", text: { content: "Book the room" } }], checked: false } },
+      { object: "block", type: "paragraph", paragraph: { rich_text: [{ type: "text", text: { content: "Thanks all" } }] } },
+    ] },
+  }]);
+  assert.deepEqual(await answer(await post(base + `/api/notion/pages/${PAGE}/append`, { text: "\n\n" })), { status: 400, body: { error: "text must not be empty." } });
+  assert.equal(sent.length, 1);
+});

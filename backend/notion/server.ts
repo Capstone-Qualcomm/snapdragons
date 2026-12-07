@@ -106,6 +106,11 @@ export function createNotionServer(options: ServerOptions = {}) {
         await answer(res, 201, async () => notionApi.createPage(await body(req)));
         return true;
       }
+      const appendPath = req.method === "POST" && url.pathname.match(/^\/api\/notion\/pages\/([^/]+)\/append$/);
+      if (appendPath) {
+        await answer(res, 200, async () => notionApi.appendToPage(appendPath[1], (await body(req)).text));
+        return true;
+      }
       return false;
     },
   });
