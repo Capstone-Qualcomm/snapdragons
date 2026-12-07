@@ -375,3 +375,46 @@ test("comments on a page, and says when comments are not allowed", async () => {
   assert.match(String(body.error), /not allowed to comment on this page: Notion has not given it the "insert comments" capability\. Nothing was changed\./);
   assert.deepEqual(await answer(await post(base + `/api/notion/pages/${PAGE}/comments`, { text: "" })), { status: 400, body: { error: "text must be 1 to 65,536 characters." } });
 });
+
+const apiRead = (path: string) => `/api/notion/api?${new URLSearchParams({ path })}`;
+
+test("reads a path under /v1 in Notion's API with a GET and passes Notion's JSON back", async () => {
+  const children = { object: "list", results: [{ object: "block", id: PAGE, type: "paragraph", paragraph: { rich_text: [text("Hello")] } }], has_more: false, next_cursor: null };
+  const notion = await connected(() => Response.json(children));
+  const response = await answer(await fetch(notion.base + apiRead(`/v1/blocks/${PAGE}/children?page_size=50`)));
+
+  assert.deepEqual(response, { status: 200, body: { answer: children } });
+  assert.deepEqual(notion.sent, [{ method: "GET", path: `/v1/blocks/${PAGE}/children?page_size=50`, body: undefined }]);
+});
+
+test("refuses a Notion path outside /v1, or one that could leave Notion's API, without asking Notion", async () => {
+  const notion = await connected(() => Response.json({}));
+  const refused: Array<[string, RegExp]> = [
+    ["/v2/users", /Only paths under \/v1\//],
+    ["/oauth/token", /Only paths under/],
+    ["/v1/../v1/oauth/token", /must not contain \.\./],
+    ["/v1/%2e%2e/oauth", /must not contain \.\./],
+    ["//api.notion.com.evil.example/v1/users", /not a full address/],
+    ["/v1/users#x", /must not contain #/],
+  ];
+  for (const [path, words] of refused) {
+    const response = await answer(await fetch(notion.base + apiRead(path)));
+    assert.equal(response.status, 400, path);
+    assert.match(String(response.body.error), words, path);
+  }
+  assert.equal(notion.sent.length, 0);
+});
+
+test("Notion's refusal of a read comes back in its words; a failure is 502; a non-JSON answer is not passed on", async () => {
+  let reply = () => refusal(403, "restricted_resource", "Insufficient permissions for this endpoint.");
+  const notion = await connected(() => reply());
+  const read = async () => answer(await fetch(notion.base + apiRead("/v1/users?page_size=20")));
+
+  assert.deepEqual(await read(), { status: 403, body: { error: "This Notion connection is not allowed to read that. Notion said: Insufficient permissions for this endpoint." } });
+  reply = () => refusal(404, "object_not_found", "Could not find block.");
+  assert.deepEqual(await read(), { status: 404, body: { error: "Notion refused to read that. Notion said: Could not find block." } });
+  reply = () => new Response("busy", { status: 503 });
+  assert.equal((await read()).status, 502);
+  reply = () => new Response("<html>", { headers: { "content-type": "text/html" } });
+  assert.deepEqual(await read(), { status: 502, body: { error: "Notion answered with something other than JSON (text/html), which cannot be passed on: ask for a JSON resource." } });
+});

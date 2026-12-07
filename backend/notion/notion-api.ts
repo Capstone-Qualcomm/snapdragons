@@ -1,6 +1,11 @@
+import { apiAnswer, apiPath } from "../source-server.mts";
+import type { ApiRule } from "../source-server.mts";
 import type { NotionConnection } from "./notion-auth.ts";
 
 const notionVersion = "2026-03-11";
+// What an agent's last-resort read may ask Notion for: any path under /v1, where every GET is a read.
+// Notion's search and database queries are POSTs, so they are not reached this way.
+const readable: ApiRule = (path) => (path.startsWith("/v1/") ? null : "Only paths under /v1/ can be read, like /v1/blocks/<id>/children.");
 const pageSize = 100;
 const maxContent = 50_000;
 const maxDepth = 5;
@@ -79,6 +84,8 @@ type CallOptions = {
   action: string;
   // Set on a change, with the integration capability Notion asks for it.
   capability?: string;
+  // How a successful answer is read, in place of reading it whole as JSON.
+  read?: (response: Response) => Promise<unknown>;
 };
 
 // A Notion id, with or without dashes, as Notion writes it with dashes. Anything else is refused
@@ -285,7 +292,7 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
   // Every call to Notion. Refreshes the token once on a 401, and turns a failure into the status to
   // answer with: Notion's own refusal as a 4xx (nothing was done), and anything that leaves a change
   // unknown (no answer, a 5xx, an unreadable body) as a 502 that says it may have been made.
-  async function call<T>(method: string, path: string, { body, action, capability }: CallOptions): Promise<T> {
+  async function call<T>(method: string, path: string, { body, action, capability, read }: CallOptions): Promise<T> {
     if (!notionConnection.connected || !notionConnection.token) throw new NotionError("Notion is not connected. Connect Notion.", 401);
     const unsure = `Notion did not confirm that it could ${action}, so the change may or may not have been made. Check Notion before trying again.`;
     const attempt = async (forceRefresh: boolean) => {
@@ -308,6 +315,7 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
 
     let response = await attempt(false);
     if (response.status === 401) response = await attempt(true);
+    if (read && response.ok) return await read(response) as T;
     const data = await response.json().catch(() => null) as (T & { message?: string }) | null;
     if (response.ok && data) return data;
     const said = data?.message ? ` Notion said: ${data.message}` : "";
@@ -500,5 +508,21 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
     return { id: comment.id ?? "", url: pageUrl(id) };
   }
 
-  return { getPages, search, getPageContent, getRows, createPage, appendToPage, addComment };
+  // Anything else shared with this app: a GET of one path under /v1 in Notion's API, checked first,
+  // and Notion's JSON answer as it is, or its refusal in its own words.
+  async function read(path: unknown): Promise<{ answer: unknown }> {
+    const checked = apiPath(path, "https://api.notion.com", readable);
+    if ("error" in checked) throw new NotionError(checked.error, 400);
+    const answer = await call<unknown>("GET", checked.path, {
+      action: "read that",
+      read: async (response) => {
+        const read = await apiAnswer(response, "Notion");
+        if ("error" in read) throw new NotionError(read.error, read.status);
+        return read.data;
+      },
+    });
+    return { answer };
+  }
+
+  return { read, getPages, search, getPageContent, getRows, createPage, appendToPage, addComment };
 }
