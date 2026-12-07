@@ -199,6 +199,11 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     }
   }
 
+  async function forwardMessage(messageId: string, to: string[], comment: string): Promise<void> {
+    const message = { toRecipients: recipients(to), ...(comment.trim() ? { body: htmlBody(comment) } : {}) };
+    await graph(`/v1.0/me/messages/${messagePath(messageId)}/forward`, "forward this message", "send", { method: "POST", json: { message } });
+  }
+
   // Graph answers 202 with no id: the message is accepted for delivery and saved in Sent Items.
   async function sendMail({ to, cc, subject, body }: { to: string[]; cc: string[]; subject: string; body: string }): Promise<void> {
     const message = { subject, body: htmlBody(body), toRecipients: recipients(to), ccRecipients: recipients(cc) };
@@ -209,7 +214,7 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     await graph(`/v1.0/me/messages/${messagePath(messageId)}`, "mark this message as read", "change", { method: "PATCH", json: { isRead: true } });
   }
 
-  return { getUnreadMessages, searchMessages, getFolderMessages, getConversation, deleteMessage, replyToMessage, sendMail };
+  return { getUnreadMessages, searchMessages, getFolderMessages, getConversation, deleteMessage, replyToMessage, forwardMessage, sendMail };
 }
 
 function messagePath(messageId: string): string {

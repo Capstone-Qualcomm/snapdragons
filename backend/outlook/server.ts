@@ -118,7 +118,7 @@ export function createOutlookServer(options: ServerOptions = {}) {
         return true;
       }
 
-      const messageRoute = url.pathname.match(/^\/api\/outlook\/messages\/([^/]+)\/(thread|delete|reply)$/);
+      const messageRoute = url.pathname.match(/^\/api\/outlook\/messages\/([^/]+)\/(thread|delete|reply|forward)$/);
       if (!messageRoute || (req.method === "GET") !== (messageRoute[2] === "thread")) return false;
       let messageId: string;
       try {
@@ -142,16 +142,32 @@ export function createOutlookServer(options: ServerOptions = {}) {
 
       const body = await jsonBody(req, res);
       if (!body) return true;
-      if (typeof body.comment !== "string" || !body.comment.trim()) {
-        send(res, 400, { error: "Write a reply before sending." });
+      if (action === "reply") {
+        if (typeof body.comment !== "string" || !body.comment.trim()) {
+          send(res, 400, { error: "Write a reply before sending." });
+          return true;
+        }
+        if (body.replyAll !== undefined && typeof body.replyAll !== "boolean") {
+          send(res, 400, { error: "replyAll must be true or false." });
+          return true;
+        }
+        const comment = body.comment;
+        await answer(res, async () => ({ ok: true, markedRead: await outlookApi.replyToMessage(messageId, comment, body.replyAll === true) }));
         return true;
       }
-      if (body.replyAll !== undefined && typeof body.replyAll !== "boolean") {
-        send(res, 400, { error: "replyAll must be true or false." });
+      const to = addresses(body.to, "to", true);
+      const comment = body.comment ?? "";
+      const problem = typeof to === "string" ? to
+        : typeof comment !== "string" || comment.length > maxText ? `The comment must be at most ${maxText.toLocaleString("en-US")} characters.`
+          : null;
+      if (problem) {
+        send(res, 400, { error: problem });
         return true;
       }
-      const comment = body.comment;
-      await answer(res, async () => ({ ok: true, markedRead: await outlookApi.replyToMessage(messageId, comment, body.replyAll === true) }));
+      await answer(res, async () => {
+        await outlookApi.forwardMessage(messageId, to as string[], comment as string);
+        return { ok: true };
+      });
       return true;
     },
   });

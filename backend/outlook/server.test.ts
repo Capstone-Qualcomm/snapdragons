@@ -180,7 +180,7 @@ test("rejects mail changes from other sites", async () => {
   await connectOutlook(base);
   const before = calls.length;
 
-  for (const path of ["/api/outlook/messages/m1/delete", "/api/outlook/messages/m1/reply", "/api/outlook/send"]) {
+  for (const path of ["/api/outlook/messages/m1/delete", "/api/outlook/messages/m1/reply", "/api/outlook/send", "/api/outlook/messages/m1/forward"]) {
     assert.equal((await post(base, path, { comment: "hi" }, "https://attacker.example")).status, 403, path);
   }
   assert.equal(calls.length, before);
@@ -363,6 +363,22 @@ test("replies to everyone on an email when asked", async () => {
   assert.deepEqual(await (await post(base, "/api/outlook/messages/m1/reply", { comment: "All set", replyAll: true })).json(), { ok: true, markedRead: true });
   assert.equal(calls.filter((call) => call.path.endsWith("/replyAll")).length, 1);
   assert.equal((await post(base, "/api/outlook/messages/m1/reply", { comment: "All set", replyAll: "yes" })).status, 400);
+});
+
+test("forwards an email with an optional comment", async () => {
+  const { fetchImpl, calls } = fakeMicrosoft((call) => call.path === "/v1.0/me/messages/m1/forward" ? new Response(null, { status: 202 }) : undefined);
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+
+  assert.equal((await post(base, "/api/outlook/messages/m1/forward", { to: ["lee@example.com"], comment: "FYI" })).status, 200);
+  assert.equal((await post(base, "/api/outlook/messages/m1/forward", { to: ["lee@example.com"] })).status, 200);
+  const [withComment, without] = calls.filter((call) => call.path.endsWith("/forward")).map((call) => JSON.parse(call.body!));
+  assert.deepEqual(withComment, { message: { toRecipients: [{ emailAddress: { address: "lee@example.com" } }], body: { contentType: "HTML", content: "<p>FYI</p>" } } });
+  assert.deepEqual(without, { message: { toRecipients: [{ emailAddress: { address: "lee@example.com" } }] } });
+
+  assert.equal((await post(base, "/api/outlook/messages/m1/forward", { to: [] })).status, 400);
+  assert.equal((await post(base, "/api/outlook/messages/m1/forward", { to: ["lee@example.com"], comment: 3 })).status, 400);
+  assert.equal(calls.filter((call) => call.path.endsWith("/forward")).length, 2);
 });
 
 test("keeps an Outlook connection after the server restarts", async () => {
