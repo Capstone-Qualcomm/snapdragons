@@ -48,3 +48,31 @@ test("slack.search refuses an empty or overlong query without asking Slack", asy
 test("a Slack refusal reaches the model in the backend's words", async () => {
   assert.deepEqual(await (await slack({ error: "Slack authorization expired. Reconnect Slack." }, 401)).run("slack.search", { query: "deploy" }), { ok: false, text: "Slack authorization expired. Reconnect Slack." });
 });
+
+const post = (id: string, from: string, text: string, replies = 0) => ({ id, from, sentAt: SENT, text, replies });
+
+test("slack.thread reads the thread from a message id or the message's Slack link", async () => {
+  const source = await slack({ threaded: true, more: true, url: "https://x.slack.com/archives/C1/p1796000000000100", messages: [post("C1:1796000000.000100", "Maya", "Ship it?", 140), post("C1:1796000000.000200", "you", "Yes")] });
+  const byLink = await source.run("slack.thread", { id: "https://x.slack.com/archives/C1/p1796000000000200?thread_ts=1796000000.000100&cid=C1" });
+  assert.deepEqual(byLink, { ok: true, text: [
+    "The thread (https://x.slack.com/archives/C1/p1796000000000100), its first 100 messages:",
+    "2 messages:",
+    "C1:1796000000.000100 | Maya | 2026-12-01 09:30 UTC | Ship it? | 140 replies",
+    "C1:1796000000.000200 | you | 2026-12-01 09:30 UTC | Yes",
+  ].join("\n") });
+  await source.run("slack.thread", { id: "C1:1796000000.000200" });
+  assert.deepEqual(source.seen.map((seen) => seen.path), ["/api/slack/messages/C1%3A1796000000.000200/thread", "/api/slack/messages/C1%3A1796000000.000200/thread"]);
+});
+
+test("slack.thread says when a message is not in a thread, and gives what came before it", async () => {
+  const result = await (await slack({ threaded: false, more: false, url: "", messages: [post("C1:1796000000.000100", "Sam", "Hungry"), post("C1:1796000000.000300", "Maya", "Lunch?")] })).run("slack.thread", { id: "C1:1796000000.000300" });
+  assert.equal(result.text, "That message is not in a thread. It and the messages before it in its conversation:\n2 messages:\nC1:1796000000.000100 | Sam | 2026-12-01 09:30 UTC | Hungry\nC1:1796000000.000300 | Maya | 2026-12-01 09:30 UTC | Lunch?");
+});
+
+test("slack.thread takes only a Slack message id or a Slack message link", async () => {
+  const source = await slack({ messages: [] });
+  for (const id of ["C1", "https://evil.example/archives/C1/p1796000000000200", "http://x.slack.com/archives/C1/p1796000000000200", "https://x.slack.com/archives/C1", "../../connection/disconnect"]) {
+    assert.deepEqual(await source.run("slack.thread", { id }), { ok: false, text: "id must be a Slack message id like C0123ABC:1712345678.000100, or the message's Slack link." }, id);
+  }
+  assert.deepEqual(source.seen, []);
+});

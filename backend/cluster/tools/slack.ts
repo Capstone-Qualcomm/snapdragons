@@ -1,10 +1,29 @@
 import { call, chatLine, count, entries, listed, listIn, oneLine, paged, part, pathId, send, snip, textWithin, when } from "./shared.ts";
-import type { ChatMessage, Tool } from "./shared.ts";
+import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const SLACK_ID = /^[A-Z0-9]{2,20}:\d{1,12}\.\d{1,8}$/;
+const MESSAGE_ID_HELP = "a Slack message id like C0123ABC:1712345678.000100, or the message's Slack link";
 
-// A message as the Slack backend's search gives it: threadId is set on a reply, to its thread's first message.
-type SlackFound = { id: string; from: string; sentAt: string; text: string; channelId: string; where: string; url: string; threadId: string | null };
+// A Slack link as the id the tools take: https://<team>.slack.com/archives/C0123ABC/p1712345678000100
+// is the message C0123ABC:1712345678.000100. Anything else is given back as it is, for the id's own
+// check to judge.
+function fromLink(value: Json): Json {
+  if (typeof value !== "string" || !URL.canParse(value)) return value;
+  const url = new URL(value);
+  const match = url.pathname.match(/^\/archives\/([A-Z0-9]{2,20})\/p(\d{10})(\d{6})\/?$/);
+  if (url.protocol !== "https:" || !(url.hostname === "slack.com" || url.hostname.endsWith(".slack.com")) || !match) return value;
+  return `${match[1]}:${match[2]}.${match[3]}`;
+}
+
+const messageId = (value: Json) => pathId(fromLink(value), SLACK_ID, `id must be ${MESSAGE_ID_HELP}.`);
+
+// A message as the Slack backend's reads give it, and as search gives it: threadId is set on a reply,
+// to its thread's first message.
+type SlackPost = { id: string; from: string; sentAt: string; text: string; replies: number };
+type SlackFound = SlackPost & { channelId: string; where: string; url: string; threadId: string | null };
+
+const replies = (post: SlackPost) => (post.replies ? ` | ${count(post.replies)} ${post.replies === 1 ? "reply" : "replies"}` : "");
+const postLine = (post: SlackPost) => `${post.id} | ${post.from} | ${when(post.sentAt)} | ${oneLine(post.text)}${replies(post)}`;
 
 export const SLACK_TOOLS: Tool[] = [
   paged("items", {
@@ -43,13 +62,17 @@ export const SLACK_TOOLS: Tool[] = [
     name: "slack.thread",
     source: "slack",
     write: false,
-    description: "The unread messages in the Slack conversation a message is in, oldest first, with who wrote each. id is a message id from slack.messages.",
-    params: { id: { type: "string", description: "A message id from slack.messages, like C0123ABC:1712345678.000100." } },
+    description: `The whole Slack thread a message is in, oldest first: each message's id, who wrote it, when, and its text, with the thread's link. A message that is not in a thread comes with the five messages before it in its conversation instead. id is ${MESSAGE_ID_HELP} (from slack.messages or slack.search). Gives at most the first 100 messages of a thread.`,
+    params: { id: { type: "string", description: `The message: ${MESSAGE_ID_HELP}.` } },
     required: ["id"],
     async run(args, ctx) {
-      const id = pathId(args.id, SLACK_ID, "id must be a Slack message id from slack.messages, like C0123ABC:1712345678.000100.");
-      const messages = listIn<ChatMessage>(await call(ctx, "slack", `/api/slack/messages/${id}/context`), "messages", "slack");
-      return part(listed(messages, (message) => `${message.from}, ${when(message.sentAt)}: ${oneLine(message.text)}`, "unread messages in that conversation"), args.skip);
+      const data = await call(ctx, "slack", `/api/slack/messages/${messageId(args.id)}/thread`);
+      const messages = listIn<SlackPost>(data, "messages", "slack");
+      const link = data.url ? ` (${data.url})` : "";
+      const intro = data.threaded
+        ? `The thread${link}${data.more ? ", its first 100 messages" : ""}:`
+        : `That message${link} is not in a thread. It and the messages before it in its conversation:`;
+      return part(`${intro}\n${listed(messages, postLine, "messages")}`, args.skip);
     },
   }),
   {

@@ -107,9 +107,9 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
   {
     tool: "slack.thread",
     args: { id: "C0123ABC:1712345678.000100" },
-    path: "/api/slack/messages/C0123ABC%3A1712345678.000100/context",
-    answer: { messages: [{ id: "1712345678.000100", from: "Priya", sentAt: "2026-11-29T09:30:00.000Z", text: "Deck is in the drive" }, { id: "1712345690.000200", from: "You", sentAt: "2026-11-29T09:31:00.000Z", text: "On it" }] },
-    text: "2 unread messages in that conversation:\nPriya, 2026-11-29 09:30 UTC: Deck is in the drive\nYou, 2026-11-29 09:31 UTC: On it",
+    path: "/api/slack/messages/C0123ABC%3A1712345678.000100/thread",
+    answer: { threaded: true, more: false, url: "https://x.slack.com/archives/C0123ABC/p1712345678000100", messages: [{ id: "C0123ABC:1712345678.000100", from: "Priya", sentAt: "2026-11-29T09:30:00.000Z", text: "Deck is in the drive", replies: 1 }, { id: "C0123ABC:1712345690.000200", from: "you", sentAt: "2026-11-29T09:31:00.000Z", text: "On it", replies: 0 }] },
+    text: "The thread (https://x.slack.com/archives/C0123ABC/p1712345678000100):\n2 messages:\nC0123ABC:1712345678.000100 | Priya | 2026-11-29 09:30 UTC | Deck is in the drive | 1 reply\nC0123ABC:1712345690.000200 | you | 2026-11-29 09:31 UTC | On it",
   },
   {
     tool: "outlook.messages",
@@ -419,8 +419,8 @@ const TEXTS: Array<{ tool: string; args: Record<string, Json>; answer: unknown; 
     return { tool: "github.item", args: { repository: "acme/api", number: 12 }, answer, full: [...head, ...thread.map((comment) => `${comment.author}, 2026-11-29 09:30 UTC: ${comment.body}`)].join("\n") };
   })(),
   (() => {
-    const messages = Array.from({ length: 80 }, (_, index) => ({ id: `${index}.1`, from: `P${index}`, sentAt: SENT, text: words(index) }));
-    return { tool: "slack.thread", args: { id: "C0123ABC:1712345678.000100" }, answer: { messages }, full: ["80 unread messages in that conversation:", ...messages.map((message) => `${message.from}, 2026-11-29 09:30 UTC: ${message.text}`)].join("\n") };
+    const messages = Array.from({ length: 80 }, (_, index) => ({ id: `C1:${index}.1`, from: `P${index}`, sentAt: SENT, text: words(index), replies: 0 }));
+    return { tool: "slack.thread", args: { id: "C0123ABC:1712345678.000100" }, answer: { threaded: true, messages }, full: ["The thread:", "80 messages:", ...messages.map((message) => `${message.id} | ${message.from} | 2026-11-29 09:30 UTC | ${message.text}`)].join("\n") };
   })(),
   (() => {
     const messages = Array.from({ length: 80 }, (_, index) => ({ id: `M${index}`, from: `P${index}`, subject: `S${index}`, receivedAt: SENT, content: words(index) }));

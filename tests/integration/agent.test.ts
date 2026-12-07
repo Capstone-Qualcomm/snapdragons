@@ -59,7 +59,7 @@ const LISTS: Record<string, unknown> = {
   "/api/jira/issues": { issues: [{ key: "QT1S-46", summary: "Fix the flaky build", status: "In Progress", issueType: "Bug", updated: at, description: "", sprints: ["Sprint 9"], labels: [], storyPointEstimate: 3, reporter: "Ana" }] },
   "/api/github/issues": { issues: [{ kind: "issue", repository: "acme/app", number: 12, title: "Ship v2", updatedAt: at, url: "https://github.com/acme/app/issues/12" }] },
   "/api/slack/messages": { messages: [{ id: SLACK_ID, kind: "dm", from: "Ana", where: "#launch", text: "Is the launch still on?", sentAt: at }] },
-  [`/api/slack/messages/${encodeURIComponent(SLACK_ID)}/context`]: { messages: [{ id: SLACK_ID, from: "Ana", text: "Is the launch still on?", sentAt: at }, { id: "C0123ABC:1712345679.000100", from: "Ben", text: "See the launch plan in Notion.", sentAt: at }] },
+  [`/api/slack/messages/${encodeURIComponent(SLACK_ID)}/thread`]: { threaded: true, messages: [{ id: SLACK_ID, from: "Ana", text: "Is the launch still on?", sentAt: at }, { id: "C0123ABC:1712345679.000100", from: "Ben", text: "See the launch plan in Notion.", sentAt: at }] },
   "/api/teams/messages": { messages: [{ id: "19:abc@thread.v2:1712345678901", kind: "mention", from: "Cy", where: "Standup", text: "Standup moved to 10", sentAt: at }] },
   "/api/notion/pages": { pages: [{ id: NOTION_PAGE, title: "Launch plan", updatedAt: at }] },
   [`/api/notion/pages/${NOTION_PAGE}/content`]: { id: NOTION_PAGE, title: "Launch plan", updatedAt: at, content: "Launch moves to Friday: QA found blocker ORCHID-7." },
@@ -333,7 +333,7 @@ test("a chain of reads: list, thread, page, then an answer built from the last t
   // The sources were asked exactly these, as the browser that asked.
   assert.deepEqual(nonConnection().slice(from).map((request) => [request.method, request.path, request.sid]), [
     ["GET", "/api/slack/messages", mine],
-    ["GET", `/api/slack/messages/${encodeURIComponent(SLACK_ID)}/context`, mine],
+    ["GET", `/api/slack/messages/${encodeURIComponent(SLACK_ID)}/thread`, mine],
     ["GET", `/api/notion/pages/${NOTION_PAGE}/content`, mine],
   ]);
   assertEachTurnAskedOnce(view, "chain");
