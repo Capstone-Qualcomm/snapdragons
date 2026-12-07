@@ -34,6 +34,7 @@ Besides the list and the comment Today uses, the Assistant's agent calls these r
 | Method | Route | Action |
 | --- | --- | --- |
 | GET | `/api/github/search?q=` | Search issues and pull requests across GitHub, in GitHub's search syntax |
+| GET | `/api/github/api?path=` | One path in GitHub's REST API, read with a GET, returned as `answer` (an agent's last-resort read; the path is checked first, and only JSON up to 1 MB is passed on) |
 | GET | `/api/github/repositories` | The repositories the app is installed on, and the user's login |
 | GET | `/api/github/repos/{owner}/{repo}/issues/{number}` | One issue or pull request with its comments |
 | POST | `/api/github/repos/{owner}/{repo}/issues` | Create an issue: `title`, and optional `body`, `labels` and `assignees` |

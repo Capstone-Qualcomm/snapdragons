@@ -29,6 +29,7 @@ Microsoft identity platform OAuth server and Microsoft Graph reader. Outlook is 
 | POST | `/api/outlook/messages/{id}/mark` | Mark a message read or unread (`read`) and flag or unflag it (`flagged`) |
 | POST | `/api/outlook/messages/{id}/move` | Move a message to `archive` or `inbox`; answers with its new id |
 | POST | `/api/outlook/send` | Send a new email (`to`, optional `cc`, `subject`, `body`) |
+| GET | `/api/outlook/api?path=` | One path under `/v1.0/me` in Microsoft Graph, read with a GET, returned as `answer` (an agent's last-resort read; the path is checked first, and only JSON up to 1 MB is passed on) |
 | GET | `/api/outlook/search?q=` | Search the whole mailbox; `more` says there are more matches |
 | GET | `/api/outlook/folders/{folder}/messages` | Recent messages in `inbox`, `sentitems`, `archive`, `deleteditems` or `junkemail`, optionally `since` a date or time; `more` says there are more |
 | GET | `/auth/outlook/start` | Start OAuth flow |

@@ -33,16 +33,18 @@ The Assistant already took typed requests: a model call (`POST /api/assistant/ro
 - **Who sees it.** The job carries a tag for the browser that asked, kept in the log. The gateway shows its prompt, turns, answer and proposed writes to that browser only (`GET /api/assistant/jobs/:id`); everyone else sees a job marked `private: true` that is running, and only its owner can stop it.
 - `agent.ts` the types, `agentQueue.ts` what each command does to the queue, `agentProtocol.ts` the prompt and the checks on a reply, `agentLoop.ts` one step turn by turn, `agentTools.ts` and `tools/` the tools.
 
-The tools by app, 27 that read and 17 that change something once the person approves:
+The tools by app, 33 that read and 17 that change something once the person approves:
 
 | App | Reads | Changes |
 | --- | --- | --- |
-| Jira | `jira.my_issues`, `jira.projects`, `jira.transitions`, `jira.search`, `jira.issue`, `jira.people` | `jira.update_issue`, `jira.create_issue`, `jira.comment` |
-| GitHub | `github.my_issues`, `github.search`, `github.item`, `github.repos` | `github.comment`, `github.create_issue`, `github.update_issue` |
-| Slack | `slack.messages`, `slack.search`, `slack.thread`, `slack.history`, `slack.people` | `slack.send` |
-| Outlook | `outlook.messages`, `outlook.search`, `outlook.recent`, `outlook.thread` | `outlook.reply`, `outlook.send`, `outlook.forward`, `outlook.delete`, `outlook.mark`, `outlook.move` |
-| Teams | `teams.messages`, `teams.chats`, `teams.chat`, `teams.search` | `teams.send` |
-| Notion | `notion.pages`, `notion.search`, `notion.page`, `notion.rows` | `notion.create_page`, `notion.append`, `notion.comment` |
+| Jira | `jira.my_issues`, `jira.projects`, `jira.transitions`, `jira.search`, `jira.issue`, `jira.people`, `jira.api` | `jira.update_issue`, `jira.create_issue`, `jira.comment` |
+| GitHub | `github.my_issues`, `github.search`, `github.item`, `github.repos`, `github.api` | `github.comment`, `github.create_issue`, `github.update_issue` |
+| Slack | `slack.messages`, `slack.search`, `slack.thread`, `slack.history`, `slack.people`, `slack.api` | `slack.send` |
+| Outlook | `outlook.messages`, `outlook.search`, `outlook.recent`, `outlook.thread`, `outlook.api` | `outlook.reply`, `outlook.send`, `outlook.forward`, `outlook.delete`, `outlook.mark`, `outlook.move` |
+| Teams | `teams.messages`, `teams.chats`, `teams.chat`, `teams.search`, `teams.api` | `teams.send` |
+| Notion | `notion.pages`, `notion.search`, `notion.page`, `notion.rows`, `notion.api` | `notion.create_page`, `notion.append`, `notion.comment` |
+
+Each app's `<app>.api` is a last resort, for what its other tools do not cover (an issue's history, a pull request's commits, who reacted to a message, a folder's unread count). The model names a path in that app's own API; the app's backend checks it (it must stay on that API and under the paths the app allows, and for Slack be one of a fixed list of read methods) and fetches it with a GET as the person, and the tool shows the JSON with links back to the API, avatars and empty fields left out. It cannot write: only a GET is ever sent, and Slack, whose API runs any method from a GET, is limited to methods that only read. A redirect is followed as the backends' other calls do, but one to another host gets no credentials, and an answer that is not JSON is refused. Changes stay named tools with a card the person reads before approving. It gives no access the connection does not already have, but a board holding a job's handle can ask for any read the person's connection allows, as it already can with search.
 
 ## Refresh fetching
 

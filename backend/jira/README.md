@@ -58,6 +58,7 @@ The Assistant's agent also uses these routes, with the same permissions and scop
 - `GET /api/jira/search?jql=` returns the issues a JQL search finds, and `more` when there are others.
 - `GET /api/jira/issues/{key}` returns one issue with its description, comments, links, subtasks and attachments.
 - `GET /api/jira/people?query=` returns the people whose name matches, and who the connected user is.
+- `GET /api/jira/api?path=` reads one path under `/rest/api/3/` or `/rest/agile/1.0/` in Jira's API with a GET and returns Jira's JSON as `answer`, for an agent's last-resort read. The path is checked first; `updateHistory` is refused, and an answer that is not JSON or is over 1 MB is not passed on.
 - `POST /api/jira/issues/{key}` changes an issue: any of `transitionId`, `summary`, `assignee` (`null` unassigns), `priority`, `labels`, `dueDate` (`null` clears it), `storyPointEstimate` (`null` removes it) and `description`.
 - `POST /api/jira/issues/{key}/comments` adds a comment (`{ "body": "..." }`) and returns its link.
 

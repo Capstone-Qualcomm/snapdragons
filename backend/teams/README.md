@@ -45,4 +45,5 @@ The connector checks up to 40 recent one-to-one and group chats, showing incomin
 | GET | `/api/teams/chats?query=` | The person's chats, optionally only those whose name or members match `query` |
 | GET | `/api/teams/chats/{chat-id}/messages` | A chat's messages, newest first; `before` (a date and time) reads older ones |
 | POST | `/api/teams/chats/{chat-id}/messages` | Send a message in that chat (`{ "text": "..." }`) |
+| GET | `/api/teams/api?path=` | One path under `/v1.0/me` or `/v1.0/chats` in Microsoft Graph, read with a GET, returned as `answer` (an agent's last-resort read; the path is checked first, `getAllMessages` is refused, and only JSON up to 1 MB is passed on) |
 | GET | `/api/teams/search?query=` | Search the messages in the person's chats |
