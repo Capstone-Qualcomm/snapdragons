@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { ServerResponse } from "node:http";
 import { test } from "node:test";
-import { createNotionApi } from "./notion-api.ts";
+import { createNotionApi, textBlocks } from "./notion-api.ts";
 import { createNotionAuth } from "./notion-auth.ts";
 import type { NotionConnection } from "./notion-auth.ts";
 
@@ -108,5 +108,21 @@ test("Notion page search follows cursors and returns pages from every response",
   assert.deepEqual(pages.map(({ id, title }) => ({ id, title })), [
     { id: "page-one", title: "First page" },
     { id: "page-two", title: "Second page" },
+  ]);
+});
+
+test("plain text becomes headings, bullets, to-dos and paragraphs split at blank lines", () => {
+  const blocks = textBlocks("# Plan\r\nFirst line\nsame paragraph\n\n#not a heading\n- point\n[ ] task\n\n\n" + "y".repeat(2_001));
+  const shown = blocks.map((block) => {
+    const value = block[block.type] as { rich_text: Array<{ text: { content: string } }> };
+    return [block.type, value.rich_text.map((piece) => piece.text.content.length > 100 ? piece.text.content.length : piece.text.content)];
+  });
+  assert.deepEqual(shown, [
+    ["heading_1", ["Plan"]],
+    ["paragraph", ["First line\nsame paragraph"]],
+    ["paragraph", ["#not a heading"]],
+    ["bulleted_list_item", ["point"]],
+    ["to_do", ["task"]],
+    ["paragraph", [2_000, "y"]],
   ]);
 });

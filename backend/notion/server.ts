@@ -1,11 +1,11 @@
-import type { ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import type { NotionConnection } from "./notion-auth.ts";
 import { createNotionAuth } from "./notion-auth.ts";
 import { createNotionApi, NotionError } from "./notion-api.ts";
 import { createSourceActivity } from "../source-activity.mts";
 import { createSessions } from "../sessions.mts";
-import { createSourceServer, send } from "../source-server.mts";
+import { createSourceServer, readJson, send } from "../source-server.mts";
 
 // A route's result, or its failure with the status Notion's answer calls for.
 async function answer(res: ServerResponse, status: number, work: () => Promise<unknown>): Promise<void> {
@@ -15,6 +15,14 @@ async function answer(res: ServerResponse, status: number, work: () => Promise<u
     const message = error instanceof Error ? error.message : "Notion could not do that.";
     const failed = error instanceof NotionError ? error.status : message.includes("Reconnect") || message.includes("not connected") ? 401 : 502;
     send(res, failed, { error: message });
+  }
+}
+
+async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
+  try {
+    return await readJson(req);
+  } catch {
+    throw new NotionError("Invalid request body", 400);
   }
 }
 
@@ -92,6 +100,10 @@ export function createNotionServer(options: ServerOptions = {}) {
       const rowsPath = req.method === "GET" && url.pathname.match(/^\/api\/notion\/databases\/([^/]+)\/rows$/);
       if (rowsPath) {
         await answer(res, 200, () => notionApi.getRows(rowsPath[1], url.searchParams.get("query")));
+        return true;
+      }
+      if (req.method === "POST" && url.pathname === "/api/notion/pages") {
+        await answer(res, 201, async () => notionApi.createPage(await body(req)));
         return true;
       }
       return false;

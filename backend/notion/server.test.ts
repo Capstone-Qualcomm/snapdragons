@@ -48,6 +48,7 @@ async function connected(notion: (request: Sent) => Response | Promise<Response>
   return { base, sent };
 }
 
+const post = (url: string, body: unknown) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 const refusal = (status: number, code: string, message: string) => Response.json({ object: "error", status, code, message }, { status });
 const answer = async (response: Response) => ({ status: response.status, body: await response.json() as Record<string, unknown> });
 
@@ -277,4 +278,64 @@ test("passes on Notion's words when an id is neither a data source nor a databas
   const { status, body } = await answer(await fetch(base + `/api/notion/databases/${DATABASE}/rows`));
   assert.equal(status, 404);
   assert.equal(body.error, "Notion refused to read this database. Notion said: Could not find data source.");
+});
+
+test("creates a page under a page with its text as blocks", async () => {
+  const { base, sent } = await connected(() => Response.json({ object: "page", id: "new-page", url: "https://www.notion.so/New-1" }));
+
+  const { status, body } = await answer(await post(base + "/api/notion/pages", { parentId: PAGE, parentKind: "page", title: "Retro", text: "## Went well\n- shipping" }));
+
+  assert.equal(status, 201);
+  assert.deepEqual(body, { id: "new-page", url: "https://www.notion.so/New-1" });
+  assert.deepEqual(sent, [{
+    method: "POST",
+    path: "/v1/pages",
+    body: {
+      parent: { type: "page_id", page_id: PAGE },
+      properties: { title: { title: [{ type: "text", text: { content: "Retro" } }] } },
+      children: [
+        { object: "block", type: "heading_2", heading_2: { rich_text: [{ type: "text", text: { content: "Went well" } }] } },
+        { object: "block", type: "bulleted_list_item", bulleted_list_item: { rich_text: [{ type: "text", text: { content: "shipping" } }] } },
+      ],
+    },
+  }]);
+});
+
+test("creates a row in a database under its title property", async () => {
+  const { base, sent } = await connected(({ path }) => path === "/v1/pages"
+    ? Response.json({ object: "page", id: "new-row" })
+    : Response.json(schema));
+
+  const { status, body } = await answer(await post(base + "/api/notion/pages", { parentId: SOURCE, parentKind: "database", title: "Fix signup" }));
+
+  assert.equal(status, 201);
+  assert.deepEqual(body, { id: "new-row", url: "https://www.notion.so/newrow" });
+  assert.deepEqual(sent[1].body, { parent: { type: "data_source_id", data_source_id: SOURCE }, properties: { title: { title: [{ type: "text", text: { content: "Fix signup" } }] } } });
+});
+
+test("refuses a new page it cannot send, without asking Notion", async () => {
+  const { base, sent } = await connected(() => Response.json({}));
+  const cases: Array<[Record<string, unknown>, string]> = [
+    [{ parentId: "../users", parentKind: "page", title: "T" }, "parentId must be a Notion id."],
+    [{ parentId: PAGE, parentKind: "workspace", title: "T" }, 'parentKind must be "page" or "database".'],
+    [{ parentId: PAGE, parentKind: "page", title: " " }, "title must be 1 to 2,000 characters."],
+    [{ parentId: PAGE, parentKind: "page", title: "T", text: 5 }, "text must be at most 65,536 characters."],
+    [{ parentId: PAGE, parentKind: "page", title: "T", text: "- a\n".repeat(101) }, "That text makes 101 paragraphs, headings and list items; Notion takes at most 100 at once."],
+  ];
+  for (const [input, error] of cases) assert.deepEqual(await answer(await post(base + "/api/notion/pages", input)), { status: 400, body: { error } });
+  assert.deepEqual(await answer(await fetch(base + "/api/notion/pages", { method: "POST", body: "not json" })), { status: 400, body: { error: "Invalid request body" } });
+  assert.equal(sent.length, 0);
+});
+
+test("says plainly when the connection may not write, and when a change may or may not have been made", async () => {
+  const cases: Array<[() => Response, number, string]> = [
+    [() => refusal(403, "restricted_resource", "Insufficient permissions."), 403, 'This Notion connection is not allowed to create a page there: Notion has not given it the "insert content" capability. Nothing was changed. Notion said: Insufficient permissions.'],
+    [() => refusal(400, "validation_error", "body.children[0] is invalid."), 400, "Notion refused to create a page there. Notion said: body.children[0] is invalid. Nothing was changed."],
+    [() => refusal(503, "service_unavailable", "Try later."), 502, "Notion did not confirm that it could create a page there, so the change may or may not have been made. Check Notion before trying again. Notion said: Try later."],
+    [() => { throw new TypeError("fetch failed"); }, 502, "Notion did not confirm that it could create a page there, so the change may or may not have been made. Check Notion before trying again."],
+  ];
+  for (const [notion, status, error] of cases) {
+    const { base } = await connected(notion);
+    assert.deepEqual(await answer(await post(base + "/api/notion/pages", { parentId: PAGE, parentKind: "page", title: "T" })), { status, body: { error } });
+  }
 });

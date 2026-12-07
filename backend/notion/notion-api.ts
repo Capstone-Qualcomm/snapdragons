@@ -5,6 +5,10 @@ const pageSize = 100;
 const maxContent = 50_000;
 const maxDepth = 5;
 const maxQuery = 200;
+// Notion takes at most 2,000 characters in one piece of rich text and 100 blocks in one request.
+const maxRichText = 2_000;
+const maxBlocks = 100;
+const maxText = 65_536;
 
 // A failure with the status the route should answer with.
 export class NotionError extends Error {
@@ -35,6 +39,7 @@ export type NotionRows = {
   // The database's other data sources, when it has more than the one listed.
   otherSources: Array<{ id: string; name: string }>;
 };
+export type NotionChange = { id: string; url: string };
 
 type RichText = { plain_text?: string; href?: string | null; text?: { content?: string } };
 type Property = { type?: string; has_more?: boolean; [key: string]: unknown };
@@ -60,6 +65,7 @@ type DataSourceObject = {
 };
 type Block = { id?: string; type?: string; has_children?: boolean; [key: string]: unknown };
 type List<T> = { results?: T[]; has_more?: boolean; next_cursor?: string | null };
+type NewBlock = { object: "block"; type: string; [type: string]: unknown };
 
 type NotionApiOptions = {
   notionConnection: NotionConnection;
@@ -71,6 +77,8 @@ type CallOptions = {
   body?: unknown;
   // What the call does, for messages: "read this page".
   action: string;
+  // Set on a change, with the integration capability Notion asks for it.
+  capability?: string;
 };
 
 // A Notion id, with or without dashes, as Notion writes it with dashes. Anything else is refused
@@ -206,6 +214,51 @@ function blockLine(block: Block, number: number): string {
   }
 }
 
+// Text cut into the pieces of rich text Notion takes.
+function richText(text: string) {
+  const pieces = [];
+  for (let at = 0; at < text.length; at += maxRichText) pieces.push({ type: "text", text: { content: text.slice(at, at + maxRichText) } });
+  return pieces;
+}
+
+function newBlock(type: string, text: string): NewBlock {
+  return { object: "block", type, [type]: { rich_text: richText(text), ...(type === "to_do" ? { checked: false } : {}) } };
+}
+
+const marks: Record<string, string> = { "# ": "heading_1", "## ": "heading_2", "- ": "bulleted_list_item", "[ ] ": "to_do" };
+
+// Plain text as Notion blocks: lines starting "# ", "## ", "- " and "[ ] " become headings, bullets and
+// to-dos, and the other lines, split at blank lines, become paragraphs.
+export function textBlocks(text: string): NewBlock[] {
+  const blocks: NewBlock[] = [];
+  let paragraph: string[] = [];
+  const endParagraph = () => {
+    if (paragraph.length) blocks.push(newBlock("paragraph", paragraph.join("\n")));
+    paragraph = [];
+  };
+  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+    const marked = /^(# |## |- |\[ \] )(.*)$/.exec(line);
+    if (marked) {
+      endParagraph();
+      blocks.push(newBlock(marks[marked[1]], marked[2]));
+    } else if (line.trim()) {
+      paragraph.push(line);
+    } else {
+      endParagraph();
+    }
+  }
+  endParagraph();
+  return blocks;
+}
+
+// Text for a change, checked against what Notion takes in one request.
+function changeBlocks(text: unknown): NewBlock[] {
+  if (typeof text !== "string" || text.length > maxText) throw new NotionError(`text must be at most ${maxText.toLocaleString("en-US")} characters.`, 400);
+  const blocks = textBlocks(text);
+  if (blocks.length > maxBlocks) throw new NotionError(`That text makes ${blocks.length} paragraphs, headings and list items; Notion takes at most ${maxBlocks} at once.`, 400);
+  return blocks;
+}
+
 function queryText(value: unknown): string {
   const query = typeof value === "string" ? value.trim() : "";
   if (query.length > maxQuery) throw new NotionError(`query must be at most ${maxQuery} characters.`, 400);
@@ -229,9 +282,11 @@ async function* everyPage<T>(load: (cursor?: string) => Promise<List<T>>): Async
 
 export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }: NotionApiOptions) {
   // Every call to Notion. Refreshes the token once on a 401, and turns a failure into the status to
-  // answer with: Notion's own refusal as a 4xx, and no answer, a 5xx or an unreadable body as a 502.
-  async function call<T>(method: string, path: string, { body, action }: CallOptions): Promise<T> {
+  // answer with: Notion's own refusal as a 4xx (nothing was done), and anything that leaves a change
+  // unknown (no answer, a 5xx, an unreadable body) as a 502 that says it may have been made.
+  async function call<T>(method: string, path: string, { body, action, capability }: CallOptions): Promise<T> {
     if (!notionConnection.connected || !notionConnection.token) throw new NotionError("Notion is not connected. Connect Notion.", 401);
+    const unsure = `Notion did not confirm that it could ${action}, so the change may or may not have been made. Check Notion before trying again.`;
     const attempt = async (forceRefresh: boolean) => {
       const accessToken = await getAccessToken(forceRefresh);
       try {
@@ -246,7 +301,7 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
           body: body === undefined ? undefined : JSON.stringify(body),
         });
       } catch {
-        throw new NotionError(`Notion could not be reached to ${action}.`, 502);
+        throw new NotionError(capability ? unsure : `Notion could not be reached to ${action}.`, 502);
       }
     };
 
@@ -255,11 +310,15 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
     const data = await response.json().catch(() => null) as (T & { message?: string }) | null;
     if (response.ok && data) return data;
     const said = data?.message ? ` Notion said: ${data.message}` : "";
-    if (response.ok || response.status >= 500) throw new NotionError(`Notion could not ${action} (${response.status}).${said}`, 502);
+    if (response.ok || response.status >= 500) throw new NotionError(capability ? `${unsure}${said}` : `Notion could not ${action} (${response.status}).${said}`, 502);
     if (response.status === 401) throw new NotionError("Notion authorization expired. Reconnect Notion.", 401);
     if (response.status === 429) throw new NotionError("Notion is busy. Wait a moment and try again.", 429);
-    if (response.status === 403) throw new NotionError(`This Notion connection is not allowed to ${action}.${said}`, 403);
-    throw new NotionError(`Notion refused to ${action}.${said}`, response.status);
+    if (response.status === 403) {
+      throw new NotionError(capability
+        ? `This Notion connection is not allowed to ${action}: Notion has not given it the "${capability}" capability. Nothing was changed.${said}`
+        : `This Notion connection is not allowed to ${action}.${said}`, 403);
+    }
+    throw new NotionError(`Notion refused to ${action}.${said}${capability ? " Nothing was changed." : ""}`, response.status);
   }
 
   async function getPages(): Promise<NotionPage[]> {
@@ -397,5 +456,29 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
     };
   }
 
-  return { getPages, search, getPageContent, getRows };
+  // A new page under a page, or a new row in a database, with text as its body.
+  async function createPage(input: { parentId?: unknown; parentKind?: unknown; title?: unknown; text?: unknown }): Promise<NotionChange> {
+    const parentId = notionId(input.parentId, "parentId");
+    if (input.parentKind !== "page" && input.parentKind !== "database") throw new NotionError('parentKind must be "page" or "database".', 400);
+    const title = typeof input.title === "string" ? input.title.trim() : "";
+    if (!title || title.length > maxRichText) throw new NotionError(`title must be 1 to ${maxRichText.toLocaleString("en-US")} characters.`, 400);
+    const children = changeBlocks(input.text ?? "");
+    const action = input.parentKind === "page" ? "create a page there" : "add a row to this database";
+    let parent: Record<string, string> = { type: "page_id", page_id: parentId };
+    let titleKey = "title";
+    if (input.parentKind === "database") {
+      const { source } = await dataSource(parentId, action);
+      parent = { type: "data_source_id", data_source_id: notionId(source.id) };
+      titleKey = titleProperty(source).id ?? "title";
+    }
+    const page = await call<PageObject>("POST", "/v1/pages", {
+      action,
+      capability: "insert content",
+      body: { parent, properties: { [titleKey]: { title: richText(title) } }, ...(children.length ? { children } : {}) },
+    });
+    if (!page.id) throw new NotionError("Notion created the page but did not say where. Check Notion.", 502);
+    return { id: page.id, url: page.url ?? pageUrl(page.id) };
+  }
+
+  return { getPages, search, getPageContent, getRows, createPage };
 }
