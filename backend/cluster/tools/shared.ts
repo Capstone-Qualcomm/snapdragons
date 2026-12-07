@@ -84,6 +84,27 @@ export function pathId(value: Json, shape: RegExp, what: string): string {
 // Whitespace folded, for text shown on one line.
 export const oneLine = (value: unknown) => String(value ?? "").replace(/\s+/g, " ").trim();
 
+// The longest query a tool sends, by kind: a search in the app's own language (JQL, GitHub's or
+// Slack's search syntax, Outlook's or Microsoft Search's), words matched against titles or names,
+// and a person's name to look up. No app's backend takes less than these.
+export const QUERY_MAX = { search: 500, words: 200, name: 100 } as const;
+export type QueryKind = keyof typeof QUERY_MAX;
+const QUERY_NOUN: Record<QueryKind, string> = { search: "a search", words: "words", name: "a name" };
+
+// A query as it is sent: on one line, trimmed, and for a name without a leading @.
+export function queryIn(args: Record<string, Json>, name: string, kind: QueryKind): string {
+  const query = oneLine(args[name]);
+  return kind === "name" ? query.replace(/^@/, "") : query;
+}
+
+// A check for the query argument called name: there (when required) and within its kind's limit.
+export const queryWithin = (name: string, kind: QueryKind, required = true) => (args: Record<string, Json>) => {
+  const length = queryIn(args, name, kind).length;
+  const max = QUERY_MAX[kind];
+  if (required && (!length || length > max)) return `${name} must be ${QUERY_NOUN[kind]} of 1 to ${count(max)} characters.`;
+  return length > max ? `${name} must be at most ${count(max)} characters.` : null;
+};
+
 // Folded and cut to n characters, for a snippet.
 export function snip(value: unknown, n: number): string {
   const text = oneLine(value);

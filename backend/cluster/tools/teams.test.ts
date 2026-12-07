@@ -139,7 +139,7 @@ test("teams.search says when nothing matched, pages a long result, and refuses a
   assert.match(long.text, /Call again with "skip": \d+ to read on\.$/);
 
   const blank = await teams(200, { messages: [], more: false });
-  assert.deepEqual(await blank.run("teams.search", { query: "  " }), { ok: false, text: "query must be 1 to 500 characters." });
+  assert.deepEqual(await blank.run("teams.search", { query: "  " }), { ok: false, text: "query must be a search of 1 to 500 characters." });
   assert.deepEqual(asked(blank.seen), []);
 });
 
@@ -173,4 +173,10 @@ test("teams.send says plainly when Teams refused, and when the message may or ma
     ok: null,
     text: "Whether the Teams message was sent is unknown: check Teams. Teams could not send this message (HTTP 500). Please try again.",
   });
+});
+
+test("teams.chats is not sent words longer than 200 characters", async () => {
+  const source = await teams(200, { chats: [] });
+  assert.deepEqual(await source.run("teams.chats", { query: "x".repeat(201) }), { ok: false, text: "query must be at most 200 characters." });
+  assert.deepEqual(source.seen, []);
 });

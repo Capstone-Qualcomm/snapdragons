@@ -1,11 +1,10 @@
-import { call, entries, listed, listIn, oneLine, paged, part, pathId, send, snip, textWithin, when } from "./shared.ts";
+import { call, entries, listed, listIn, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 const OUTLOOK_ID = /^[A-Za-z0-9+/=_-]{1,400}$/;
 // The hosts Outlook on the web serves an email's link from.
 const OUTLOOK_HOSTS = ["outlook.office365.com", "outlook.office.com", "outlook.live.com"];
 const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/;
-const MAX_QUERY = 500;
 const MAX_SUBJECT = 255;
 // One address, no display name, as the Outlook backend takes it.
 const ADDRESS = /^[^\s@<>()[\],;:"\\]+@[^\s@<>()[\],;:"\\]+\.[^\s@<>()[\],;:"\\]+$/;
@@ -97,9 +96,9 @@ export const OUTLOOK_TOOLS: Tool[] = [
     description: "Search all of your Outlook mail, every folder, read or not, any date, with Outlook's own search language. Words alone match the sender, subject and text; narrow with from:, to:, cc:, subject:, body:, attachment:, hasAttachments:true, received>=2026-11-01, and AND / OR. Examples: from:lee deadline | subject:\"project update\" | hasAttachments:true from:dana | invoice OR receipt. Gives the newest 50 matches by when they were sent, each with id, sender, recipients, when, read or not, attachments, subject, link and the start of its text. Use an id with outlook.thread to read the whole conversation. It cannot see calendar events or contacts. For the newest mail in one folder by date, use outlook.recent.",
     params: { query: { type: "string", description: "What to search for, in Outlook's search language, like from:lee subject:\"q3 plan\"." } },
     required: ["query"],
+    check: queryWithin("query", "search"),
     async run(args, ctx) {
-      const query = String(args.query).trim();
-      if (!query || query.length > MAX_QUERY || /[\u0000-\u001f]/.test(query)) throw new Error(`query must be 1 to ${MAX_QUERY} characters on one line.`);
+      const query = queryIn(args, "query", "search");
       const data = await call(ctx, "outlook", `/api/outlook/search?q=${encodeURIComponent(query)}`);
       return entries(listIn<OutlookMessage>(data, "messages", "outlook"), messageLine, `emails matching ${snip(query, 100)}${mailbox(data.me as Me | undefined)}`, args.skip);
     },

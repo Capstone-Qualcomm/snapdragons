@@ -1,4 +1,4 @@
-import { call, count, entries, listed, listIn, oneLine, paged, part, send, snip, textWithin, when } from "./shared.ts";
+import { call, count, entries, listed, listIn, oneLine, paged, part, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // GitHub names have no slashes, and a repository cannot be called "." or "..", which a URL would read as a step up.
@@ -164,9 +164,9 @@ export const GITHUB_TOOLS: Tool[] = [
     description: "Search GitHub issues or pull requests in the repositories this app can see, with GitHub's own search syntax. A query must include is:issue or is:pr: GitHub does not mix the two for this app, so search twice for both. Examples: \"is:pr is:open review-requested:@me\", \"is:pr author:@me\", \"is:issue is:open assignee:octocat repo:acme/api\", \"is:pr is:merged merged:>=2026-12-01 repo:acme/api\", \"is:issue login crash in:title\". @me is you; add sort:updated-desc for the latest first, otherwise best match comes first. Gives the first 100 matches, each as owner/name#number with its kind and state (open, closed or merged), title, author, assignees, labels, comment count, last update and link. Use repository and number with github.item to read one whole, or github.comment. It cannot search code, commits or files.",
     params: { query: { type: "string", description: "A GitHub issue or pull request search, like is:pr is:open author:@me repo:acme/api." } },
     required: ["query"],
+    check: queryWithin("query", "search"),
     async run(args, ctx) {
-      const query = String(args.query);
-      if (!query.trim() || query.length > 1000) throw new Error("query must be 1 to 1,000 characters.");
+      const query = queryIn(args, "query", "search");
       const found = await call(ctx, "github", `/api/github/search?q=${encodeURIComponent(query)}`);
       const results = listIn<Summary>(found, "results", "github");
       const total = Number(found.total) || results.length;

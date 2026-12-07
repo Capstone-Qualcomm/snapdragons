@@ -1,4 +1,4 @@
-import { call, entries, listIn, paged, part, pathId, send, snip, textWithin, when } from "./shared.ts";
+import { call, entries, listIn, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
 import type { Param } from "../agent.ts";
 import type { Json, Tool } from "./shared.ts";
 
@@ -46,8 +46,9 @@ export const NOTION_TOOLS: Tool[] = [
     description: "Find Notion pages and databases shared with this app by words in their titles, like \"roadmap\", \"Q3 planning\" or \"meeting notes\": each one's id, whether it is a page or a database, title, last edit, where it is (\"page <id>\", \"database <id>\" or \"workspace\") and link. Notion matches titles only, not the text inside pages, so open a page with notion.page to read it, and a database with notion.rows to see its rows. Leave query out for the most recently edited. Gives Notion's first 100 matches. It cannot see pages that were not shared with this app.",
     params: { query: { type: "string", description: "Words from the title, like \"roadmap\". Leave out for the most recently edited." } },
     required: [],
+    check: queryWithin("query", "words", false),
     async run(args, ctx) {
-      const query = typeof args.query === "string" ? args.query.trim() : "";
+      const query = queryIn(args, "query", "words");
       const data = await call(ctx, "notion", `/api/notion/search${query ? `?query=${encodeURIComponent(query)}` : ""}`);
       const found = listIn<NotionFound>(data, "results", "notion");
       const more = data.hasMore === true ? " (Notion's first 100; use more words to narrow it)" : "";
@@ -78,9 +79,10 @@ export const NOTION_TOOLS: Tool[] = [
       query: { type: "string", description: "Words the row's title must contain. Leave out for every row." },
     },
     required: ["id"],
+    check: queryWithin("query", "words", false),
     async run(args, ctx) {
       const id = notionId(args.id, "id must be a Notion database id or notion.so link, from notion.search or notion.page.");
-      const query = typeof args.query === "string" ? args.query.trim() : "";
+      const query = queryIn(args, "query", "words");
       const data = await call(ctx, "notion", `/api/notion/databases/${id}/rows${query ? `?query=${encodeURIComponent(query)}` : ""}`);
       const rows = listIn<NotionRow>(data, "rows", "notion");
       const otherSources = Array.isArray(data.otherSources) ? data.otherSources as Array<{ id: string; name: string }> : [];

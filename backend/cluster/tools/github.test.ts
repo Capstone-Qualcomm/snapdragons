@@ -25,7 +25,7 @@ test("github.search passes on GitHub's words for a query it will not run, and re
   const refused = await run("github.search", { query: "login" }, 422, { error: "GitHub refused to search issues and pull requests: Validation Failed: Query must include 'is:issue' or 'is:pull-request'" });
   assert.deepEqual({ ok: refused.ok, text: refused.text }, { ok: false, text: "GitHub refused to search issues and pull requests: Validation Failed: Query must include 'is:issue' or 'is:pull-request'" });
   const blank = await run("github.search", { query: "  " }, 200, { results: [] });
-  assert.deepEqual([blank.ok, blank.text, blank.seen.length], [false, "query must be 1 to 1,000 characters.", 0]);
+  assert.deepEqual([blank.ok, blank.text, blank.seen.length], [false, "query must be a search of 1 to 500 characters.", 0]);
 });
 
 const pull = {

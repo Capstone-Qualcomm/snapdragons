@@ -1,4 +1,4 @@
-import { call, count, entries, listed, listIn, paged, part, pathId, send, snip, SourceError, textWithin, when } from "./shared.ts";
+import { call, count, entries, listed, listIn, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // What a drafted change may be, the same whether the Assistant's prepare route drafted it or the agent
@@ -172,9 +172,9 @@ export const JIRA_TOOLS: Tool[] = [
     ].join(" "),
     params: { jql: { type: "string", description: "A JQL query, like project = APP AND statusCategory != Done ORDER BY updated DESC." } },
     required: ["jql"],
-    check: (args) => (!String(args.jql).trim() || String(args.jql).length > 5000 ? "jql must be a JQL query of 1 to 5,000 characters." : null),
+    check: queryWithin("jql", "search"),
     async run(args, ctx) {
-      const result = await call(ctx, "jira", `/api/jira/search?${new URLSearchParams({ jql: String(args.jql) })}`);
+      const result = await call(ctx, "jira", `/api/jira/search?${new URLSearchParams({ jql: queryIn(args, "jql", "search") })}`);
       const issues = listIn<JiraIssue>(result, "issues", "jira");
       const noun = result.more ? "Jira issues (only the first 100 matches: there are more, so narrow the query to see the rest)" : "Jira issues found";
       return entries(issues, issueLine, noun, args.skip);
@@ -200,9 +200,9 @@ export const JIRA_TOOLS: Tool[] = [
     description: "Who you are in Jira, and the people whose name or email starts with name, up to 20: each with the account id that jira.search (assignee = \"<accountId>\") and jira.update_issue or jira.create_issue (assignee) take. Leave name out to learn only who you are. It finds no one if your Jira account may not browse users.",
     params: { name: { type: "string", description: "The start of a person's name or email, like Sanyam." } },
     required: [],
-    check: (args) => (String(args.name ?? "").length > 100 ? "name must be at most 100 characters." : null),
+    check: queryWithin("name", "name", false),
     async run(args, ctx) {
-      const name = String(args.name ?? "").trim();
+      const name = queryIn(args, "name", "name");
       const result = await call(ctx, "jira", `/api/jira/people${name ? `?${new URLSearchParams({ query: name })}` : ""}`) as { you?: Person; people?: Array<Person & { active: boolean }> };
       if (!result.you || !Array.isArray(result.people)) throw new SourceError("Jira answered without the people.", 502);
       const you = `You are ${person(result.you)}.`;

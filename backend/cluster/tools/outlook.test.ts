@@ -71,8 +71,7 @@ test("bad arguments are refused before Outlook is asked", async () => {
   const source = await fakeSource(200, { messages: [] });
   const email = { to: ["lee@example.com"], subject: "Q3", body: "Plan attached." };
   const cases: Array<[string, Record<string, Json>, RegExp]> = [
-    ["outlook.search", { query: "  " }, /query must be 1 to 500 characters on one line/],
-    ["outlook.search", { query: "from:lee\nsubject:x" }, /on one line/],
+    ["outlook.search", { query: "  " }, /query must be a search of 1 to 500 characters/],
     ["outlook.search", { query: "x".repeat(501) }, /1 to 500/],
     ["outlook.recent", { folder: "drafts" }, /folder must be one of: inbox, sentitems, archive, deleteditems, junkemail/],
     ["outlook.recent", { folder: "inbox", since: "yesterday" }, /since must be a date/],
@@ -151,4 +150,9 @@ test("a change Outlook refuses is failed in its words; one with no clear answer 
     const unclear = await run(name, args, 502, { error: "Outlook could not be reached." });
     assert.deepEqual({ ok: unclear.ok, text: unclear.text }, { ok: null, text: `${unsure}: check Outlook. Outlook could not be reached.` }, name);
   }
+});
+
+test("outlook.search sends a query written on several lines as one line", async () => {
+  const result = await run("outlook.search", { query: "from:lee\n  subject:x" }, 200, { messages: [], me });
+  assert.deepEqual(requests(result.seen), [{ method: "GET", path: "/api/outlook/search?q=from%3Alee%20subject%3Ax" }]);
 });

@@ -183,3 +183,10 @@ test("notion.comment sends the comment and names the page", async () => {
   assert.deepEqual(await source.run("notion.comment", { id: PAGE, text: "Looks good" }), { ok: true, text: "Commented on the Notion page: https://www.notion.so/1f2e3d4c5b6a47898abcdef012345678" });
   assert.deepEqual(await source.asked(), [{ method: "POST", path: `/api/notion/pages/${PAGE}/comments`, body: { text: "Looks good" } }]);
 });
+
+test("notion.search and notion.rows are not sent words longer than 200 characters", async () => {
+  const source = notion(200, { results: [], rows: [] });
+  assert.deepEqual(await source.run("notion.search", { query: "x".repeat(201) }), { ok: false, text: "query must be at most 200 characters." });
+  assert.deepEqual(await source.run("notion.rows", { id: SOURCE, query: "x".repeat(201) }), { ok: false, text: "query must be at most 200 characters." });
+  assert.deepEqual(await source.asked(), []);
+});

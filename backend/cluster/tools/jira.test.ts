@@ -58,9 +58,9 @@ test("jira.search gives a long result a part at a time", async () => {
 });
 
 test("jira.search is not sent an empty or overlong query", async () => {
-  for (const jql of [" ", "x".repeat(5001)]) {
+  for (const jql of [" ", "x".repeat(501)]) {
     const result = await run("jira.search", { jql }, 200, { issues: [], more: false });
-    assert.deepEqual({ ok: result.ok, text: result.text, asked: result.asked }, { ok: false, text: "jql must be a JQL query of 1 to 5,000 characters.", asked: [] });
+    assert.deepEqual({ ok: result.ok, text: result.text, asked: result.asked }, { ok: false, text: "jql must be a search of 1 to 500 characters.", asked: [] });
   }
   assert.equal((await run("jira.search", {}, 200, {})).text, "jira.search needs jql.");
 });

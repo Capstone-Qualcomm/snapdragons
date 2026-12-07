@@ -1,4 +1,4 @@
-import { call, chatLine, count, entries, listed, listIn, oneLine, paged, part, pathId, send, snip, when } from "./shared.ts";
+import { call, chatLine, count, entries, listed, listIn, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, when } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const SLACK_ID = /^[A-Z0-9]{2,20}:\d{1,12}\.\d{1,8}$/;
@@ -74,9 +74,9 @@ export const SLACK_TOOLS: Tool[] = [
     description: "Search the Slack messages you can see, with Slack's own search syntax, newest first, at most 100. Examples: `in:#dev deploy`, `from:@maya after:2026-12-01`, `\"exact phrase\"`, `has:link in:#general`, `during:today`. `in:#name` alone gives a channel's recent messages, and every result names its channel's id, so this is also how to find a channel's id. Each result starts with its message id (for slack.thread or slack.send), then where it was, who wrote it, when, the text, and its link; a reply also names its thread. It sees what Slack's own search box would show you: not private channels or direct messages you are not in.",
     params: { query: { type: "string", description: "A Slack search, like in:#dev deploy or from:@maya after:2026-12-01." } },
     required: ["query"],
+    check: queryWithin("query", "search"),
     async run(args, ctx) {
-      const query = String(args.query).trim();
-      if (!query || query.length > 1000) throw new Error("query must be a Slack search of 1 to 1,000 characters.");
+      const query = queryIn(args, "query", "search");
       const data = await call(ctx, "slack", `/api/slack/search?query=${encodeURIComponent(query)}`);
       const found = listIn<SlackFound>(data, "messages", "slack");
       const total = Number(data.total ?? found.length);
@@ -135,9 +135,9 @@ export const SLACK_TOOLS: Tool[] = [
     description: "Find people in Slack by name, ignoring case and matching part of a name: each person's user id, real name, display name, @handle, title, and the id of your direct message with them if you have one (for slack.send or slack.history). Also says who you are. Bots and deactivated accounts are left out. The app cannot start a new direct message, so a person with none can only be reached in a channel. To find what someone wrote, use slack.search with from:@handle.",
     params: { name: { type: "string", description: "All or part of a name, like maya or Maya Chen." } },
     required: ["name"],
+    check: queryWithin("name", "name"),
     async run(args, ctx) {
-      const name = String(args.name).trim().replace(/^@/, "");
-      if (!name || name.length > 100) throw new Error("name must be 1 to 100 characters.");
+      const name = queryIn(args, "name", "name");
       const data = await call(ctx, "slack", `/api/slack/people?name=${encodeURIComponent(name)}`);
       const people = listIn<SlackPerson>(data, "people", "slack");
       const me = data.me as SlackPerson | undefined;

@@ -40,7 +40,7 @@ test("slack.search gives a long result a part at a time", async () => {
 
 test("slack.search refuses an empty or overlong query without asking Slack", async () => {
   const source = await slack({ messages: [] });
-  for (const query of ["  ", "x".repeat(1001)]) assert.deepEqual(await source.run("slack.search", { query }), { ok: false, text: "query must be a Slack search of 1 to 1,000 characters." });
+  for (const query of ["  ", "x".repeat(501)]) assert.deepEqual(await source.run("slack.search", { query }), { ok: false, text: "query must be a search of 1 to 500 characters." });
   assert.deepEqual(await source.run("slack.search", {}), { ok: false, text: "slack.search needs query." });
   assert.deepEqual(source.seen, []);
 });
@@ -137,7 +137,7 @@ test("slack.people shows who you are, each match with your direct message if any
 test("slack.people with no one matching says so, and a name it cannot take is never sent", async () => {
   assert.equal((await (await slack({ found: 0, complete: true, people: [] })).run("slack.people", { name: "zed" })).text, "No Slack people matching zed.");
   const source = await slack({ people: [] });
-  for (const name of ["@", "x".repeat(101)]) assert.deepEqual(await source.run("slack.people", { name }), { ok: false, text: "name must be 1 to 100 characters." });
+  for (const name of ["@", "x".repeat(101)]) assert.deepEqual(await source.run("slack.people", { name }), { ok: false, text: "name must be a name of 1 to 100 characters." });
   assert.deepEqual(source.seen, []);
 });
 

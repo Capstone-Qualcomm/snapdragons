@@ -1,4 +1,4 @@
-import { call, chatLine, entries, listed, listIn, oneLine, paged, part, pathId, send, snip, SourceError, textWithin, when } from "./shared.ts";
+import { call, chatLine, entries, listed, listIn, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const TEAMS_ID = /^19:[\w.@-]{1,200}:\d{1,20}$/;
@@ -57,8 +57,9 @@ export const TEAMS_TOOLS: Tool[] = [
     description: "Your 100 most recently active Teams chats (one-on-one, group and meeting chats), newest first: chat id, who it is with, topic, last activity, link and the start of the last message. query keeps the chats whose topic or people's names contain every word, like \"maya\" or \"capstone\". Use a chat id with teams.chat to read it or teams.send to post in it. It cannot see team channels, or chats older than those 100.",
     params: { query: { type: "string", description: "Words that must all appear in the chat's topic or its people's names, like \"maya\". Leave out for all." } },
     required: [],
+    check: queryWithin("query", "words", false),
     async run(args, ctx) {
-      const query = typeof args.query === "string" ? args.query.trim() : "";
+      const query = queryIn(args, "query", "words");
       const data = await call(ctx, "teams", `/api/teams/chats${query ? `?query=${encodeURIComponent(query)}` : ""}`);
       const chats = listIn<TeamsChat>(data, "chats", "teams");
       // The person's own name is left out of each chat's people, so say once who they are.
@@ -103,9 +104,9 @@ export const TEAMS_TOOLS: Tool[] = [
     description: "Search the messages in your Teams chats with Microsoft Search, most relevant first: the first 25 matches, each with its message id, who sent it, when, and the matching text. The query is Microsoft Search's: words, \"exact phrases\", from:maya, sent>2026-11-01, IsMentioned:true, hasAttachment:true, combined like `\"release notes\" from:maya sent>2026-11-01`. Use a message id with teams.chat to read its chat, or teams.send to answer there. It cannot see team channel messages.",
     params: { query: { type: "string", description: "A Microsoft Search query, like budget from:maya or IsMentioned:true sent>2026-11-01." } },
     required: ["query"],
+    check: queryWithin("query", "search"),
     async run(args, ctx) {
-      const query = String(args.query).trim();
-      if (!query || query.length > 500) throw new Error("query must be 1 to 500 characters.");
+      const query = queryIn(args, "query", "search");
       const data = await call(ctx, "teams", `/api/teams/search?query=${encodeURIComponent(query)}`);
       const hits = listIn<SearchHit>(data, "messages", "teams");
       const more = data.more === true ? ", the first 25 (there are more: narrow the query to find others)" : "";
