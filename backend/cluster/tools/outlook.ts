@@ -1,19 +1,42 @@
 import { call, entries, listed, listIn, oneLine, paged, part, pathId, send, snip, textWithin, when } from "./shared.ts";
-import type { Tool } from "./shared.ts";
+import type { Json, Tool } from "./shared.ts";
 
 const OUTLOOK_ID = /^[A-Za-z0-9+/=_-]{1,400}$/;
+const MAX_QUERY = 500;
 
-type OutlookMessage = { id: string; from: string; fromAddress?: string; subject: string; receivedAt: string; preview?: string; content?: string };
+type Me = { name: string | null; email: string | null };
+type OutlookMessage = {
+  id: string; from: string; fromAddress?: string; to?: string[]; toCount?: number; cc?: string[]; ccCount?: number;
+  subject: string; receivedAt: string; isRead?: boolean; hasAttachments?: boolean; preview?: string; content?: string; attachments?: string[]; url?: string;
+};
 
 // "Name <address>" when the address adds something to the name.
 const person = (name: string, address?: string) => (address && address !== name ? `${name} <${address}>` : name);
+
+// Who the mailbox belongs to, after a list's count, so the model can tell mail from them from mail to them.
+const mailbox = (me: Me | undefined) => (me?.email ? ` (the mailbox of ${person(me.name ?? me.email, me.email)})` : "");
+
+const people = (names: string[] | undefined, total: number | undefined) => {
+  const shown = names ?? [];
+  const more = (total ?? shown.length) - shown.length;
+  return `${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+};
+
+// One email in a search or folder list: its id, who, when, what state, subject, link and the start of its text.
+function messageLine(message: OutlookMessage): string {
+  const to = message.to?.length ? ` to ${people(message.to, message.toCount)}` : "";
+  const state = [message.isRead === false ? "unread" : "", message.hasAttachments ? "has attachments" : ""].filter(Boolean).join(", ");
+  const link = message.url ? ` | ${message.url}` : "";
+  const preview = message.preview ? `\n  ${snip(message.preview, 200)}` : "";
+  return `${message.id} | from ${person(message.from, message.fromAddress)}${to} | ${when(message.receivedAt)}${state ? ` | ${state}` : ""} | ${snip(message.subject, 200)}${link}${preview}`;
+}
 
 export const OUTLOOK_TOOLS: Tool[] = [
   paged("items", {
     name: "outlook.messages",
     source: "outlook",
     write: false,
-    description: "Your unread Outlook Inbox emails from the last three days, newest first: id, sender, when, subject and the start of the text. Use an id with outlook.thread to read it or outlook.reply to answer it.",
+    description: "Your unread Outlook Inbox emails from the last three days, newest first: id, sender, when, subject and the start of the text. Use an id with outlook.thread to read it or outlook.reply to answer it. For other mail use outlook.search.",
     params: {},
     required: [],
     async run(args, ctx) {
@@ -22,6 +45,20 @@ export const OUTLOOK_TOOLS: Tool[] = [
         const preview = message.preview ? `\n  ${snip(message.preview, 200)}` : "";
         return `${message.id} | from ${person(message.from, message.fromAddress)} | ${when(message.receivedAt)} | ${snip(message.subject, 200)}${preview}`;
       }, "unread emails", args.skip);
+    },
+  }),
+  paged("items", {
+    name: "outlook.search",
+    source: "outlook",
+    write: false,
+    description: "Search all of your Outlook mail, every folder, read or not, any date, with Outlook's own search language. Words alone match the sender, subject and text; narrow with from:, to:, cc:, subject:, body:, attachment:, hasAttachments:true, received>=2026-11-01, and AND / OR. Examples: from:lee deadline | subject:\"project update\" | hasAttachments:true from:dana | invoice OR receipt. Gives the newest 50 matches by when they were sent, each with id, sender, recipients, when, read or not, attachments, subject, link and the start of its text. Use an id with outlook.thread to read the whole conversation. It cannot see calendar events or contacts.",
+    params: { query: { type: "string", description: "What to search for, in Outlook's search language, like from:lee subject:\"q3 plan\"." } },
+    required: ["query"],
+    async run(args, ctx) {
+      const query = String(args.query).trim();
+      if (!query || query.length > MAX_QUERY || /[\u0000-\u001f]/.test(query)) throw new Error(`query must be 1 to ${MAX_QUERY} characters on one line.`);
+      const data = await call(ctx, "outlook", `/api/outlook/search?q=${encodeURIComponent(query)}`);
+      return entries(listIn<OutlookMessage>(data, "messages", "outlook"), messageLine, `emails matching ${snip(query, 100)}${mailbox(data.me as Me | undefined)}`, args.skip);
     },
   }),
   paged("characters", {
