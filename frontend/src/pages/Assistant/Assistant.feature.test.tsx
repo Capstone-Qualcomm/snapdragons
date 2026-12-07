@@ -581,6 +581,25 @@ describe("Assistant: agent jobs", () => {
     expect(screen.getByText("Failed")).toBeTruthy();
   });
 
+  it("names each app's searches and reads in words in the turn list", async () => {
+    const tools = ["jira.search", "github.item", "slack.thread", "slack.history", "outlook.recent", "teams.chat", "notion.rows", "notion.api"];
+    state = agentCluster([agentJob({ turns: tools.length })], [agentStep("T-1", { turnCount: tools.length })]);
+    detail = { job: agentJob({ turns: tools.length }), steps: [agentStep("T-1", { turns: tools.map((tool, index) => turn(index + 1, { tool })) })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: `Show turns (${tools.length})` }));
+    const rows = within(screen.getByRole("list", { name: "Turns of Work it out" })).getAllByRole("button");
+    expect(rows.map((row) => row.querySelector(".turn-did")?.textContent)).toEqual([
+      "Search Jira",
+      "Read a GitHub issue or pull request",
+      "Read a Slack thread",
+      "Read a Slack conversation",
+      "Read the newest mail in an Outlook folder",
+      "Read a Teams chat",
+      "Read a Notion database",
+      "Read something else in Notion",
+    ]);
+  });
+
   it("keeps the turns on screen when reading them again fails", async () => {
     state = agentCluster([agentJob()], [agentStep("T-1")]);
     detail = { job: agentJob(), steps: [agentStep("T-1", { turns: [turn(1)] })], actions: [] };
