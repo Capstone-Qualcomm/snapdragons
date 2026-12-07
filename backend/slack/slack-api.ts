@@ -115,6 +115,11 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     };
   }
 
+  async function postsIn(channel: string, messages: Raw[]): Promise<SlackPost[]> {
+    const names = await namesOf(messages.flatMap(usersIn));
+    return messages.map((message) => toPost(channel, message, names));
+  }
+
   // The permalink, or "" when Slack will not give one: a link is never worth failing for.
   const permalink = (channel: string, ts: string) =>
     slackRequest("chat.getPermalink", { channel, message_ts: ts }).then((result) => String(result.permalink ?? ""), () => "");
@@ -246,6 +251,22 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     return { total: Number(record(found.paging).total ?? messages.length), messages };
   }
 
+  // The thread a message is in, oldest first, at most 100. A message with no thread comes with the
+  // five messages before it instead, so there is something to read it in.
+  async function getThread(channel: string, ts: string) {
+    const replies = await slackRequest("conversations.replies", { channel, ts, limit: "100" });
+    const thread = records(replies.messages);
+    const threaded = thread.some((message) => message.thread_ts);
+    const messages = threaded ? thread
+      : records((await slackRequest("conversations.history", { channel, latest: ts, inclusive: "true", limit: "6" })).messages).reverse();
+    return {
+      threaded,
+      more: threaded && Boolean(replies.has_more),
+      url: await permalink(channel, String(thread[0]?.ts ?? ts)),
+      messages: await postsIn(channel, messages),
+    };
+  }
+
   async function getContext(channel: string): Promise<SlackContextMessage[]> {
     const info = await slackRequest("conversations.info", { channel }) as { channel?: Record<string, unknown> };
     const lastRead = String(info.channel?.last_read ?? "0");
@@ -281,5 +302,5 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     }));
   }
 
-  return { getMessages, getContext, sendMessage, search, cleanText, needsReply, toItem };
+  return { getMessages, getContext, sendMessage, search, getThread, cleanText, needsReply, toItem };
 }

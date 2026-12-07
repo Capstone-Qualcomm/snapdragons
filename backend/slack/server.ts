@@ -91,6 +91,16 @@ export function createSlackServer(options: ServerOptions = {}) {
         }
         return true;
       }
+      const threadPath = req.method === "GET" && url.pathname.match(/^\/api\/slack\/messages\/([^/]+)\/thread$/);
+      if (threadPath) {
+        try {
+          const { channel, ts } = messageId(threadPath[1]);
+          send(res, 200, await slackApi.getThread(channel, ts));
+        } catch (error) {
+          fail(res, error, "Could not load the Slack thread.");
+        }
+        return true;
+      }
       return false;
     },
   });

@@ -70,6 +70,8 @@ async function startSlack(replies: Record<string, SlackReply>) {
 
 const people: Record<string, string> = { U1: "Pranav", U2: "Maya", U3: "Sam" };
 const usersInfo: SlackReply = ({ user }) => (people[user] ? { ok: true, user: { id: user, profile: { display_name: people[user] } } } : { ok: false, error: "user_not_found" });
+const permalinks: SlackReply = ({ channel, message_ts }) => ({ ok: true, permalink: `https://team.slack.com/archives/${channel}/p${message_ts.replace(".", "")}` });
+
 async function post(base: string, path: string, body: unknown) {
   return fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
@@ -125,6 +127,52 @@ test("passes on what Slack said, with a status that says whether to reconnect, c
     assert.equal(response.status, status, JSON.stringify(answer));
     assert.match((await response.json()).error, words);
   }
+});
+
+test("reads the whole thread a message is in, oldest first", async () => {
+  const slack = await startSlack({
+    "conversations.replies": { ok: true, has_more: false, messages: [
+      { user: "U2", ts: "1796000000.000100", thread_ts: "1796000000.000100", reply_count: 1, text: "Ship it?" },
+      { user: "U1", ts: "1796000000.000200", thread_ts: "1796000000.000100", text: "Yes &amp; today" },
+      { bot_profile: { name: "Deploy bot" }, ts: "1796000000.000300", thread_ts: "1796000000.000100", text: "Deployed" },
+    ] },
+    "users.info": usersInfo,
+    "chat.getPermalink": permalinks,
+  });
+
+  const response = await fetch(slack.base + "/api/slack/messages/" + encodeURIComponent("C1:1796000000.000200") + "/thread");
+  assert.equal(response.status, 200);
+  assert.deepEqual(slack.called("conversations.replies")[0].params, { channel: "C1", ts: "1796000000.000200", limit: "100" });
+  const thread = await response.json();
+  assert.equal(thread.threaded, true);
+  assert.equal(thread.url, "https://team.slack.com/archives/C1/p1796000000000100");
+  assert.deepEqual(thread.messages.map((message: { id: string; from: string; text: string; replies: number }) => [message.id, message.from, message.text, message.replies]), [
+    ["C1:1796000000.000100", "Maya", "Ship it?", 1],
+    ["C1:1796000000.000200", "you", "Yes & today", 0],
+    ["C1:1796000000.000300", "Deploy bot", "Deployed", 0],
+  ]);
+});
+
+test("gives a message with no thread with the five messages before it", async () => {
+  const slack = await startSlack({
+    "conversations.replies": { ok: true, messages: [{ user: "U2", ts: "1796000000.000300", text: "Lunch?" }] },
+    "conversations.history": { ok: true, messages: [{ user: "U2", ts: "1796000000.000300", text: "Lunch?" }, { user: "U3", ts: "1796000000.000100", text: "Hungry" }] },
+    "users.info": usersInfo,
+    "chat.getPermalink": permalinks,
+  });
+
+  const thread = await (await fetch(slack.base + "/api/slack/messages/C1%3A1796000000.000300/thread")).json();
+  assert.deepEqual(slack.called("conversations.history")[0].params, { channel: "C1", latest: "1796000000.000300", inclusive: "true", limit: "6" });
+  assert.equal(thread.threaded, false);
+  assert.deepEqual(thread.messages.map((message: { text: string }) => message.text), ["Hungry", "Lunch?"]);
+});
+
+test("refuses a message id that is not Slack's channel:timestamp, before asking Slack", async () => {
+  const slack = await startSlack({});
+  for (const id of ["C1", "C1:abc", "c1:1796000000.000100", "C1:1796000000.000100/../x", "%E0%A4%A"]) {
+    assert.equal((await fetch(slack.base + "/api/slack/messages/" + encodeURIComponent(id) + "/thread")).status, 400, id);
+  }
+  assert.equal(slack.calls.length, 0);
 });
 
 test("still posts in a message's conversation, not its thread, for the Today page", async () => {
