@@ -14,6 +14,12 @@ OAuth server for the Slack integration. Connects a user's Slack workspace so the
 | GET | `/api/slack/messages` | Mentions and unanswered DMs |
 | GET | `/api/slack/messages/:channel:timestamp/context` | Unread messages in that conversation |
 | POST | `/api/slack/messages/:channel:timestamp/message` | Send a new message in the message's channel |
+| POST | `/api/slack/messages/:channel:timestamp/reply` | Reply in the message's thread (`{ "text": "..." }`) |
+| GET | `/api/slack/messages/:channel:timestamp/thread` | The thread the message is in, from its first message |
+| POST | `/api/slack/conversations/:channel/message` | Send a new message in a conversation (`{ "text": "..." }`) |
+| GET | `/api/slack/conversations/:channel/messages` | A conversation's messages, newest first; optional `before` and `after` are Slack times |
+| GET | `/api/slack/search?query=` | Search the messages the person can see |
+| GET | `/api/slack/people?name=` | People in the workspace whose name matches, with the direct message the person has with each, and who the person is |
 | GET | `/api/slack/activity` | Recent message sync activity |
 | GET | `/auth/slack/start` | Start OAuth flow |
 | GET | `/auth/slack/callback` | OAuth callback |

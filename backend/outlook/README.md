@@ -24,7 +24,13 @@ Microsoft identity platform OAuth server and Microsoft Graph reader. Outlook is 
 | GET | `/api/outlook/messages/{id}/thread` | Load the messages and text content in a conversation |
 | GET | `/api/outlook/activity` | Recent message sync activity |
 | POST | `/api/outlook/messages/{id}/delete` | Delete a message |
-| POST | `/api/outlook/messages/{id}/reply` | Send a direct reply and mark the original message as read |
+| POST | `/api/outlook/messages/{id}/reply` | Send a direct reply (`replyAll: true` replies to everyone) and mark the original message as read |
+| POST | `/api/outlook/messages/{id}/forward` | Forward a message to `to` with an optional `comment` |
+| POST | `/api/outlook/messages/{id}/mark` | Mark a message read or unread (`read`) and flag or unflag it (`flagged`) |
+| POST | `/api/outlook/messages/{id}/move` | Move a message to `archive` or `inbox`; answers with its new id |
+| POST | `/api/outlook/send` | Send a new email (`to`, optional `cc`, `subject`, `body`) |
+| GET | `/api/outlook/search?q=` | Search the whole mailbox; `more` says there are more matches |
+| GET | `/api/outlook/folders/{folder}/messages` | Recent messages in `inbox`, `sentitems`, `archive`, `deleteditems` or `junkemail`, optionally `since` a date or time; `more` says there are more |
 | GET | `/auth/outlook/start` | Start OAuth flow |
 | GET | `/auth/outlook/callback` | OAuth callback |
 | POST | `/api/outlook/connection/enabled` | Toggle on/off |

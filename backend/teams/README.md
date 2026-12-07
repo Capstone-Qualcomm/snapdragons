@@ -42,3 +42,7 @@ The connector checks up to 40 recent one-to-one and group chats, showing incomin
 | Method | Route | Action |
 | --- | --- | --- |
 | POST | `/api/teams/messages/{message-id}/message` | Send a message in the message's chat; the ID is the chat ID and message ID joined with `:`. |
+| GET | `/api/teams/chats?query=` | The person's chats, optionally only those whose name or members match `query` |
+| GET | `/api/teams/chats/{chat-id}/messages` | A chat's messages, newest first; `before` (a date and time) reads older ones |
+| POST | `/api/teams/chats/{chat-id}/messages` | Send a message in that chat (`{ "text": "..." }`) |
+| GET | `/api/teams/search?query=` | Search the messages in the person's chats |
