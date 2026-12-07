@@ -202,6 +202,40 @@ test("refuses a conversation id or time that is not Slack's, before asking Slack
   assert.equal(slack.calls.length, 0);
 });
 
+test("finds people by any of their names, with the direct message you already have with them", async () => {
+  const slack = await startSlack({
+    "users.list": ({ cursor }) => cursor === "page2"
+      ? { ok: true, members: [{ id: "U4", name: "mchen", profile: { real_name: "Maya Chen", display_name: "", title: "Designer" } }], response_metadata: { next_cursor: "" } }
+      : { ok: true, members: [
+        { id: "U2", name: "maya", profile: { real_name: "Maya Patel", display_name: "Maya" } },
+        { id: "U5", name: "maya-bot", is_bot: true, profile: { real_name: "Maya bot" } },
+        { id: "U6", name: "maya.old", deleted: true, profile: { real_name: "Maya Old" } },
+        { id: "U3", name: "sam", profile: { real_name: "Sam Lee" } },
+      ], response_metadata: { next_cursor: "page2" } },
+    "users.info": { ok: true, user: { id: "U1", name: "pranav", profile: { real_name: "Pranav Karthik", display_name: "Pranav" } } },
+    "conversations.list": { ok: true, channels: [{ id: "D2", user: "U2" }, { id: "D3", user: "U3" }] },
+  });
+
+  const response = await fetch(slack.base + "/api/slack/people?name=%40MAYA");
+  assert.equal(response.status, 200);
+  assert.deepEqual(slack.called("users.list").map((call) => call.params), [{ limit: "200" }, { limit: "200", cursor: "page2" }]);
+  assert.deepEqual(slack.called("conversations.list")[0].params, { types: "im", exclude_archived: "true", limit: "200" });
+  const found = await response.json();
+  assert.deepEqual(found.me, { id: "U1", handle: "pranav", realName: "Pranav Karthik", displayName: "Pranav", title: "" });
+  assert.equal(found.complete, true);
+  assert.deepEqual(found.people, [
+    { id: "U2", handle: "maya", realName: "Maya Patel", displayName: "Maya", title: "", dm: "D2" },
+    { id: "U4", handle: "mchen", realName: "Maya Chen", displayName: "", title: "Designer", dm: null },
+  ]);
+});
+
+test("refuses a people lookup without a name, before asking Slack", async () => {
+  const slack = await startSlack({});
+  assert.equal((await fetch(slack.base + "/api/slack/people")).status, 400);
+  assert.equal((await fetch(slack.base + "/api/slack/people?name=" + "x".repeat(101))).status, 400);
+  assert.equal(slack.calls.length, 0);
+});
+
 test("still posts in a message's conversation, not its thread, for the Today page", async () => {
   const slack = await startSlack({ "chat.postMessage": { ok: true, ts: "1796000000.000900" }, "chat.getPermalink": { ok: false, error: "message_not_found" } });
 

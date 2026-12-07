@@ -20,6 +20,7 @@ export type SlackContextMessage = { id: string; from: string; sentAt: string; te
 // A message as the agent's reads give it: id is channel:ts, the id the other routes take.
 export type SlackPost = { id: string; from: string; sentAt: string; text: string; replies: number };
 export type SlackFound = SlackPost & { channelId: string; where: string; url: string; threadId: string | null };
+export type SlackPerson = { id: string; handle: string; realName: string; displayName: string; title: string };
 
 // Slack's answer when it is not ok, with the HTTP status a route passes on: 401 to reconnect,
 // a 4xx when Slack refused (nothing was done), 502 when Slack failed or could not be reached.
@@ -80,6 +81,19 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
       throw new SlackError(words, status);
     }
     return result;
+  }
+
+  // Every page of a cursor-paged list, up to maxPages of 200: complete is false when it stopped early.
+  async function pages(method: string, params: Record<string, string>, key: string, maxPages: number) {
+    const items: Raw[] = [];
+    let cursor = "";
+    for (let page = 0; page < maxPages; page += 1) {
+      const result = await slackRequest(method, { ...params, limit: "200", ...(cursor ? { cursor } : {}) });
+      items.push(...records(result[key]));
+      cursor = String(record(result.response_metadata).next_cursor ?? "");
+      if (!cursor) return { items, complete: true };
+    }
+    return { items, complete: false };
   }
 
   function displayName(user: Raw): string {
@@ -273,6 +287,41 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     return { more: Boolean(result.has_more), messages: await postsIn(channel, records(result.messages)) };
   }
 
+  function toPerson(user: Raw): SlackPerson {
+    const profile = record(user.profile);
+    return {
+      id: String(user.id ?? ""),
+      handle: String(user.name ?? ""),
+      realName: String(profile.real_name || user.real_name || ""),
+      displayName: String(profile.display_name ?? ""),
+      title: String(profile.title ?? ""),
+    };
+  }
+
+  // People whose name contains the text (the first 50), each with the id of your direct-message
+  // conversation with them if there is one, and who you are. complete is false when the workspace
+  // has more than 2,000 accounts and not all were searched.
+  async function findPeople(name: string) {
+    const wanted = name.toLowerCase();
+    const [users, self] = await Promise.all([
+      pages("users.list", {}, "members", 10),
+      slackRequest("users.info", { user: slackConnection.userId ?? "" }),
+    ]);
+    const matching = users.items
+      .filter((user) => !user.deleted && !user.is_bot && user.id !== "USLACKBOT")
+      .map(toPerson)
+      .filter((person) => [person.handle, person.realName, person.displayName].some((value) => value.toLowerCase().includes(wanted)));
+    const shown = matching.slice(0, 50);
+    const dms = shown.length ? (await pages("conversations.list", { types: "im", exclude_archived: "true" }, "channels", 5)).items : [];
+    const dmWith = new Map(dms.map((im) => [String(im.user ?? ""), String(im.id ?? "")]));
+    return {
+      me: toPerson(record(self.user)),
+      found: matching.length,
+      complete: users.complete,
+      people: shown.map((person) => ({ ...person, dm: dmWith.get(person.id) ?? null })),
+    };
+  }
+
   async function getContext(channel: string): Promise<SlackContextMessage[]> {
     const info = await slackRequest("conversations.info", { channel }) as { channel?: Record<string, unknown> };
     const lastRead = String(info.channel?.last_read ?? "0");
@@ -308,5 +357,5 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     }));
   }
 
-  return { getMessages, getContext, sendMessage, search, getThread, getHistory, cleanText, needsReply, toItem };
+  return { getMessages, getContext, sendMessage, search, getThread, getHistory, findPeople, cleanText, needsReply, toItem };
 }

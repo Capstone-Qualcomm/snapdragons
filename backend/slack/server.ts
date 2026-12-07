@@ -111,6 +111,16 @@ export function createSlackServer(options: ServerOptions = {}) {
         }
         return true;
       }
+      if (req.method === "GET" && url.pathname === "/api/slack/people") {
+        try {
+          const name = (url.searchParams.get("name") ?? "").trim().replace(/^@/, "");
+          if (!name || name.length > 100) throw new Error("name must be 1 to 100 characters.");
+          send(res, 200, await slackApi.findPeople(name));
+        } catch (error) {
+          fail(res, error, "Could not look up Slack people.");
+        }
+        return true;
+      }
       return false;
     },
   });
