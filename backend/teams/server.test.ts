@@ -378,3 +378,65 @@ test("passes on a chat list Teams refused, and a failure as 502", async () => {
   assert.deepEqual(await getJson(base + "/api/teams/chats"), [403, { error: "Teams refused to load your chats (HTTP 403): Insufficient privileges." }]);
   assert.deepEqual(await getJson(base + `/api/teams/chats?query=${"a".repeat(201)}`), [400, { error: "query must be at most 200 characters." }]);
 });
+
+test("reads one chat's messages newest first, skipping system events and deleted messages", async () => {
+  const requests: URL[] = [];
+  const { fetchImpl } = fakeMicrosoft((url) => {
+    if (url.pathname === "/v1.0/chats/19%3Acapstone%40thread.v2") { requests.push(url); return Response.json(graphChats[1]); }
+    if (url.pathname === "/v1.0/chats/19%3Acapstone%40thread.v2/messages") {
+      requests.push(url);
+      return Response.json({
+        value: [
+          { id: "3", messageType: "message", createdDateTime: "2026-12-06T10:00:00Z", from: { user: { id: "u2", displayName: "Maya Patel" } }, body: { content: "<div>@Sam can you <b>review</b>?</div>" }, mentions: [{ mentioned: { user: { id: "u1" } } }] },
+          { id: "2", messageType: "systemEventMessage", createdDateTime: "2026-12-06T09:00:00Z", body: { content: "<systemEventMessage/>" } },
+          { id: "1", messageType: "message", createdDateTime: "2026-12-06T08:00:00Z", deletedDateTime: "2026-12-06T08:30:00Z", from: { user: { id: "u3" } } },
+          { id: "0", messageType: "message", createdDateTime: "2026-12-06T07:00:00.5Z", from: { application: { displayName: "Planner" } }, body: { content: "Task due" } },
+        ],
+        "@odata.nextLink": "https://graph.microsoft.com/v1.0/chats/19:capstone@thread.v2/messages?$skiptoken=x",
+      });
+    }
+    return undefined;
+  });
+  const base = await startServer(fetchImpl);
+  await connectTeams(base);
+
+  const [status, body] = await getJson(base + `/api/teams/chats/${encodeURIComponent("19:capstone@thread.v2")}/messages?before=2026-12-07T00:00:00Z`);
+
+  assert.equal(status, 200);
+  const messagesRequest = requests.find((url) => url.pathname.endsWith("/messages"))!;
+  assert.equal(messagesRequest.searchParams.get("$top"), "50");
+  assert.equal(messagesRequest.searchParams.get("$orderby"), "createdDateTime desc");
+  assert.equal(messagesRequest.searchParams.get("$filter"), "createdDateTime lt 2026-12-07T00:00:00.000Z");
+  assert.equal(requests.find((url) => !url.pathname.endsWith("/messages"))?.searchParams.get("$expand"), "members");
+  assert.deepEqual(body, {
+    chat: { id: "19:capstone@thread.v2", kind: "group", topic: "Capstone team", members: ["Maya Patel", "Jordan Lee"], lastActivity: "2026-12-05T09:00:00Z", preview: null, url: "https://teams.microsoft.com/l/chat/19%3Acapstone%40thread.v2/0" },
+    messages: [
+      { id: "19:capstone@thread.v2:3", from: "Maya Patel", sentAt: "2026-12-06T10:00:00Z", text: "@Sam can you review ?", mentionsMe: true },
+      { id: "19:capstone@thread.v2:0", from: "Planner", sentAt: "2026-12-06T07:00:00.5Z", text: "Task due", mentionsMe: false },
+    ],
+    olderBefore: "2026-12-06T07:00:00.500Z",
+  });
+});
+
+test("reading a chat refuses a bad id or time, passes on Teams' refusal, and says when there is nothing older", async () => {
+  let messages: Response = Response.json({ value: [] });
+  const { fetchImpl } = fakeMicrosoft((url) => {
+    if (url.pathname === "/v1.0/chats/19%3Agone%40thread.v2") return Response.json({ error: { message: "Chat not found." } }, { status: 404 });
+    if (url.pathname === "/v1.0/chats/19%3Aquiet%40thread.v2") return Response.json({ id: "19:quiet@thread.v2", chatType: "group", members: [] });
+    if (url.pathname.endsWith("/messages")) return messages;
+    return undefined;
+  });
+  const base = await startServer(fetchImpl);
+  await connectTeams(base);
+  const read = (id: string, query = "") => getJson(base + `/api/teams/chats/${encodeURIComponent(id)}/messages${query}`);
+
+  assert.deepEqual(await read("19:quiet@thread.v2"), [200, {
+    chat: { id: "19:quiet@thread.v2", kind: "group", topic: null, members: [], lastActivity: null, preview: null, url: "https://teams.microsoft.com/l/chat/19%3Aquiet%40thread.v2/0" },
+    messages: [],
+    olderBefore: null,
+  }]);
+  messages = Response.json({ value: [] });
+  assert.deepEqual(await read("19:gone@thread.v2"), [404, { error: "Teams refused to load this chat (HTTP 404): Chat not found." }]);
+  assert.deepEqual(await read("../me"), [400, { error: "Teams chat could not be identified." }]);
+  assert.deepEqual(await read("19:quiet@thread.v2", "?before=yesterday"), [400, { error: "before must be a date and time, like 2026-12-01T09:00:00Z." }]);
+});

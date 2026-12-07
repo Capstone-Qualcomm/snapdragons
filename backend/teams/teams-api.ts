@@ -21,6 +21,9 @@ export type TeamsChat = {
   url: string;
 };
 
+// A message in a chat, with an id like the Today list's: the chat id and message id joined with ":".
+export type TeamsChatMessage = { id: string; from: string; sentAt: string; text: string; mentionsMe: boolean };
+
 type GraphChat = {
   id?: unknown;
   chatType?: unknown;
@@ -32,8 +35,10 @@ type GraphChat = {
 };
 type GraphChatMessage = {
   id?: unknown;
+  messageType?: unknown;
+  deletedDateTime?: unknown;
   createdDateTime?: unknown;
-  from?: { user?: { id?: unknown; displayName?: unknown } };
+  from?: { user?: { id?: unknown; displayName?: unknown }; application?: { displayName?: unknown } };
   body?: { content?: unknown };
   mentions?: Array<{ mentioned?: { user?: { id?: unknown } }; mentionText?: unknown }>;
 };
@@ -204,7 +209,40 @@ export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, 
     };
   }
 
-  return { getMessages, sendMessage, listChats };
+  // One chat and a page of its messages, newest first: the 50 before `before` if given, else the
+  // latest. olderBefore is the time to pass as before to read further back, or null at the start.
+  async function readChat(chatId: string, before?: string) {
+    if (!chatIdShape.test(chatId)) throw new TeamsError("Teams chat could not be identified.", 400);
+    if (before !== undefined && !Number.isFinite(Date.parse(before))) throw new TeamsError("before must be a date and time, like 2026-12-01T09:00:00Z.", 400);
+    const path = `${graphOrigin}/v1.0/chats/${encodeURIComponent(chatId)}`;
+    const chatUrl = new URL(path);
+    chatUrl.searchParams.set("$expand", "members");
+    const messagesUrl = new URL(`${path}/messages`);
+    messagesUrl.searchParams.set("$top", "50");
+    // Graph filters on creation time only when it also orders by it.
+    messagesUrl.searchParams.set("$orderby", "createdDateTime desc");
+    if (before !== undefined) messagesUrl.searchParams.set("$filter", `createdDateTime lt ${new Date(before).toISOString()}`);
+    const [chat, page] = await Promise.all([graph(chatUrl, "load this chat"), graph(messagesUrl, "load this chat's messages")]);
+    if (typeof chat.id !== "string" || !Array.isArray(page.value)) throw new TeamsError("Microsoft Graph returned an unexpected Teams chat.", 502);
+    const all = page.value as GraphChatMessage[];
+    const oldest = all.map((message) => Date.parse(String(message.createdDateTime))).filter(Number.isFinite).reduce((min, time) => Math.min(min, time), Infinity);
+    const me = teamsConnection.user?.id;
+    return {
+      chat: toChat(chat as GraphChat),
+      messages: all
+        .filter((message) => message.messageType === "message" && !message.deletedDateTime && typeof message.id === "string" && typeof message.createdDateTime === "string")
+        .map((message): TeamsChatMessage => ({
+          id: `${chatId}:${message.id}`,
+          from: typeof message.from?.user?.displayName === "string" ? message.from.user.displayName : typeof message.from?.application?.displayName === "string" ? message.from.application.displayName : "Someone",
+          sentAt: message.createdDateTime as string,
+          text: cleanMessage(typeof message.body?.content === "string" ? message.body.content : ""),
+          mentionsMe: Boolean(me && message.mentions?.some((mention) => mention.mentioned?.user?.id === me)),
+        })),
+      olderBefore: typeof page["@odata.nextLink"] === "string" && Number.isFinite(oldest) ? new Date(oldest).toISOString() : null,
+    };
+  }
+
+  return { getMessages, sendMessage, listChats, readChat };
 }
 
 // The chat's link in Teams: the one Graph gave, or the documented deep link for the chat.
