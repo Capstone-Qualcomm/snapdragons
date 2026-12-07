@@ -103,7 +103,7 @@ export function createOutlookServer(options: ServerOptions = {}) {
       }
       const action = messageRoute[2];
       if (action === "thread") {
-        await answer(res, async () => ({ messages: await outlookApi.getConversation(messageId) }));
+        await answer(res, async () => ({ messages: await outlookApi.getConversation(messageId), me }));
         return true;
       }
       if (action === "delete") {

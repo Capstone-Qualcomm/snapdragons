@@ -18,9 +18,16 @@ export type OutlookMessage = {
 export type OutlookThreadMessage = {
   id: string;
   from: string;
+  fromAddress: string;
+  to: string[];
+  toCount: number;
+  cc: string[];
+  ccCount: number;
   subject: string;
   receivedAt: string;
   content: string;
+  attachments: string[];
+  url: string;
 };
 
 // The folders a person can list by name. Graph's well-known names, so no folder id is needed.
@@ -35,6 +42,7 @@ type GraphMessage = {
   isRead?: unknown;
   from?: GraphAddress;
   toRecipients?: unknown;
+  ccRecipients?: unknown;
   subject?: unknown;
   receivedDateTime?: unknown;
   hasAttachments?: unknown;
@@ -42,6 +50,7 @@ type GraphMessage = {
   webLink?: unknown;
   uniqueBody?: { content?: unknown };
   body?: { content?: unknown };
+  attachments?: unknown;
 };
 
 type OutlookApiOptions = {
@@ -164,7 +173,8 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     const conversationId = current.conversationId.replace(/'/g, "''");
     const first = new URL(`${graphOrigin}/v1.0/me/messages`);
     first.searchParams.set("$filter", `conversationId eq '${conversationId}'`);
-    first.searchParams.set("$select", "id,from,subject,receivedDateTime,uniqueBody,body");
+    first.searchParams.set("$select", "id,from,toRecipients,ccRecipients,subject,receivedDateTime,uniqueBody,body,webLink");
+    first.searchParams.set("$expand", "attachments($select=name,isInline)");
     first.searchParams.set("$top", String(pageSize));
     const thread = await messages(first, "load this conversation", { all: true, prefer: 'outlook.body-content-type="text"' });
     return thread.map(toThreadMessage).sort((a, b) => Date.parse(a.receivedAt) - Date.parse(b.receivedAt));
@@ -262,11 +272,20 @@ function toMessage(message: GraphMessage): OutlookMessage {
 }
 
 function toThreadMessage(message: GraphMessage): OutlookThreadMessage {
+  const to = people(message.toRecipients);
+  const cc = people(message.ccRecipients);
+  const attachments = Array.isArray(message.attachments) ? message.attachments as Array<{ name?: unknown; isInline?: unknown }> : [];
   return {
     id: message.id as string,
-    from: sender(message).from,
+    ...sender(message),
+    to: to.names,
+    toCount: to.count,
+    cc: cc.names,
+    ccCount: cc.count,
     subject: text(message.subject) || "(no subject)",
     receivedAt: message.receivedDateTime as string,
     content: typeof message.uniqueBody?.content === "string" ? message.uniqueBody.content : text(message.body?.content),
+    attachments: attachments.filter((attachment) => attachment.isInline !== true).map((attachment) => text(attachment.name)).filter(Boolean),
+    url: text(message.webLink),
   };
 }

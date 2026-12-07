@@ -290,6 +290,30 @@ test("refuses a folder it does not list and a date it cannot read", async () => 
   assert.equal(calls.length, before);
 });
 
+test("reads a conversation with its recipients and attachment names, oldest first", async () => {
+  const { fetchImpl, calls } = fakeMicrosoft((call) => {
+    if (call.path === "/v1.0/me/messages/m2") return Response.json({ conversationId: "c'1" });
+    if (call.path !== "/v1.0/me/messages") return undefined;
+    return Response.json({ value: [
+      { id: "m2", subject: "Re: Q3", receivedDateTime: "2026-12-02T09:00:00Z", from: { emailAddress: { name: "Sam Tester", address: "sam@example.com" } }, uniqueBody: { content: "Thanks" }, toRecipients: [{ emailAddress: { name: "Lee Chen", address: "lee@example.com" } }], attachments: [] },
+      { id: "m1", subject: "Q3", receivedDateTime: "2026-12-01T09:00:00Z", from: { emailAddress: { name: "Lee Chen", address: "lee@example.com" } }, uniqueBody: { content: "Plan attached" },
+        ccRecipients: [{ emailAddress: { name: "Ops", address: "ops@example.com" } }], attachments: [{ name: "plan.pdf", isInline: false }, { name: "logo.png", isInline: true }] },
+    ] });
+  });
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+
+  const { messages, me } = await (await fetch(base + "/api/outlook/messages/m2/thread")).json() as { messages: Array<Record<string, unknown>>; me: unknown };
+  assert.deepEqual(messages.map(({ id, to, cc, attachments }) => ({ id, to, cc, attachments })), [
+    { id: "m1", to: [], cc: ["Ops <ops@example.com>"], attachments: ["plan.pdf"] },
+    { id: "m2", to: ["Lee Chen <lee@example.com>"], cc: [], attachments: [] },
+  ]);
+  assert.deepEqual(me, { name: "Sam Tester", email: "sam@example.com" });
+  const { params } = calls.find((call) => call.path === "/v1.0/me/messages")!;
+  assert.equal(params.get("$filter"), "conversationId eq 'c''1'");
+  assert.equal(params.get("$expand"), "attachments($select=name,isInline)");
+});
+
 test("keeps an Outlook connection after the server restarts", async () => {
   const { fetchImpl } = fakeMicrosoft((call) => call.path === "/v1.0/me/mailFolders/inbox/messages" ? Response.json({ value: [] }) : undefined);
   await connectOutlook(await startServer(fetchImpl));
