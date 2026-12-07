@@ -53,7 +53,7 @@ export const JIRA_TOOLS: Tool[] = [
     name: "jira.my_issues",
     source: "jira",
     write: false,
-    description: "Your open Jira issues (assigned to you, not done), most recently updated first: key, status, type, story points, priority, summary, assignee, reporter, sprint, labels, parent, due date, last update, link and the start of the description. Use a key (like APP-12) with jira.transitions or jira.update_issue.",
+    description: "Your open Jira issues (assigned to you, not done), most recently updated first: key, status, type, story points, priority, summary, assignee, reporter, sprint, labels, parent, due date, last update, link and the start of the description. Use a key (like APP-12) with jira.transitions or jira.update_issue. For anything else in Jira, use jira.search.",
     params: {},
     required: [],
     async run(args, ctx) {
@@ -84,6 +84,25 @@ export const JIRA_TOOLS: Tool[] = [
       const key = pathId(args.key, ISSUE_KEY, "key must be a Jira issue key like APP-12.");
       const transitions = listIn<{ id: string; name: string; status: string }>(await call(ctx, "jira", `/api/jira/issues/${key}/transitions`), "transitions", "jira");
       return entries(transitions, (transition) => `transitionId ${transition.id}: "${snip(transition.name, 80)}" moves it to ${snip(transition.status, 80)}`, `status changes for ${args.key}`, args.skip);
+    },
+  }),
+  paged("items", {
+    name: "jira.search",
+    source: "jira",
+    write: false,
+    description: [
+      "Search Jira with JQL, Jira's query language, for any issues you can see, not only yours. Returns the first 100 matches, each with key, status, type, story points, priority, summary, assignee (with account id), reporter, sprint, labels, parent, due date, last update and link.",
+      "Examples: what someone is working on: assignee = \"<accountId>\" AND statusCategory != Done; your own: assignee = currentUser(); a project's open work: project = APP AND statusCategory != Done ORDER BY priority DESC; the current sprint: sprint in openSprints() AND project = APP; by text: text ~ \"login\"; done this week: statusCategory = Done AND resolved >= -7d ORDER BY resolved DESC.",
+      "If Jira cannot run the query, its own error is returned: fix the query and search again. It cannot see boards or sprint details beyond sprint names.",
+    ].join(" "),
+    params: { jql: { type: "string", description: "A JQL query, like project = APP AND statusCategory != Done ORDER BY updated DESC." } },
+    required: ["jql"],
+    check: (args) => (!String(args.jql).trim() || String(args.jql).length > 5000 ? "jql must be a JQL query of 1 to 5,000 characters." : null),
+    async run(args, ctx) {
+      const result = await call(ctx, "jira", `/api/jira/search?${new URLSearchParams({ jql: String(args.jql) })}`);
+      const issues = listIn<JiraIssue>(result, "issues", "jira");
+      const noun = result.more ? "Jira issues (only the first 100 matches: there are more, so narrow the query to see the rest)" : "Jira issues found";
+      return entries(issues, issueLine, noun, args.skip);
     },
   }),
   {

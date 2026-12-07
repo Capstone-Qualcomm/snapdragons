@@ -38,6 +38,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "2 status changes for APP-12:\ntransitionId 31: \"Done\" moves it to Done\ntransitionId 21: \"Start review\" moves it to In Review",
   },
   {
+    tool: "jira.search",
+    args: { jql: "project = APP AND statusCategory != Done" },
+    path: "/api/jira/search?jql=project+%3D+APP+AND+statusCategory+%21%3D+Done",
+    answer: { issues: [{ key: "APP-12", summary: "Fix login redirect", status: "In Progress", issueType: "Bug", updated: "2026-11-29T10:12:00.000+0000", created: null, url: "https://x.atlassian.net/browse/APP-12", sprints: [], labels: [], storyPointEstimate: null, reporter: "Dana Lee", assignee: { accountId: "acc-sam", displayName: "Sam Ortiz" }, priority: "High", dueDate: null, parent: null }], more: false },
+    text: "1 Jira issues found:\nAPP-12 [In Progress, Bug, High priority] Fix login redirect | assigned to Sam Ortiz (accountId acc-sam) | reported by Dana Lee | updated 2026-11-29 10:12 UTC | https://x.atlassian.net/browse/APP-12",
+  },
+  {
     tool: "github.my_issues",
     args: {},
     path: "/api/github/issues",
@@ -309,6 +316,7 @@ const LISTS: Array<{ tool: string; args: Record<string, Json>; key: string; item
   { tool: "jira.my_issues", args: {}, key: "issues", item: (index) => ({ key: `APP-${index + 1}`, summary: `Issue ${index + 1}`, status: "To Do", issueType: "Task", updated: SENT, description: "Some words. ".repeat(index % 20), sprints: [], labels: [pad(index)], storyPointEstimate: null, reporter: "Dana" }) },
   { tool: "jira.projects", args: {}, key: "projects", item: (index) => ({ key: `P${index}${pad(index)}`, name: `Project ${index}` }) },
   { tool: "jira.transitions", args: { key: "APP-12" }, key: "transitions", item: (index) => ({ id: `${index}${pad(index)}`, name: `Step ${index}`, status: "Done" }) },
+  { tool: "jira.search", args: { jql: "project = APP" }, key: "issues", item: (index) => ({ key: `APP-${index + 1}`, summary: `Issue ${index + 1}`, status: "To Do", issueType: "Task", updated: SENT, url: `https://x.atlassian.net/browse/APP-${index + 1}`, sprints: [], labels: [pad(index)], storyPointEstimate: null, reporter: "Dana", assignee: null }) },
   { tool: "github.my_issues", args: {}, key: "issues", item: (index) => ({ kind: "issue", repository: `acme/r${index}`, number: index + 1, title: `Title ${index}`, updatedAt: SENT, url: `https://github.com/acme/r${index}/issues/${index + 1}${pad(index)}` }) },
   { tool: "slack.messages", args: {}, key: "messages", item: (index) => ({ id: `C1:${index}.1`, kind: "mention", from: `Person ${index}`, where: `#c${pad(index)}`, text: `hello ${index}`, sentAt: SENT }) },
   { tool: "outlook.messages", args: {}, key: "messages", item: (index) => ({ id: `M${index}`, from: `Sender ${index}${pad(index)}`, subject: `Subject ${index}`, receivedAt: SENT }) },
