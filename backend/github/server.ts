@@ -77,6 +77,11 @@ export function createGitHubServer(options: ServerOptions = {}) {
         await answer(res, async () => githubApi.createIssue(await auth.getAccessToken(), repositoryIn(createPath), await readJson(req)), 201);
         return true;
       }
+      const updatePath = req.method === "POST" && url.pathname.match(/^\/api\/github\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
+      if (updatePath) {
+        await answer(res, async () => githubApi.updateIssue(await auth.getAccessToken(), repositoryIn(updatePath), Number(updatePath[3]), await readJson(req)));
+        return true;
+      }
       const commentPath = req.method === "POST" && url.pathname.match(/^\/api\/github\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/comments$/);
       if (commentPath) {
         await answer(res, async () => githubApi.postComment(await auth.getAccessToken(), repositoryIn(commentPath), Number(commentPath[3]), (await readJson(req)).body));

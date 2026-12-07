@@ -274,7 +274,16 @@ export function createGitHubApi({ fetchImpl = globalThis.fetch }: GitHubApiOptio
     return "error" in result ? result : toSummary(result.data);
   }
 
-  return { createIssue, getAssignedOpenIssues, getItem, getRepositories, postComment, search };
+  // Only the fields given change; labels and assignees given replace the old ones.
+  async function updateIssue(accessToken: string, repository: string, issueNumber: number, changes: Record<string, unknown>): Promise<Failure | GitHubIssueSummary> {
+    const path = issuePath(repository, issueNumber);
+    const body = issueFields(changes, ["state", "title", "body", "labels", "assignees"]);
+    if (!Object.keys(body).length) throw new Error("Give at least one change: state, title, body, labels or assignees.");
+    const result = await request<ApiIssue>(accessToken, path, "change the issue", { method: "PATCH", body });
+    return "error" in result ? result : toSummary(result.data);
+  }
+
+  return { createIssue, getAssignedOpenIssues, getItem, getRepositories, postComment, search, updateIssue };
 }
 
 // The API path of a repository's issue, checked so nothing can point the call elsewhere.
@@ -292,7 +301,8 @@ function repositoryPath(repository: string): string {
 function issueFields(fields: Record<string, unknown>, allowed: string[]): Record<string, unknown> {
   const unknown = Object.keys(fields).find((name) => !allowed.includes(name));
   if (unknown) throw new Error(`An issue has no field ${unknown}. Use ${allowed.join(", ")}.`);
-  const { title, body, labels, assignees } = fields;
+  const { state, title, body, labels, assignees } = fields;
+  if (state !== undefined && state !== "open" && state !== "closed") throw new Error("state must be open or closed.");
   if (title !== undefined && (typeof title !== "string" || !title.trim() || title.length > 256)) throw new Error("A title must be 1 to 256 characters.");
   if (body !== undefined && (typeof body !== "string" || body.length > 65_536)) throw new Error("A body must be text of 65,536 characters or fewer.");
   if (labels !== undefined && !listWithin(labels, 100, (label) => label.trim().length > 0 && label.length <= 50)) throw new Error("labels must be a list of up to 100 label names, each 1 to 50 characters.");

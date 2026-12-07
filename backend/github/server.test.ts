@@ -531,3 +531,41 @@ test("says plainly when the app may not create issues there", async () => {
   assert.equal(response.status, 403);
   assert.match((await response.json() as { error: string }).error, /^This app is not allowed to create the issue there.*issues=write/);
 });
+
+test("changes only the issue fields given, and answers with the issue as it is now", async () => {
+  const calls: GitHubCall[] = [];
+  const base = await connectedTo({
+    "PATCH /repos/team/repo/issues/7": () => Response.json(searchItem({ state: "closed", labels: [], assignees: [{ login: "sam" }] })),
+  }, calls);
+
+  const response = await postJson(`${base}/api/github/repos/team/repo/issues/7`, { state: "closed", labels: [], assignees: ["sam"] });
+  assert.equal(response.status, 200);
+  assert.equal(calls[0].method, "PATCH");
+  assert.deepEqual(calls[0].body, { state: "closed", labels: [], assignees: ["sam"] });
+  const issue = await response.json() as { state: string; labels: string[]; assignees: string[] };
+  assert.deepEqual([issue.state, issue.labels, issue.assignees], ["closed", [], ["sam"]]);
+});
+
+test("refuses an issue change that is empty or not one GitHub takes", async () => {
+  const calls: GitHubCall[] = [];
+  const base = await connectedTo({ "PATCH /repos/team/repo/issues/7": () => Response.json(searchItem()) }, calls);
+  for (const body of [{}, { state: "merged" }, { milestone: 2 }, { title: "" }, { body: 5 }]) {
+    const response = await postJson(`${base}/api/github/repos/team/repo/issues/7`, body);
+    assert.equal(response.status, 400, JSON.stringify(body));
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("reports a lost issue change as a GitHub failure, not a refusal", async () => {
+  const base = await startServer(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/login/oauth/access_token") return Response.json({ access_token: "private-token", expires_in: 3600 });
+    if (url.pathname === "/user") return Response.json({ id: 1, login: "tester" });
+    if (init?.method === "PATCH") throw new TypeError("fetch failed");
+    throw new Error(`Unexpected GitHub request: ${url}`);
+  });
+  await connectGitHub(base);
+  const response = await postJson(`${base}/api/github/repos/team/repo/issues/7`, { state: "closed" });
+  assert.equal(response.status, 502);
+  assert.match((await response.json() as { error: string }).error, /could not be reached to change the issue/);
+});
