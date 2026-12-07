@@ -447,3 +447,41 @@ test("passes on a missing issue as 404 and refuses a malformed repository", asyn
     assert.equal((await fetch(`${base}/api/github/repos/${path}/issues/7`)).status, 400, path);
   }
 });
+
+const repository = (fullName: string, pushedAt: string) => ({
+  full_name: fullName, private: true, archived: false, description: null, default_branch: "main", pushed_at: pushedAt, html_url: `https://github.com/${fullName}`,
+});
+
+test("lists the repositories of every installation, most recently pushed first, with the person's login", async () => {
+  const calls: GitHubCall[] = [];
+  const base = await connectedTo({
+    "GET /user/installations": () => Response.json({ total_count: 2, installations: [{ id: 11 }, { id: 22 }] }),
+    "GET /user/installations/11/repositories": () => Response.json({ total_count: 130, repositories: [repository("team/old", "2026-01-01T00:00:00Z")] }),
+    "GET /user/installations/22/repositories": () => Response.json({ total_count: 1, repositories: [repository("tester/notes", "2026-12-01T00:00:00Z")] }),
+  }, calls);
+
+  const response = await fetch(`${base}/api/github/repositories`);
+  assert.equal(response.status, 200);
+  const result = await response.json() as { login: string; total: number; repositories: Array<Record<string, unknown>> };
+  assert.equal(result.login, "tester");
+  assert.equal(result.total, 131);
+  assert.deepEqual(result.repositories.map((repo) => repo.fullName), ["tester/notes", "team/old"]);
+  assert.deepEqual(result.repositories[1], {
+    fullName: "team/old", private: true, archived: false, description: "", defaultBranch: "main", pushedAt: "2026-01-01T00:00:00Z", url: "https://github.com/team/old",
+  });
+  assert.equal(calls[0].url.searchParams.get("per_page"), "10");
+  assert.equal(calls[1].url.searchParams.get("per_page"), "100");
+});
+
+test("answers an empty list when the app is installed nowhere, and passes on a failure", async () => {
+  const empty = await connectedTo({ "GET /user/installations": () => Response.json({ total_count: 0, installations: [] }) });
+  assert.deepEqual(await (await fetch(`${empty}/api/github/repositories`)).json(), { login: "tester", total: 0, repositories: [] });
+
+  const failing = await connectedTo({
+    "GET /user/installations": () => Response.json({ installations: [{ id: 11 }] }),
+    "GET /user/installations/11/repositories": () => Response.json({ message: "Server Error" }, { status: 500 }),
+  });
+  const response = await fetch(`${failing}/api/github/repositories`);
+  assert.equal(response.status, 502);
+  assert.match((await response.json() as { error: string }).error, /could not list the repositories \(HTTP 500\)/);
+});

@@ -61,6 +61,16 @@ export type GitHubItem = GitHubIssueSummary & {
   } | null;
 };
 
+export type GitHubRepository = {
+  fullName: string;
+  private: boolean;
+  archived: boolean;
+  description: string;
+  defaultBranch: string;
+  pushedAt: string | null;
+  url: string;
+};
+
 // Issues as /search/issues and /repos/{owner}/{repo}/issues/{number} give them.
 type ApiIssue = {
   number?: number;
@@ -95,6 +105,7 @@ type ApiPull = {
   deletions?: number;
   changed_files?: number;
 };
+type ApiRepository = { full_name?: string; private?: boolean; archived?: boolean; description?: string | null; default_branch?: string; pushed_at?: string | null; html_url?: string };
 type ApiReview = { user?: ApiUser; state?: string; body?: string | null; submitted_at?: string | null };
 type ApiFile = { filename?: string; status?: string; additions?: number; deletions?: number; previous_filename?: string };
 
@@ -231,7 +242,30 @@ export function createGitHubApi({ fetchImpl = globalThis.fetch }: GitHubApiOptio
     };
   }
 
-  return { getAssignedOpenIssues, getItem, postComment, search };
+  // The repositories the app is installed on that this person can see, most recently pushed first:
+  // the first 100 of each of the first 10 installations. total counts them all.
+  async function getRepositories(accessToken: string): Promise<Failure | { total: number; repositories: GitHubRepository[] }> {
+    const installations = await request<{ installations?: Array<{ id?: number }> }>(accessToken, "/user/installations", "list where the app is installed", { query: { per_page: "10" } });
+    if ("error" in installations) return installations;
+    const ids = (installations.data.installations ?? []).map((installation) => installation.id).filter((id) => Number.isSafeInteger(id));
+    const pages = await Promise.all(ids.map((id) => request<{ total_count?: number; repositories?: ApiRepository[] }>(accessToken, `/user/installations/${id}/repositories`, "list the repositories", { query: { per_page: "100" } })));
+    const failed = pages.find((page): page is Failure => "error" in page);
+    if (failed) return failed;
+    const answered = pages.flatMap((page) => ("error" in page ? [] : [page.data]));
+    const repositories = answered.flatMap((page) => page.repositories ?? []).filter((repository) => typeof repository.full_name === "string").map((repository) => ({
+      fullName: repository.full_name!,
+      private: repository.private === true,
+      archived: repository.archived === true,
+      description: repository.description ?? "",
+      defaultBranch: repository.default_branch ?? "",
+      pushedAt: repository.pushed_at ?? null,
+      url: repository.html_url ?? `https://github.com/${repository.full_name}`,
+    }));
+    repositories.sort((a, b) => (b.pushedAt ?? "").localeCompare(a.pushedAt ?? ""));
+    return { total: answered.reduce((sum, page) => sum + (page.total_count ?? page.repositories?.length ?? 0), 0), repositories };
+  }
+
+  return { getAssignedOpenIssues, getItem, getRepositories, postComment, search };
 }
 
 // The API path of a repository's issue, checked so nothing can point the call elsewhere.

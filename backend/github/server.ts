@@ -47,7 +47,7 @@ export function createGitHubServer(options: ServerOptions = {}) {
     }),
     items: "issues",
     loadItems: async ({ auth }) => githubApi.getAssignedOpenIssues(await auth.getAccessToken()),
-    async routes(req, res, url, { auth }) {
+    async routes(req, res, url, { auth, connection }) {
       if (req.method === "GET" && url.pathname === "/auth/github/start") {
         auth.startAuthorization(res);
         return true;
@@ -58,6 +58,13 @@ export function createGitHubServer(options: ServerOptions = {}) {
       }
       if (req.method === "GET" && url.pathname === "/api/github/search") {
         await answer(res, async () => githubApi.search(await auth.getAccessToken(), url.searchParams.get("q")));
+        return true;
+      }
+      if (req.method === "GET" && url.pathname === "/api/github/repositories") {
+        await answer(res, async () => {
+          const result = await githubApi.getRepositories(await auth.getAccessToken());
+          return "error" in result ? result : { login: connection.user?.login ?? null, ...result };
+        });
         return true;
       }
       const itemPath = req.method === "GET" && url.pathname.match(/^\/api\/github\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
