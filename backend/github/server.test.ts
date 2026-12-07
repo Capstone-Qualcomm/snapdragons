@@ -138,7 +138,7 @@ test("posts a GitHub issue or pull request comment with the connected user's tok
 
   const response = await submitComment(base);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { ok: true });
+  assert.deepEqual(await response.json(), { ok: true, url: "https://github.com/team/repo/issues/7#issuecomment-42" });
   assert.equal(request?.method, "POST");
   assert.equal(new Headers(request?.headers).get("Authorization"), "Bearer private-token");
   assert.deepEqual(JSON.parse(String(request?.body)), { body: "Looks good" });
@@ -183,6 +183,21 @@ test("explains GitHub comment permission failures", async () => {
   const result = await response.json() as { error: string };
   assert.match(result.error, /issues=write/);
   assert.match(result.error, /Resource not accessible by integration/);
+});
+
+test("passes on a missing issue as 404 and a GitHub outage as 502", async () => {
+  let status = 404;
+  const base = await startServer(githubWithCommentResponse(() => Response.json({ message: status === 404 ? "Not Found" : "Server Error" }, { status })));
+  await connectGitHub(base);
+
+  const missing = await submitComment(base);
+  assert.equal(missing.status, 404);
+  assert.match((await missing.json() as { error: string }).error, /found no such repository, issue or pull request.*Not Found/);
+
+  status = 503;
+  const outage = await submitComment(base);
+  assert.equal(outage.status, 502);
+  assert.match((await outage.json() as { error: string }).error, /could not post the comment \(HTTP 503\)/);
 });
 
 test("distinguishes a GitHub comment rate limit from permission failures", async () => {

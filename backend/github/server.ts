@@ -1,5 +1,7 @@
+import type { ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import { createGitHubApi } from "./github-api.ts";
+import type { Failure } from "./github-api.ts";
 import { createGitHubAuth } from "./github-auth.ts";
 import type { GitHubConnection } from "./github-auth.ts";
 import { createSourceActivity } from "../source-activity.mts";
@@ -56,26 +58,29 @@ export function createGitHubServer(options: ServerOptions = {}) {
       }
       const commentPath = req.method === "POST" && url.pathname.match(/^\/api\/github\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/comments$/);
       if (commentPath) {
-        try {
-          const body = (await readJson(req)).body;
-          const repository = `${decodeURIComponent(commentPath[1])}/${decodeURIComponent(commentPath[2])}`;
-          const issueNumber = Number(commentPath[3]);
-          const result = await githubApi.postComment(await auth.getAccessToken(), repository, issueNumber, body);
-          if ("error" in result) {
-            send(res, result.status, { error: result.error });
-            return true;
-          }
-          send(res, 200, result);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : "Could not post the GitHub comment.";
-          send(res, /not connected|authorization expired/i.test(message) ? 401 : 400, { error: message });
-        }
+        await answer(res, async () => githubApi.postComment(await auth.getAccessToken(), repositoryIn(commentPath), Number(commentPath[3]), (await readJson(req)).body));
         return true;
       }
       return false;
     },
   });
 }
+
+// Answers with what a GitHub call gave: its result, or GitHub's refusal or failure with its status.
+// A request that never reached GitHub was refused here: 401 when the person must reconnect, else 400.
+async function answer(res: ServerResponse, work: () => Promise<Failure | object>, okStatus = 200) {
+  try {
+    const result = await work();
+    if ("error" in result) send(res, result.status, { error: result.error });
+    else send(res, okStatus, result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "The GitHub request could not be made.";
+    send(res, /not connected|authorization expired/i.test(message) ? 401 : 400, { error: message });
+  }
+}
+
+// owner/name from a route's first two parts.
+const repositoryIn = (path: RegExpMatchArray) => `${decodeURIComponent(path[1])}/${decodeURIComponent(path[2])}`;
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   createGitHubServer();

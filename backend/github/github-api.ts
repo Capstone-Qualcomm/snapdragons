@@ -23,101 +23,129 @@ type GitHubApiOptions = {
   fetchImpl?: typeof fetch;
 };
 
-const apiUrl = "https://api.github.com/issues";
+// GitHub's refusal or failure in words the person can act on, with the status to answer.
+export type Failure = { status: number; error: string };
+
+type RequestOptions = {
+  method?: "GET" | "POST" | "PATCH";
+  query?: Record<string, string>;
+  body?: Record<string, unknown>;
+};
+
+const apiRoot = "https://api.github.com";
 const apiVersion = "2026-03-10";
+// GitHub names have no slashes, and a repository cannot be called "." or "..", which a URL would read as a step up.
+const OWNER = /^[A-Za-z0-9_-]{1,100}$/;
+const REPO = /^(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;
 
 export function createGitHubApi({ fetchImpl = globalThis.fetch }: GitHubApiOptions = {}) {
-  async function postComment(accessToken: string, repository: string, issueNumber: number, body: unknown): Promise<{ status: number; error: string } | { ok: true }> {
+  // Every call to GitHub. doing finishes "could not ..." and "is not allowed to ...", like "post the comment".
+  // A call that got no answer is a 502, so a write sent then is never reported as refused.
+  async function request<T>(accessToken: string, path: string, doing: string, { method = "GET", query = {}, body }: RequestOptions = {}): Promise<Failure | { data: T; link: string | null }> {
     if (!accessToken) throw new Error("GitHub is not connected. Connect GitHub.");
-    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error("Choose a valid GitHub repository.");
-    if (!Number.isSafeInteger(issueNumber) || issueNumber < 1) throw new Error("Choose a valid GitHub issue or pull request.");
-    if (typeof body !== "string" || !body.trim()) throw new Error("Comment cannot be empty.");
-    if (body.length > 65_536) throw new Error("Comment must be 65,536 characters or fewer.");
-
-    const [owner, repo] = repository.split("/");
-    const response = await fetchImpl(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issueNumber}/comments`, {
-      method: "POST",
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${accessToken}`,
-        "X-GitHub-Api-Version": apiVersion,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ body }),
-    });
-
-    if (response.status === 401) return { status: 401, error: "GitHub authorization expired. Reconnect GitHub." };
-    if (response.status === 403 || response.status === 429) return { status: response.status, error: await commentFailure(response) };
-    if (!response.ok) return { status: response.status === 404 ? 404 : 502, error: `GitHub could not post the comment (HTTP ${response.status}). Please try again.` };
-    return { ok: true };
-  }
-
-  async function commentFailure(response: Response): Promise<string> {
-    const message = await response.clone().json().then((result: unknown) => {
-      if (result && typeof result === "object" && "message" in result && typeof result.message === "string") return result.message;
-      return "";
-    }).catch(() => "");
-    const remaining = response.headers.get("X-RateLimit-Remaining");
-    const reset = response.headers.get("X-RateLimit-Reset");
-    const retryAfter = response.headers.get("Retry-After");
-    if (response.status === 429 || remaining === "0" || /rate limit|secondary rate limit|abuse detection/i.test(message)) {
-      if (retryAfter && Number.isFinite(Number(retryAfter))) return `GitHub rate limit reached. Try again in ${retryAfter} seconds.`;
-      if (remaining === "0" && reset && Number.isFinite(Number(reset))) return `GitHub rate limit reached. Try again after ${new Date(Number(reset) * 1000).toUTCString()}.`;
-      return "GitHub rate limit reached. Wait a minute, then try again.";
-    }
-
-    const accepted = response.headers.get("X-Accepted-GitHub-Permissions");
-    if (/resource not accessible|insufficient|permission/i.test(message) || accepted) {
-      const required = accepted ? ` GitHub reports the required permission as ${accepted}.` : "";
-      return `GitHub rejected the comment because this authorization cannot write to that repository. Check the GitHub App's repository permissions and that the repository is included in its installation, then reconnect GitHub.${required}${message ? ` GitHub said: ${message}` : ""}`;
-    }
-    return message ? `GitHub denied the comment: ${message}` : "GitHub denied the comment (HTTP 403). Check the GitHub App's repository permissions and try again.";
-  }
-
-  // Requests open issues assigned to signed-in user. Each result converted into small, consistent item.
-  async function getAssignedOpenIssues(accessToken: string): Promise<GitHubWorkItem[]> {
-    if (!accessToken) throw new Error("GitHub is not connected. Connect GitHub.");
-
-    const items: GitHubWorkItem[] = [];
-    let nextUrl: string | null = buildFirstPageUrl();
-
-    while (nextUrl) {
-      const response = await fetchImpl(nextUrl, {
+    const url = new URL(path, apiRoot);
+    for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method,
         headers: {
           Accept: "application/vnd.github+json",
           Authorization: `Bearer ${accessToken}`,
           "X-GitHub-Api-Version": apiVersion,
+          ...(body ? { "Content-Type": "application/json" } : {}),
         },
+        body: body && JSON.stringify(body),
       });
+    } catch {
+      return { status: 502, error: `GitHub could not be reached to ${doing}. Please try again.` };
+    }
+    if (!response.ok) return failure(response, doing);
+    const data = await response.json().catch(() => undefined) as T | undefined;
+    if (data === undefined) return { status: 502, error: `GitHub answered with something unexpected while trying to ${doing}.` };
+    return { data, link: response.headers.get("Link") };
+  }
 
-      if (response.status === 401) {
-        throw new Error("GitHub authorization expired. Reconnect GitHub.");
-      }
-      if (response.status === 403) {
-        throw new Error("GitHub denied access or the API rate limit was reached. Check the GitHub app permissions and try again later.");
-      }
-      if (!response.ok) {
-        throw new Error(`GitHub could not load assigned issues (HTTP ${response.status}). Please try again.`);
-      }
+  async function postComment(accessToken: string, repository: string, issueNumber: number, body: unknown): Promise<Failure | { ok: true; url: string | null }> {
+    const path = issuePath(repository, issueNumber);
+    if (typeof body !== "string" || !body.trim()) throw new Error("Comment cannot be empty.");
+    if (body.length > 65_536) throw new Error("Comment must be 65,536 characters or fewer.");
+    const result = await request<{ html_url?: string }>(accessToken, `${path}/comments`, "post the comment", { method: "POST", body: { body } });
+    if ("error" in result) return result;
+    return { ok: true, url: result.data.html_url ?? null };
+  }
 
-      const page = await response.json() as GitHubApiIssue[];
-      if (!Array.isArray(page)) throw new Error("GitHub returned an unexpected response while loading issues.");
-      items.push(...page.filter(isOpenAssignedItem).map(toWorkItem));
-      nextUrl = getNextPageUrl(response.headers.get("Link"));
+  // Requests open issues assigned to signed-in user. Each result converted into small, consistent item.
+  async function getAssignedOpenIssues(accessToken: string): Promise<GitHubWorkItem[]> {
+    const items: GitHubWorkItem[] = [];
+    let next: string | null = "/issues?filter=assigned&state=open&per_page=100";
+
+    while (next) {
+      const result: Failure | { data: unknown; link: string | null } = await request(accessToken, next, "load assigned issues");
+      if ("error" in result) throw new Error(result.error);
+      if (!Array.isArray(result.data)) throw new Error("GitHub returned an unexpected response while loading issues.");
+      items.push(...(result.data as GitHubApiIssue[]).filter(isOpenAssignedItem).map(toWorkItem));
+      next = getNextPageUrl(result.link);
     }
 
     return items;
   }
 
-  function buildFirstPageUrl(): string {
-    const url = new URL(apiUrl);
-    url.searchParams.set("filter", "assigned");
-    url.searchParams.set("state", "open");
-    url.searchParams.set("per_page", "100");
-    return url.toString();
+  return { getAssignedOpenIssues, postComment };
+}
+
+// The API path of a repository's issue, checked so nothing can point the call elsewhere.
+function issuePath(repository: string, issueNumber: number): string {
+  return `${repositoryPath(repository)}/issues/${checkedNumber(issueNumber)}`;
+}
+
+function repositoryPath(repository: string): string {
+  const [owner, repo, ...rest] = repository.split("/");
+  if (rest.length || !OWNER.test(owner) || !REPO.test(repo ?? "")) throw new Error("Choose a valid GitHub repository, as owner/name.");
+  return `/repos/${owner}/${repo}`;
+}
+
+function checkedNumber(issueNumber: number): number {
+  if (!Number.isSafeInteger(issueNumber) || issueNumber < 1) throw new Error("Choose a valid GitHub issue or pull request.");
+  return issueNumber;
+}
+
+async function failure(response: Response, doing: string): Promise<Failure> {
+  const message = await githubMessage(response);
+  if (response.status === 401) return { status: 401, error: "GitHub authorization expired. Reconnect GitHub." };
+
+  const remaining = response.headers.get("X-RateLimit-Remaining");
+  const reset = response.headers.get("X-RateLimit-Reset");
+  const retryAfter = response.headers.get("Retry-After");
+  if (response.status === 429 || (response.status === 403 && (remaining === "0" || /rate limit|abuse detection/i.test(message)))) {
+    if (retryAfter && Number.isFinite(Number(retryAfter))) return { status: response.status, error: `GitHub rate limit reached. Try again in ${retryAfter} seconds.` };
+    if (remaining === "0" && reset && Number.isFinite(Number(reset))) return { status: response.status, error: `GitHub rate limit reached. Try again after ${new Date(Number(reset) * 1000).toUTCString()}.` };
+    return { status: response.status, error: "GitHub rate limit reached. Wait a minute, then try again." };
   }
 
-  return { getAssignedOpenIssues, postComment };
+  const said = message ? ` GitHub said: ${message}` : "";
+  const accepted = response.headers.get("X-Accepted-GitHub-Permissions");
+  if (response.status === 403 && (/resource not accessible|insufficient|permission/i.test(message) || accepted)) {
+    const required = accepted ? ` GitHub reports the required permission as ${accepted}.` : "";
+    return { status: 403, error: `This app is not allowed to ${doing} there: its GitHub App permissions, or the repositories it is installed on, do not cover it.${required}${said}` };
+  }
+  if (response.status === 404) {
+    return { status: 404, error: `GitHub could not ${doing}: it found no such repository, issue or pull request, or this app cannot see it.${said}` };
+  }
+  if (response.status >= 400 && response.status < 500) {
+    return { status: response.status, error: message ? `GitHub refused to ${doing}: ${message}` : `GitHub refused to ${doing} (HTTP ${response.status}).` };
+  }
+  return { status: 502, error: `GitHub could not ${doing} (HTTP ${response.status}). Please try again.${said}` };
+}
+
+// GitHub's message, with the details a validation failure lists ("Validation Failed: ...").
+async function githubMessage(response: Response): Promise<string> {
+  const result = await response.json().catch(() => null) as { message?: unknown; errors?: unknown } | null;
+  const message = typeof result?.message === "string" ? result.message : "";
+  const details = Array.isArray(result?.errors)
+    ? result.errors.map((error: unknown) => (error && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : "")).filter(Boolean)
+    : [];
+  return [message, ...details].filter(Boolean).join(": ");
 }
 
 function isOpenAssignedItem(item: GitHubApiIssue): boolean {
