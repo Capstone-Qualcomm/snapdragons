@@ -1,5 +1,6 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
-import { createSlackApi } from "./slack-api.ts";
+import { createSlackApi, SlackError } from "./slack-api.ts";
 import { createSlackAuth } from "./slack-auth.ts";
 import type { SlackConnection } from "./slack-auth.ts";
 import { createSourceActivity } from "../source-activity.mts";
@@ -73,21 +74,39 @@ export function createSlackServer(options: ServerOptions = {}) {
         if (!connection.connected) { send(res, 401, { error: "Slack is not connected. Connect Slack." }); return true; }
         if (!connection.enabled) { send(res, 403, { error: "Slack is turned off. Turn it on in Connections." }); return true; }
         try {
-          const id = decodeURIComponent(messagePath[1]);
-          const separator = id.indexOf(":");
-          const channel = id.slice(0, separator);
-          const body = await readJson(req) as { text?: unknown };
-          if (separator < 1) throw new Error("Slack channel could not be identified.");
-          if (typeof body.text !== "string" || !body.text.trim()) throw new Error("Message must be text.");
-          send(res, 200, await slackApi.sendMessage(channel, body.text.trim()));
+          const { channel } = messageId(messagePath[1]);
+          send(res, 200, await slackApi.sendMessage(channel, await textOf(req)));
         } catch (error) {
-          send(res, 400, { error: error instanceof Error ? error.message : "Could not send the Slack message." });
+          fail(res, error, "Could not send the Slack message.");
         }
         return true;
       }
       return false;
     },
   });
+}
+
+// A Slack message id: the conversation (C…, G… or D…) and the message's timestamp.
+const MESSAGE_ID = /^([A-Z0-9]{2,20}):(\d{1,12}\.\d{1,8})$/;
+// Slack cuts a message past 40,000 characters.
+const MAX_TEXT = 40_000;
+
+function messageId(raw: string): { channel: string; ts: string } {
+  const match = decodeURIComponent(raw).match(MESSAGE_ID);
+  if (!match) throw new Error("A Slack message id looks like C0123ABC:1712345678.000100.");
+  return { channel: match[1], ts: match[2] };
+}
+
+async function textOf(req: IncomingMessage): Promise<string> {
+  const { text } = await readJson(req);
+  if (typeof text !== "string" || !text.trim()) throw new Error("Message must be text.");
+  if (text.length > MAX_TEXT) throw new Error(`Message must be at most ${MAX_TEXT.toLocaleString("en-US")} characters.`);
+  return text.trim();
+}
+
+// Slack's refusal or failure with its status; anything else is a request Slack was never sent.
+function fail(res: ServerResponse, error: unknown, fallback: string): void {
+  send(res, error instanceof SlackError ? error.status : 400, { error: error instanceof Error ? error.message : fallback });
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

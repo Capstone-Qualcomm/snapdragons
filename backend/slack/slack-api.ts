@@ -17,12 +17,40 @@ export type SlackMessage = {
 
 export type SlackContextMessage = { id: string; from: string; sentAt: string; text: string };
 
+// Slack's answer when it is not ok, with the HTTP status a route passes on: 401 to reconnect,
+// a 4xx when Slack refused (nothing was done), 502 when Slack failed or could not be reached.
+export class SlackError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const signedOut = ["invalid_auth", "token_revoked", "token_expired", "not_authed", "account_inactive"];
+const failed = ["internal_error", "fatal_error", "service_unavailable", "request_timeout"];
+// Slack's error codes in words the person or the agent can act on.
+const refusals: Record<string, [number, string]> = {
+  not_in_channel: [403, "You are not a member of that channel, so Slack will not let you post there. Join it in Slack first."],
+  channel_not_found: [404, "Slack could not find that conversation, or you cannot see it."],
+  thread_not_found: [404, "Slack could not find that message."],
+  message_not_found: [404, "Slack could not find that message."],
+  is_archived: [403, "That channel is archived, so nothing can be posted there."],
+  restricted_action: [403, "Your workspace does not let you post there."],
+  cannot_reply_to_message: [400, "That message cannot have thread replies."],
+  missing_scope: [403, "Slack has not given this app the permission that needs."],
+  ratelimited: [429, "Slack is limiting requests right now. Try again in a minute."],
+};
+
+type Raw = Record<string, unknown>;
+const record = (value: unknown): Raw => (value && typeof value === "object" ? value as Raw : {});
+
 const lookback = 3 * 24 * 60 * 60;
 
 export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) {
   async function slackRequest(method: string, params: Record<string, string> = {}, post = false): Promise<Record<string, unknown>> {
     const token = slackConnection.token?.accessToken;
-    if (!token) throw new Error("Slack is not connected. Connect Slack.");
+    if (!token) throw new SlackError("Slack is not connected. Connect Slack.", 401);
     const url = new URL(`https://slack.com/api/${method}`);
     const init: RequestInit = { headers: { Authorization: `Bearer ${token}` } };
     if (post) {
@@ -32,16 +60,25 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     } else {
       for (const [name, value] of Object.entries(params)) url.searchParams.set(name, String(value));
     }
-    const response = await fetchImpl(url, init);
-    const result = await response.json() as Record<string, unknown>;
+    let result: Raw;
+    try {
+      result = record(await (await fetchImpl(url, init)).json());
+    } catch {
+      throw new SlackError("Slack could not be reached or did not answer.", 502);
+    }
     if (!result.ok) {
-      if (["invalid_auth", "token_revoked", "token_expired", "not_authed", "account_inactive"].includes(String(result.error))) {
-        throw new Error("Slack authorization expired. Reconnect Slack.");
-      }
-      throw new Error(`Slack returned ${result.error ?? "an error"} while loading messages.`);
+      const code = String(result.error ?? "an error");
+      if (signedOut.includes(code)) throw new SlackError("Slack authorization expired. Reconnect Slack.", 401);
+      if (failed.includes(code)) throw new SlackError(`Slack failed (${code}).`, 502);
+      const [status, words] = refusals[code] ?? [400, `Slack refused the request (${code}).`];
+      throw new SlackError(words, status);
     }
     return result;
   }
+
+  // The permalink, or "" when Slack will not give one: a link is never worth failing for.
+  const permalink = (channel: string, ts: string) =>
+    slackRequest("chat.getPermalink", { channel, message_ts: ts }).then((result) => String(result.permalink ?? ""), () => "");
 
   function cleanText(text: string | undefined, names: Record<string, string> = {}): string {
     return (text ?? "")
@@ -142,9 +179,11 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     return [...byId.values()].sort((a, b) => b.sentAt.localeCompare(a.sentAt));
   }
 
+  // Posts text in a conversation, and gives the new message's link when Slack will.
   async function sendMessage(channel: string, text: string) {
     const result = await slackRequest("chat.postMessage", { channel, text }, true);
-    return { ok: true, ts: String(result.ts ?? "") };
+    const ts = String(result.ts ?? "");
+    return { ok: true, ts, channel, url: await permalink(channel, ts) };
   }
 
   async function getContext(channel: string): Promise<SlackContextMessage[]> {

@@ -48,6 +48,66 @@ async function connectSlack(base: string) {
   return fetch(base + `/auth/slack/callback?state=${state}&code=test`, { redirect: "manual" });
 }
 
+type SlackCall = { method: string; params: Record<string, string>; body: Record<string, unknown> | null };
+type SlackReply = Record<string, unknown> | ((params: Record<string, string>) => Record<string, unknown>);
+
+// A connected Slack whose Web API answers each method from replies. Every call is recorded.
+async function startSlack(replies: Record<string, SlackReply>) {
+  const calls: SlackCall[] = [];
+  const base = await startServer(async (input, init) => {
+    const url = new URL(String(input));
+    const method = url.pathname.replace("/api/", "");
+    if (method === "oauth.v2.access") return Response.json({ ok: true, authed_user: { id: "U1", access_token: "private-token" } });
+    const params = Object.fromEntries(url.searchParams);
+    calls.push({ method, params, body: init?.body ? JSON.parse(String(init.body)) : null });
+    const reply = replies[method];
+    if (!reply) throw new Error(`Unexpected Slack request: ${method}`);
+    return Response.json(typeof reply === "function" ? reply(params) : reply);
+  });
+  await connectSlack(base);
+  return { base, calls, called: (method: string) => calls.filter((call) => call.method === method) };
+}
+
+async function post(base: string, path: string, body: unknown) {
+  return fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+test("passes on what Slack said, with a status that says whether to reconnect, change the request or retry", async () => {
+  const cases: Array<[Record<string, unknown> | "unreachable", number, RegExp]> = [
+    [{ ok: false, error: "token_revoked" }, 401, /Reconnect Slack/],
+    [{ ok: false, error: "ratelimited" }, 429, /Try again in a minute/],
+    [{ ok: false, error: "missing_scope" }, 403, /permission/],
+    [{ ok: false, error: "not_in_channel" }, 403, /not a member of that channel/],
+    [{ ok: false, error: "invalid_arguments" }, 400, /Slack refused the request \(invalid_arguments\)/],
+    [{ ok: false, error: "internal_error" }, 502, /Slack failed \(internal_error\)/],
+    ["unreachable", 502, /could not be reached/],
+  ];
+  for (const [answer, status, words] of cases) {
+    const slack = await startSlack(answer === "unreachable" ? {} : { "chat.postMessage": answer });
+    const response = await post(slack.base, "/api/slack/messages/C1%3A1796000000.000100/message", { text: "hi" });
+    assert.equal(response.status, status, JSON.stringify(answer));
+    assert.match((await response.json()).error, words);
+  }
+});
+
+test("still posts in a message's conversation, not its thread, for the Today page", async () => {
+  const slack = await startSlack({ "chat.postMessage": { ok: true, ts: "1796000000.000900" }, "chat.getPermalink": { ok: false, error: "message_not_found" } });
+
+  const response = await post(slack.base, "/api/slack/messages/" + encodeURIComponent("D2:1796000000.000100") + "/message", { text: "On it" });
+  assert.equal(response.status, 200, "a missing link does not fail a message that was sent");
+  assert.deepEqual(slack.called("chat.postMessage")[0].body, { channel: "D2", text: "On it" });
+  assert.equal((await response.json()).ts, "1796000000.000900");
+});
+
+test("refuses a message that is empty or too long for Slack, or a bad message id, before asking Slack", async () => {
+  const slack = await startSlack({});
+  for (const body of [{}, { text: "  " }, { text: "x".repeat(40_001) }]) {
+    assert.equal((await post(slack.base, "/api/slack/messages/C1%3A1796000000.000100/message", body)).status, 400);
+  }
+  assert.equal((await post(slack.base, "/api/slack/messages/C1/message", { text: "hi" })).status, 400);
+  assert.equal(slack.calls.length, 0);
+});
+
 test("turns Slack on when it connects", async () => {
   const base = await startServer(connectingSlack);
   const callback = await connectSlack(base);
