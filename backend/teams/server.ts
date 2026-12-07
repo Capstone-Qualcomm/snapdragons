@@ -44,6 +44,10 @@ export function createTeamsServer(options: ServerOptions = {}) {
     async routes(req, res, url, { auth, connection, teamsApi }) {
       if (req.method === "GET" && url.pathname === "/auth/teams/start") { auth.startAuthorization(res); return true; }
       if (req.method === "GET" && url.pathname === "/auth/teams/callback") { await auth.handleCallback(url, res); return true; }
+      if (req.method === "GET" && url.pathname === "/api/teams/api") {
+        await answer(res, () => teamsApi.read(url.searchParams.get("path")));
+        return true;
+      }
       if (req.method === "GET" && url.pathname === "/api/teams/chats") {
         await answer(res, async () => ({ me: connection.user?.name ?? null, chats: await teamsApi.listChats(url.searchParams.get("query") ?? "") }));
         return true;

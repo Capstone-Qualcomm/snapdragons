@@ -94,7 +94,7 @@ export function apiPath(value: unknown, base: string, rule: ApiRule): { path: st
 // or over API_ANSWER_MAX), in words the agent can act on. The body is read no further than the limit.
 export async function apiAnswer(response: Response, title: string): Promise<{ data: unknown } | { status: number; error: string }> {
   const type = response.headers.get("content-type") ?? "";
-  const tooLarge = { status: 502, error: `${title}'s answer is over 1 MB, too large to pass on: ask for fewer fields or a smaller page.` };
+  const tooLarge = { status: 502, error: `${title}${title.endsWith("s") ? "'" : "'s"} answer is over 1 MB, too large to pass on: ask for fewer fields or a smaller page.` };
   if (!/^application\/([\w.+-]+\+)?json\b/i.test(type.trim())) {
     await response.body?.cancel().catch(() => {});
     return { status: 502, error: `${title} answered with something other than JSON (${type.split(";")[0] || "no type"}), which cannot be passed on: ask for a JSON resource.` };

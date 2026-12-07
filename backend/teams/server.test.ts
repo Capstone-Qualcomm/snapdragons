@@ -532,3 +532,67 @@ test("answers 401 with the reconnect words when Microsoft refuses to refresh the
   assert.deepEqual([write.status, (await write.json()).error], [401, "Teams authorization expired. Reconnect Teams."]);
   assert.deepEqual(sentToTeams, []);
 });
+
+const apiRead = (path: string) => `/api/teams/api?${new URLSearchParams({ path })}`;
+
+test("reads a chat's members from Graph with a GET and passes Graph's JSON back", async () => {
+  const members = { "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#x", "@odata.count": 2, value: [{ displayName: "Ana" }, { displayName: "Sam Tester" }] };
+  const asked: Array<[string, string]> = [];
+  const graph = fakeMicrosoft((url, init) => {
+    if (!url.pathname.endsWith("/members")) return undefined;
+    asked.push([init?.method ?? "GET", url.href]);
+    return Response.json(members);
+  });
+  const base = await startServer(graph.fetchImpl);
+  await connectTeams(base);
+  // A chat id as Graph gives it, @ and all, and the same id encoded.
+  const response = await fetch(base + apiRead("/v1.0/chats/19:abc@thread.v2/members?$select=displayName"));
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { answer: members });
+  assert.equal((await fetch(base + apiRead("/v1.0/chats/19%3Aabc%40thread.v2/members"))).status, 200);
+  assert.deepEqual(asked, [["GET", "https://graph.microsoft.com/v1.0/chats/19:abc@thread.v2/members?$select=displayName"], ["GET", "https://graph.microsoft.com/v1.0/chats/19%3Aabc%40thread.v2/members"]]);
+});
+
+test("refuses a Graph path outside /v1.0/me and /v1.0/chats, the billed export, or one that could leave Graph, without asking Graph", async () => {
+  let asked = 0;
+  const graph = fakeMicrosoft((url) => {
+    if (url.pathname !== "/v1.0/me") asked += 1;
+    return Response.json({});
+  });
+  const base = await startServer(graph.fetchImpl);
+  await connectTeams(base);
+  asked = 0;
+  const refused: Array<[string, RegExp]> = [
+    ["/v1.0/teams/t1/channels", /Only paths under \/v1\.0\/me\/ or \/v1\.0\/chats\//],
+    ["/v1.0/chats", /Only paths under/],
+    ["/v1.0/me/chats/getAllMessages", /billed export/],
+    ["/v1.0/chats/getAllMessages", /billed export/],
+    ["//user@graph.microsoft.com/v1.0/me", /not a full address/],
+    ["/v1.0/chats/x/../../users", /must not contain \.\./],
+    ["//graph.microsoft.com.evil.example/v1.0/me", /not a full address/],
+  ];
+  for (const [path, words] of refused) {
+    const response = await fetch(base + apiRead(path));
+    assert.equal(response.status, 400, path);
+    assert.match((await response.json()).error, words, path);
+  }
+  assert.equal(asked, 0);
+});
+
+test("Graph's refusal of a Teams read comes back in its words; a failure is 502; a huge answer is not passed on", async () => {
+  let answer = Response.json({ error: { message: "Missing scope permissions on the request." } }, { status: 403 });
+  const graph = fakeMicrosoft((url) => (url.pathname.startsWith("/v1.0/me/joinedTeams") ? answer : undefined));
+  const base = await startServer(graph.fetchImpl);
+  await connectTeams(base);
+  const read = async () => {
+    const response = await fetch(base + apiRead("/v1.0/me/joinedTeams"));
+    return [response.status, (await response.json()).error];
+  };
+
+  assert.deepEqual(await read(), [403, "Teams refused to read that (HTTP 403): Missing scope permissions on the request."]);
+  answer = new Response("busy", { status: 503 });
+  assert.equal((await read())[0], 502);
+  answer = Response.json({ value: "x".repeat(1024 * 1024) });
+  assert.deepEqual(await read(), [502, "Teams' answer is over 1 MB, too large to pass on: ask for fewer fields or a smaller page."]);
+});

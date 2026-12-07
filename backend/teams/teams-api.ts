@@ -1,3 +1,5 @@
+import { apiAnswer, apiPath } from "../source-server.mts";
+import type { ApiRule } from "../source-server.mts";
 import type { TeamsConnection } from "./teams-auth.ts";
 
 export type TeamsMessage = {
@@ -50,6 +52,13 @@ type GraphChatMessage = {
 
 type TeamsApiOptions = { teamsConnection: TeamsConnection; fetchImpl?: typeof fetch; getAccessToken: () => Promise<string> };
 const graphOrigin = "https://graph.microsoft.com";
+// What an agent's last-resort read may ask Graph for: the person's own data under /v1.0/me and the
+// chats under /v1.0/chats, where every GET is a read. getAllMessages is refused: it is a metered
+// export API Graph bills for, and a delegated token cannot use it anyway.
+const readable: ApiRule = (path) => {
+  if (!(path === "/v1.0/me" || path.startsWith("/v1.0/me/") || path.startsWith("/v1.0/chats/"))) return "Only paths under /v1.0/me/ or /v1.0/chats/ can be read, like /v1.0/me/chats.";
+  return /getAllMessages/i.test(path) ? "getAllMessages is a billed export API, so it is not used here: read one chat's messages instead." : null;
+};
 // Chat ids look like 19:abc@thread.v2 or 19:a_b@unq.gbl.spaces.
 const chatIdShape = /^19:[\w.@-]{1,250}$/;
 
@@ -72,7 +81,9 @@ const searchSize = 25;
 
 export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, getAccessToken }: TeamsApiOptions) {
   // Every call to Microsoft Graph. doing names the call in the error, like "send this message".
-  async function graph(url: URL, doing: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
+  // read, when given, reads a successful answer in place of reading it whole as JSON, and the result
+  // is what it gave, under "answer".
+  async function graph(url: URL, doing: string, body?: Record<string, unknown>, read?: (response: Response) => Promise<unknown>): Promise<Record<string, unknown>> {
     if (url.origin !== graphOrigin) throw new TeamsError("Microsoft Graph returned an unexpected page URL.", 502);
     const accessToken = await getAccessToken();
     let response: Response;
@@ -83,6 +94,7 @@ export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, 
     } catch {
       throw new TeamsError(`Teams could not be reached to ${doing}. Please try again.`, 502);
     }
+    if (read && response.ok) return { answer: await read(response) };
     const result = await response.json().catch(() => null) as Record<string, unknown> | null;
     if (response.status === 401) throw new TeamsError("Teams authorization expired. Reconnect Teams.", 401);
     if (response.status >= 400 && response.status < 500) {
@@ -278,7 +290,21 @@ export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, 
     };
   }
 
-  return { getMessages, sendMessage, listChats, readChat, searchMessages };
+  // Anything else in the person's chats: a GET of one path under /v1.0/me or /v1.0/chats in Microsoft
+  // Graph, checked first, and Graph's JSON answer as it is, or its refusal in its own words.
+  async function read(path: unknown): Promise<{ answer: unknown }> {
+    if (!teamsConnection.connected) throw new Error("Teams is not connected. Connect Teams.");
+    const checked = apiPath(path, graphOrigin, readable);
+    if ("error" in checked) throw new TeamsError(checked.error, 400);
+    const result = await graph(new URL(checked.path, graphOrigin), "read that", undefined, async (response) => {
+      const answer = await apiAnswer(response, "Teams");
+      if ("error" in answer) throw new TeamsError(answer.error, answer.status);
+      return answer.data;
+    });
+    return { answer: result.answer };
+  }
+
+  return { read, getMessages, sendMessage, listChats, readChat, searchMessages };
 }
 
 // The chat's link in Teams: the one Graph gave, or the documented deep link for the chat.
