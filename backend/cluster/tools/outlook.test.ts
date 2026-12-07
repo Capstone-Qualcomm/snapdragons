@@ -165,3 +165,25 @@ test("outlook.search and outlook.recent say when Outlook has more than the 50 th
   const all = await run("outlook.recent", { folder: "inbox" }, 200, { messages: [found], more: false, me });
   assert.equal(all.text.split("\n")[1].startsWith("AAMkAGI2= |"), true);
 });
+
+test("outlook.api shows a folder's unread count without Graph's metadata, and Graph's refusal in its words", async () => {
+  const path = "/v1.0/me/mailFolders?$select=displayName,unreadItemCount&$top=50";
+  const folders = { "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#x", value: [{ id: "AAMkInbox", displayName: "Inbox", unreadItemCount: 7 }, { id: "AAMkArchive", displayName: "Archive", unreadItemCount: 0 }], "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/mailFolders?$skip=50" };
+  const result = await run("outlook.api", { path }, 200, { answer: folders });
+  assert.deepEqual(result.seen.map((seen) => seen.path), [`/api/outlook/api?${new URLSearchParams({ path })}`]);
+  assert.equal(result.text, "value:\n  - id: AAMkInbox\n    displayName: Inbox\n    unreadItemCount: 7\n  - id: AAMkArchive\n    displayName: Archive\n    unreadItemCount: 0\n@odata.nextLink: https://graph.microsoft.com/v1.0/me/mailFolders?$skip=50");
+  assert.equal((await run("outlook.api", { path: "/v1.0/me/messages?$top=5" }, 200, { answer: { value: [] } })).text, "The answer is empty.");
+  const refused = await run("outlook.api", { path: "/v1.0/me/events" }, 403, { error: "Outlook refused to read that: Access is denied." });
+  assert.deepEqual({ ok: refused.ok, text: refused.text }, { ok: false, text: "Outlook refused to read that: Access is denied." });
+});
+
+test("outlook.api takes Graph's next-page link as it is, and no address on another host", async () => {
+  const next = "https://graph.microsoft.com/v1.0/me/mailFolders?$top=50&$skip=50";
+  const result = await run("outlook.api", { path: next }, 200, { answer: { value: [{ displayName: "Archive" }] } });
+  assert.deepEqual(result.seen.map((seen) => seen.path), [`/api/outlook/api?${new URLSearchParams({ path: "/v1.0/me/mailFolders?$top=50&$skip=50" })}`]);
+  assert.equal(result.text, "value:\n  - displayName: Archive");
+  for (const path of ["https://evil.example/v1.0/me/messages", "https://graph.microsoft.com.evil.example/v1.0/me"]) {
+    const refused = await run("outlook.api", { path }, 200, { answer: {} });
+    assert.deepEqual({ ok: refused.ok, seen: refused.seen.length }, { ok: false, seen: 0 }, path);
+  }
+});

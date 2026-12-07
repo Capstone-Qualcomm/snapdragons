@@ -1,4 +1,4 @@
-import { call, entries, given, listed, linkIn, listIn, moreThan, NARROW, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, timeIn, when, withLink } from "./shared.ts";
+import { apiTool, call, entries, given, listed, linkIn, listIn, moreThan, NARROW, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, timeIn, when, withLink } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 const OUTLOOK_ID = /^[A-Za-z0-9+/=_-]{1,400}$/;
@@ -126,6 +126,13 @@ export const OUTLOOK_TOOLS: Tool[] = [
         return `${message.id} | from ${person(message.from, message.fromAddress)}, ${when(message.receivedAt)}, "${snip(message.subject, 200)}"${withLink(message.url)}:${sent ? `\n  ${sent}` : ""}\n  ${oneLine(message.content)}`;
       }, "emails in that conversation"), args.skip);
     },
+  }),
+  apiTool({
+    source: "outlook",
+    api: "Graph mailbox (/v1.0/me/...)",
+    small: "$select=, $top=",
+    examples: ["/v1.0/me/mailFolders?$select=displayName,unreadItemCount", "/v1.0/me/messages/AAMkAGI2=/attachments?$select=name,size"],
+    base: /^https:\/\/graph\.microsoft\.com(?=\/)/,
   }),
   {
     name: "outlook.reply",

@@ -176,6 +176,13 @@ const READS: Array<{ tool: string; args: Record<string, Json>; path: string; ans
     text: "1 emails in that conversation:\nAAMk/AGI2= | from Lee Chen, 2026-11-29 07:00 UTC, \"Budget for Q1\":\n  Can you send the numbers by Friday?",
   },
   {
+    tool: "outlook.api",
+    args: { path: "/v1.0/me/mailFolders/inbox?$select=displayName,unreadItemCount" },
+    path: "/api/outlook/api?path=%2Fv1.0%2Fme%2FmailFolders%2Finbox%3F%24select%3DdisplayName%2CunreadItemCount",
+    answer: { answer: { "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#x", "@odata.etag": "W/\"CQ\"", id: "AAMkInbox", displayName: "Inbox", unreadItemCount: 7 } },
+    text: "id: AAMkInbox\ndisplayName: Inbox\nunreadItemCount: 7",
+  },
+  {
     tool: "teams.messages",
     args: {},
     path: "/api/teams/messages",
@@ -596,6 +603,7 @@ const TEXTS: Array<{ tool: string; args: Record<string, Json>; answer: unknown; 
   apiLong("jira.api", "/rest/api/3/issue/APP-12/changelog"),
   apiLong("github.api", "/repos/acme/api/pulls/42/commits"),
   apiLong("slack.api", "/conversations.history?channel=C0123ABC&limit=200"),
+  apiLong("outlook.api", "/v1.0/me/messages?$select=subject&$top=100"),
 ];
 
 test("every read whose result can be long takes skip, and is in a paging test below", () => {
