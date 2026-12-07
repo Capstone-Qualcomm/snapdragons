@@ -20,7 +20,7 @@ Notion asks the user to choose which pages to share with the integration. The OA
 The first sync searches shared page titles and returns each page's title, last edit time, and URL. It does not load page contents. Search results may not be a complete inventory and can take time to reflect newly shared pages; refresh the report after sharing pages.
 
 - `GET /api/notion/pages` returns the shared page metadata shown in Documents.
-- `GET /api/notion/pages/{id}/content` reads a shared page's text on demand for Assistant actions.
+- `GET /api/notion/pages/{id}/content` reads a shared page on demand for Assistant actions and agent jobs: its parent, its properties as `name: value` lines, and its blocks as text (headings marked with `#`, list items, to-dos with `[x]` or `[ ]`, links with their address, child pages and databases with their ids), up to 50,000 characters and five levels deep. Notion refuses a page that is not shared.
 
 See [Notion's authorization guide](https://developers.notion.com/guides/authorization/overview) for OAuth setup and token handling details.
 The sync uses [Notion's Search API](https://developers.notion.com/reference/post-search), with pagination and the `2026-03-11` API version.

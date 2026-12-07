@@ -1,10 +1,22 @@
+import type { ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import type { NotionConnection } from "./notion-auth.ts";
 import { createNotionAuth } from "./notion-auth.ts";
-import { createNotionApi } from "./notion-api.ts";
+import { createNotionApi, NotionError } from "./notion-api.ts";
 import { createSourceActivity } from "../source-activity.mts";
 import { createSessions } from "../sessions.mts";
 import { createSourceServer, send } from "../source-server.mts";
+
+// A route's result, or its failure with the status Notion's answer calls for.
+async function answer(res: ServerResponse, status: number, work: () => Promise<unknown>): Promise<void> {
+  try {
+    send(res, status, await work());
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Notion could not do that.";
+    const failed = error instanceof NotionError ? error.status : message.includes("Reconnect") || message.includes("not connected") ? 401 : 502;
+    send(res, failed, { error: message });
+  }
+}
 
 type ServerOptions = {
   port?: number;
@@ -59,23 +71,18 @@ export function createNotionServer(options: ServerOptions = {}) {
     // Search returns only page metadata; page contents stay out of this source list.
     items: "pages",
     loadItems: ({ notionApi }) => notionApi.getPages(),
-    async routes(_req, res, url, { auth, notionApi }) {
-      if (_req.method === "GET" && url.pathname === "/auth/notion/start") {
+    async routes(req, res, url, { auth, notionApi }) {
+      if (req.method === "GET" && url.pathname === "/auth/notion/start") {
         auth.start(res);
         return true;
       }
-      if (_req.method === "GET" && url.pathname === "/auth/notion/callback") {
+      if (req.method === "GET" && url.pathname === "/auth/notion/callback") {
         await auth.handleCallback(url, res);
         return true;
       }
-      const contentPath = _req.method === "GET" && url.pathname.match(/^\/api\/notion\/pages\/([^/]+)\/content$/);
+      const contentPath = req.method === "GET" && url.pathname.match(/^\/api\/notion\/pages\/([^/]+)\/content$/);
       if (contentPath) {
-        try {
-          send(res, 200, await notionApi.getPageContent(decodeURIComponent(contentPath[1])));
-        } catch (error) {
-          const message = error instanceof Error ? error.message : "Could not read the Notion page.";
-          send(res, message.includes("not connected") || message.includes("Reconnect") ? 401 : 502, { error: message });
-        }
+        await answer(res, 200, () => notionApi.getPageContent(contentPath[1]));
         return true;
       }
       return false;
