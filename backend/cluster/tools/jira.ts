@@ -123,7 +123,7 @@ export const JIRA_TOOLS: Tool[] = [
     name: "jira.my_issues",
     source: "jira",
     write: false,
-    description: "Your open Jira issues (assigned to you, not done), most recently updated first: key, status, type, story points, priority, summary, assignee, reporter, sprint, labels, parent, due date, last update, link and the start of the description. Use a key (like APP-12) with jira.issue to read one whole, or with jira.transitions or jira.update_issue. For anything else in Jira, use jira.search.",
+    description: "Your open Jira issues (assigned to you, not done), most recently updated first, each with its fields, link and the start of its description. Use a key (like APP-12) with jira.issue, jira.transitions or jira.update_issue. For anything else in Jira, use jira.search.",
     params: {},
     required: [],
     async run(args, ctx) {
@@ -160,11 +160,7 @@ export const JIRA_TOOLS: Tool[] = [
     name: "jira.search",
     source: "jira",
     write: false,
-    description: [
-      "Search Jira with JQL, Jira's query language, for any issues you can see, not only yours. Returns the first 100 matches, each with key, status, type, story points, priority, summary, assignee (with account id), reporter, sprint, labels, parent, due date, last update and link.",
-      "Examples: what someone is working on: assignee = \"<accountId from jira.people>\" AND statusCategory != Done; your own: assignee = currentUser(); a project's open work: project = APP AND statusCategory != Done ORDER BY priority DESC; the current sprint: sprint in openSprints() AND project = APP; by text: text ~ \"login\"; done this week: statusCategory = Done AND resolved >= -7d ORDER BY resolved DESC.",
-      "If Jira cannot run the query, its own error is returned: fix the query and search again. Read one issue whole (description, comments, links) with jira.issue. It cannot see boards or sprint details beyond sprint names.",
-    ].join(" "),
+    description: "Search Jira with JQL for any issues you can see, not only yours: the first 100 matches. Examples: someone's work: assignee = \"<accountId from jira.people>\" AND statusCategory != Done; yours: assignee = currentUser(); a project's open work: project = APP AND statusCategory != Done ORDER BY priority DESC; this sprint: sprint in openSprints() AND project = APP; by text: text ~ \"login\"; done this week: statusCategory = Done AND resolved >= -7d. On a JQL error, fix the query and search again. Read one whole with jira.issue. It cannot see boards.",
     params: { jql: { type: "string", description: "A JQL query, like project = APP AND statusCategory != Done ORDER BY updated DESC." } },
     required: ["jql"],
     check: queryWithin("jql", "search"),
@@ -178,7 +174,7 @@ export const JIRA_TOOLS: Tool[] = [
     name: "jira.issue",
     source: "jira",
     write: false,
-    description: "One Jira issue whole, any you can see: its fields and link, the full description, subtasks, linked issues, attachment names (not their contents) and the newest 100 comments with who wrote them and when. key is an issue key from jira.search or jira.my_issues, or the issue's link.",
+    description: "One Jira issue whole, any you can see: its fields and link, the full description, subtasks, linked issues, attachment names (not their contents) and the newest 100 comments with who wrote them and when.",
     params: { key: { type: "string", description: KEY_OR_URL } },
     required: ["key"],
     async run(args, ctx) {
@@ -208,7 +204,7 @@ export const JIRA_TOOLS: Tool[] = [
     name: "jira.update_issue",
     source: "jira",
     write: true,
-    description: "Change a Jira issue: move it with a transitionId from jira.transitions, rename it, assign or unassign it, set its priority, labels, due date or story points (1, 2, 3, 5, 8, 13 or 21), or replace its description. To remove the estimate, send storyPointEstimate as null; null for assignee unassigns it, and for dueDate removes the due date. Give the key and at least one change.",
+    description: "Change a Jira issue: move it with a transitionId from jira.transitions, rename it, assign or unassign it, set its priority, labels, due date or story points, or replace its description. Give the key and at least one change.",
     params: {
       key: { type: "string", description: KEY_OR_URL },
       transitionId: { type: "string", description: "A transitionId from jira.transitions for this issue." },
@@ -280,7 +276,7 @@ export const JIRA_TOOLS: Tool[] = [
     name: "jira.comment",
     source: "jira",
     write: true,
-    description: "Comment on a Jira issue, as plain text; each line becomes a paragraph. key is an issue key from jira.search or jira.my_issues, or the issue's link.",
+    description: "Comment on a Jira issue, as plain text; each line becomes a paragraph.",
     params: {
       key: { type: "string", description: KEY_OR_URL },
       body: { type: "string", description: "The comment, as plain text." },

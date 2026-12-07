@@ -78,7 +78,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     name: "outlook.search",
     source: "outlook",
     write: false,
-    description: "Search all of your Outlook mail, every folder, read or not, any date, with Outlook's own search language. Words alone match the sender, subject and text; narrow with from:, to:, cc:, subject:, body:, attachment:, hasAttachments:true, received>=2026-11-01, and AND / OR. Examples: from:lee deadline | subject:\"project update\" | hasAttachments:true from:dana | invoice OR receipt. Gives the newest 50 matches by when they were sent, each with id, sender, recipients, when, read or not, attachments, subject, link and the start of its text. Use an id with outlook.thread to read the whole conversation. It cannot see calendar events or contacts. For the newest mail in one folder by date, use outlook.recent.",
+    description: "Search all your Outlook mail, every folder and date, with Outlook's search language. Words match the sender, subject and text; narrow with from:, to:, cc:, subject:, body:, attachment:, hasAttachments:true, received>=2026-11-01, AND, OR. Examples: from:lee deadline | subject:\"project update\" | invoice OR receipt. Gives the newest 50 matches. Read one's conversation with outlook.thread. No calendar events or contacts. For a folder's newest mail by date, use outlook.recent.",
     params: { query: { type: "string", description: "What to search for, in Outlook's search language, like from:lee subject:\"q3 plan\"." } },
     required: ["query"],
     check: queryWithin("query", "search"),
@@ -92,7 +92,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     name: "outlook.recent",
     source: "outlook",
     write: false,
-    description: "The newest 50 emails in one Outlook folder, newest first, optionally only those received since a date or time: for questions like \"what came in this week\" or \"what did I send yesterday\". Each has id, sender, recipients, when, read or not, attachments, subject, link and the start of its text. Use an id with outlook.thread to read the whole conversation. To find mail by who or what, use outlook.search.",
+    description: "The newest 50 emails in one Outlook folder, newest first, optionally only those received since a date or time: for questions like \"what came in this week\" or \"what did I send yesterday\". Read one's conversation with outlook.thread. To find mail by who or what, use outlook.search.",
     params: {
       folder: { type: "string", description: "inbox, sentitems (Sent Items), archive, deleteditems (Deleted Items) or junkemail (Junk Email).", enum: Object.keys(FOLDERS) },
       since: { type: "string", description: "Only mail received since then: a date like 2026-12-01 (from midnight UTC) or a time like 2026-12-01T09:00:00Z. Leave out for the newest mail." },
@@ -111,7 +111,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     name: "outlook.thread",
     source: "outlook",
     write: false,
-    description: "The whole email conversation a message belongs to, oldest first, from any folder: each email's id, sender, time, subject, who it went to and was copied to, the names of its attachments, its link and its text. id is an email id from another Outlook tool, or the email's Outlook link. Use an email's id from here with outlook.reply to answer that one. It cannot open the attachments themselves.",
+    description: "The whole email conversation a message belongs to, oldest first, from any folder: each email's id, sender, time, subject, who it went to and was copied to, the names of its attachments, its link and its text. Use an email's id from here with outlook.reply to answer that one. It cannot open the attachments themselves.",
     params: { id: { type: "string", description: ID_HELP } },
     required: ["id"],
     async run(args, ctx) {
@@ -131,7 +131,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     name: "outlook.reply",
     source: "outlook",
     write: true,
-    description: "Reply to an email, and mark it read. It goes to the sender only, or to the sender and everyone else on the email with replyAll. id is an email id from another Outlook tool, or the email's Outlook link.",
+    description: "Reply to an email, and mark it read. It goes to the sender only, or to the sender and everyone else on the email with replyAll.",
     params: {
       id: { type: "string", description: ID_HELP },
       comment: { type: "string", description: "The reply's text." },
@@ -174,7 +174,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     name: "outlook.forward",
     source: "outlook",
     write: true,
-    description: "Forward an email, with an optional comment above it. id is an email id from another Outlook tool, or the email's Outlook link. The forward is saved in Sent Items.",
+    description: "Forward an email, with an optional comment above it. The forward is saved in Sent Items.",
     params: {
       id: { type: "string", description: ID_HELP },
       to: { type: "strings", description: ADDRESSES_HELP },
@@ -193,7 +193,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     name: "outlook.delete",
     source: "outlook",
     write: true,
-    description: "Delete an email: Outlook moves it to Deleted Items, where it can still be restored. id is an email id from another Outlook tool, or the email's Outlook link.",
+    description: "Delete an email: Outlook moves it to Deleted Items, where it can still be restored.",
     params: { id: { type: "string", description: ID_HELP } },
     required: ["id"],
     async run(args, ctx) {
@@ -205,7 +205,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     name: "outlook.mark",
     source: "outlook",
     write: true,
-    description: "Mark an email read or unread, flag it or clear its flag, or both. Give the id and at least one of read and flagged. id is an email id from another Outlook tool, or the email's Outlook link.",
+    description: "Mark an email read or unread, flag it or clear its flag, or both. Give the id and at least one of read and flagged.",
     params: {
       id: { type: "string", description: ID_HELP },
       read: { type: "boolean", description: "true to mark it read, false to mark it unread." },
@@ -228,7 +228,7 @@ export const OUTLOOK_TOOLS: Tool[] = [
     name: "outlook.move",
     source: "outlook",
     write: true,
-    description: "Move an email to Archive, or back to the Inbox. Outlook gives a moved email a new id, which the outcome says. id is an email id from another Outlook tool, or the email's Outlook link.",
+    description: "Move an email to Archive, or back to the Inbox. Outlook gives a moved email a new id, which the outcome says.",
     params: {
       id: { type: "string", description: ID_HELP },
       folder: { type: "string", description: "archive, or inbox to move it back.", enum: MOVE_TO },

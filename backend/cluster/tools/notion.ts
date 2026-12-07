@@ -41,8 +41,8 @@ export const NOTION_TOOLS: Tool[] = [
     name: "notion.search",
     source: "notion",
     write: false,
-    description: "Find Notion pages and databases shared with this app by words in their titles, like \"roadmap\", \"Q3 planning\" or \"meeting notes\": each one's id, whether it is a page or a database, title, last edit, where it is (\"page <id>\", \"database <id>\" or \"workspace\") and link. Notion matches titles only, not the text inside pages, so open a page with notion.page to read it, and a database with notion.rows to see its rows. Leave query out for the most recently edited. Gives Notion's first 100 matches. It cannot see pages that were not shared with this app.",
-    params: { query: { type: "string", description: "Words from the title, like \"roadmap\". Leave out for the most recently edited." } },
+    description: "Find Notion pages and databases shared with this app by words in their titles, like \"roadmap\" or \"Q3 planning\": each one's id, kind, title, last edit, where it is and link. It matches titles only, not page text: read a page with notion.page and a database's rows with notion.rows. Leave query out for the most recently edited. Gives Notion's first 100. It cannot see pages not shared with this app.",
+    params: { query: { type: "string", description: "Words from the title, like \"roadmap\"." } },
     required: [],
     check: queryWithin("query", "words", false),
     async run(args, ctx) {

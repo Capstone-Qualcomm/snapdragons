@@ -34,8 +34,8 @@ type Repository = { fullName: string; private: boolean; archived: boolean; descr
 
 // Which issue or pull request a tool is given: repository and number, or repository alone as its link.
 const itemParams = {
-  repository: { type: "string", description: "The repository as owner/name, like acme/api in acme/api#7; or, with no number, the item's github.com link." },
-  number: { type: "number", description: "The issue or pull request number, like the 7 in acme/api#7." },
+  repository: { type: "string", description: "owner/name, like acme/api, with number; or, with no number, the issue or pull request's github.com link." },
+  number: { type: "number", description: "The issue or pull request number, like the 7 in acme/api#7, from github.search or github.my_issues." },
 } as const;
 
 // The item's backend path and its name, like acme/api#7, or why the arguments do not name one.
@@ -158,7 +158,7 @@ export const GITHUB_TOOLS: Tool[] = [
     name: "github.search",
     source: "github",
     write: false,
-    description: "Search GitHub issues or pull requests in the repositories this app can see, with GitHub's own search syntax. A query must include is:issue or is:pr: GitHub does not mix the two for this app, so search twice for both. Examples: \"is:pr is:open review-requested:@me\", \"is:pr author:@me\", \"is:issue is:open assignee:octocat repo:acme/api\", \"is:pr is:merged merged:>=2026-12-01 repo:acme/api\", \"is:issue login crash in:title\". @me is you; add sort:updated-desc for the latest first, otherwise best match comes first. Gives the first 100 matches, each as owner/name#number with its kind and state (open, closed or merged), title, author, assignees, labels, comment count, last update and link. Use repository and number with github.item to read one whole, or github.comment. It cannot search code, commits or files.",
+    description: "Search GitHub issues or pull requests with GitHub's search syntax. It searches all of public GitHub as well as what you can see, so always narrow it with repo:owner/name, org:, author:@me, involves:@me or review-requested:@me. Include is:issue or is:pr; search twice for both. Examples: \"is:pr is:open review-requested:@me\", \"is:issue is:open assignee:octocat repo:acme/api\", \"is:pr is:merged merged:>=2026-12-01 repo:acme/api\". Add sort:updated-desc for the latest first. Gives the first 100. Read one with github.item. It cannot search code, commits or files.",
     params: { query: { type: "string", description: "A GitHub issue or pull request search, like is:pr is:open author:@me repo:acme/api." } },
     required: ["query"],
     check: queryWithin("query", "search"),
@@ -178,7 +178,7 @@ export const GITHUB_TOOLS: Tool[] = [
     name: "github.item",
     source: "github",
     write: false,
-    description: "Read one GitHub issue or pull request whole: title, state, author, dates, assignees, labels, milestone, description and comments. For a pull request also its branches, whether and when it was merged, draft, requested reviewers, reviews and changed files (names and line counts, not the changes). Comments, reviews and files are each the first 100. Give repository and number (from github.search or github.my_issues), or just repository as the item's github.com link.",
+    description: "One GitHub issue or pull request whole: its fields, description and comments, and for a pull request its branches, merge state, requested reviewers, reviews and changed files (names and line counts, not the changes). The first 100 comments, reviews and files.",
     params: itemParams,
     required: ["repository"],
     async run(args, ctx) {
@@ -190,7 +190,7 @@ export const GITHUB_TOOLS: Tool[] = [
     name: "github.repos",
     source: "github",
     write: false,
-    description: "The GitHub repositories this app can reach, most recently pushed first: each as owner/name with whether it is private or archived, its default branch, last push, link and description. Use owner/name with github.search (repo:owner/name), github.item or github.comment. Repositories the app is not installed on are not listed: public ones can still be read by name, but nothing can be changed there.",
+    description: "The GitHub repositories this app is installed on, most recently pushed first, each with its link. Use owner/name with github.search (repo:owner/name), github.item or github.comment. Repositories the app is not installed on are not listed: public ones can still be read by name, but nothing can be changed there.",
     params: {},
     required: [],
     async run(args, ctx) {
@@ -212,7 +212,7 @@ export const GITHUB_TOOLS: Tool[] = [
     name: "github.comment",
     source: "github",
     write: true,
-    description: "Comment on a GitHub issue or pull request. Give repository and number (from github.search, github.item or github.my_issues), or just repository as the item's github.com link.",
+    description: "Comment on a GitHub issue or pull request, in Markdown.",
     params: { ...itemParams, body: { type: "string", description: "The comment, in Markdown." } },
     required: ["repository", "body"],
     check: (args) => {
@@ -247,7 +247,7 @@ export const GITHUB_TOOLS: Tool[] = [
     name: "github.update_issue",
     source: "github",
     write: true,
-    description: "Change a GitHub issue: close or reopen it, or replace its title, description, labels or assignees. Only what you give changes. Give repository and number (from github.search, github.item or github.my_issues), or just repository as the issue's github.com link; and at least one change. GitHub says whether this app may change a pull request this way; it cannot merge one.",
+    description: "Change a GitHub issue: close or reopen it, or replace its title, description, labels or assignees. Only what you give changes; give at least one change. GitHub says whether this app may change a pull request this way; it cannot merge one.",
     params: { ...itemParams, state: { type: "string", description: "open or closed.", enum: ["open", "closed"] }, ...issueFieldParams },
     required: ["repository"],
     check: (args) => {

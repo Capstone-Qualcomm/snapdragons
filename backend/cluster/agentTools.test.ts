@@ -575,7 +575,7 @@ test("every read whose result can be long takes skip, and is in a paging test be
     assert.equal(tool.write, false);
     assert.equal(tool.params.skip.type, "number");
     assert.ok(!tool.required.includes("skip"), tool.name);
-    assert.ok(tool.description.endsWith("Long results are given a part at a time; the last line says how to read on."), tool.name);
+    assert.ok(tool.description.endsWith("Long results come in parts: the last line says how to read on."), tool.name);
   }
   assert.match(TOOLS.find((tool) => tool.name === "notion.page")!.params.skip.description, /^How many characters to skip/);
   assert.match(TOOLS.find((tool) => tool.name === "notion.pages")!.params.skip.description, /^How many items to skip/);
@@ -778,7 +778,7 @@ test("jira.update_issue removes an estimate with null, as the Today page's edito
 
   // The model is told how to remove one.
   const [spec] = specsFor(["jira.update_issue"]);
-  assert.match(spec.description, /To remove the estimate, send storyPointEstimate as null/);
+  assert.match(spec.params.storyPointEstimate.description, /null to remove the estimate/);
 
   // A board lets the proposal through; other values off the scale or of the wrong type are still refused.
   const options = { manifest: specsFor(["jira.update_issue"]), child: false, toolsAllowed: ["jira.update_issue"], stepsLeft: 7, turnsSpare: 40 };

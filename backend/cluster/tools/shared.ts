@@ -183,8 +183,8 @@ const partLineRoom = (unit: Unit, total: number) => partLine(unit, total, total,
 export function paged(unit: Unit, tool: Tool): Tool {
   return {
     ...tool,
-    description: `${tool.description} Long results are given a part at a time; the last line says how to read on.`,
-    params: { ...tool.params, skip: { type: "number", description: `How many ${unit} to skip, to read on from where the last result stopped. Leave out for the start.` } },
+    description: `${tool.description} Long results come in parts: the last line says how to read on.`,
+    params: { ...tool.params, skip: { type: "number", description: `How many ${unit} to skip, as the last result's last line says. Leave out for the start.` } },
     run(args, ctx) {
       const skip = args.skip ?? 0;
       if (!Number.isInteger(skip) || (skip as number) < 0 || (skip as number) > SKIP_MAX[unit]) throw new Error(`skip must be a whole number from 0 to ${count(SKIP_MAX[unit])}.`);
