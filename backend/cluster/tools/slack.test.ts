@@ -76,3 +76,39 @@ test("slack.thread takes only a Slack message id or a Slack message link", async
   }
   assert.deepEqual(source.seen, []);
 });
+
+test("slack.history reads a conversation between two times, and says how to read further back", async () => {
+  const source = await slack({ more: true, messages: [post("C1:1796000000.000300", "Sam", "second", 4), post("C1:1796000000.000100", "Maya", "first")] });
+  const result = await source.run("slack.history", { conversation: "C1", before: "2026-12-02", after: "2026-11-30T12:00:00Z" });
+  assert.deepEqual(source.seen.map((seen) => seen.path), ["/api/slack/conversations/C1/messages?before=1796169600&after=1796040000"]);
+  assert.deepEqual(result, { ok: true, text: [
+    `There are older messages: call again with before ${SENT} to read them.`,
+    "2 messages in C1:",
+    "C1:1796000000.000300 | Sam | 2026-12-01 09:30 UTC | second | 4 replies",
+    "C1:1796000000.000100 | Maya | 2026-12-01 09:30 UTC | first",
+  ].join("\n") });
+});
+
+test("slack.history takes a conversation id, a message id in it, or its Slack link", async () => {
+  const source = await slack({ more: false, messages: [] });
+  for (const conversation of ["D0123ABC", "D0123ABC:1796000000.000100", "https://x.slack.com/archives/D0123ABC", "https://x.slack.com/archives/D0123ABC/p1796000000000100"]) {
+    assert.deepEqual(await source.run("slack.history", { conversation }), { ok: true, text: "No messages in D0123ABC." }, conversation);
+  }
+  assert.ok(source.seen.every((seen) => seen.path === "/api/slack/conversations/D0123ABC/messages"));
+});
+
+test("slack.history refuses a conversation or time Slack would not take, without asking Slack", async () => {
+  const source = await slack({ messages: [] });
+  const cases: Array<[Record<string, Json>, RegExp]> = [
+    [{ conversation: "#dev" }, /conversation must be a Slack conversation id/],
+    [{ conversation: "C1/../../people" }, /conversation must be a Slack conversation id/],
+    [{ conversation: "C1", before: "yesterday" }, /before must be a date or time like 2026-12-01/],
+    [{ conversation: "C1", after: "2026-13-45" }, /after must be a date or time/],
+  ];
+  for (const [args, error] of cases) {
+    const result = await source.run("slack.history", args);
+    assert.equal(result.ok, false);
+    assert.match(result.text, error);
+  }
+  assert.deepEqual(source.seen, []);
+});

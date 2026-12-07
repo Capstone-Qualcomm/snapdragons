@@ -2,20 +2,36 @@ import { call, chatLine, count, entries, listed, listIn, oneLine, paged, part, p
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const SLACK_ID = /^[A-Z0-9]{2,20}:\d{1,12}\.\d{1,8}$/;
+const CONVERSATION_ID = /^[A-Z0-9]{2,20}$/;
 const MESSAGE_ID_HELP = "a Slack message id like C0123ABC:1712345678.000100, or the message's Slack link";
 
-// A Slack link as the id the tools take: https://<team>.slack.com/archives/C0123ABC/p1712345678000100
-// is the message C0123ABC:1712345678.000100. Anything else is given back as it is, for the id's own
-// check to judge.
+// A Slack link as the ids the tools take: https://<team>.slack.com/archives/C0123ABC/p1712345678000100
+// is the message C0123ABC:1712345678.000100, and https://<team>.slack.com/archives/C0123ABC is the
+// conversation. Anything else is given back as it is, for the id's own check to judge.
 function fromLink(value: Json): Json {
   if (typeof value !== "string" || !URL.canParse(value)) return value;
   const url = new URL(value);
-  const match = url.pathname.match(/^\/archives\/([A-Z0-9]{2,20})\/p(\d{10})(\d{6})\/?$/);
+  const match = url.pathname.match(/^\/archives\/([A-Z0-9]{2,20})(?:\/p(\d{10})(\d{6}))?\/?$/);
   if (url.protocol !== "https:" || !(url.hostname === "slack.com" || url.hostname.endsWith(".slack.com")) || !match) return value;
-  return `${match[1]}:${match[2]}.${match[3]}`;
+  return match[2] ? `${match[1]}:${match[2]}.${match[3]}` : match[1];
 }
 
 const messageId = (value: Json) => pathId(fromLink(value), SLACK_ID, `id must be ${MESSAGE_ID_HELP}.`);
+
+// A conversation from its id, its link, or the id of a message in it.
+function conversationId(value: Json): string {
+  const id = fromLink(value);
+  const conversation = typeof id === "string" && SLACK_ID.test(id) ? id.slice(0, id.indexOf(":")) : id;
+  return pathId(conversation, CONVERSATION_ID, "conversation must be a Slack conversation id like C0123ABC (or D… for a direct message), or its Slack link.");
+}
+
+// A time the model gives, like 2026-12-01 or 2026-12-01T09:00:00Z, as Slack's seconds since 1970.
+function slackTime(value: Json | undefined, name: string): string | null {
+  if (value === undefined) return null;
+  const ms = typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value) ? Date.parse(value) : Number.NaN;
+  if (Number.isNaN(ms)) throw new Error(`${name} must be a date or time like 2026-12-01 or 2026-12-01T09:00:00Z.`);
+  return String(ms / 1000);
+}
 
 // A message as the Slack backend's reads give it, and as search gives it: threadId is set on a reply,
 // to its thread's first message.
@@ -62,7 +78,7 @@ export const SLACK_TOOLS: Tool[] = [
     name: "slack.thread",
     source: "slack",
     write: false,
-    description: `The whole Slack thread a message is in, oldest first: each message's id, who wrote it, when, and its text, with the thread's link. A message that is not in a thread comes with the five messages before it in its conversation instead. id is ${MESSAGE_ID_HELP} (from slack.messages or slack.search). Gives at most the first 100 messages of a thread.`,
+    description: `The whole Slack thread a message is in, oldest first: each message's id, who wrote it, when, and its text, with the thread's link. A message that is not in a thread comes with the five messages before it in its conversation instead. id is ${MESSAGE_ID_HELP} (from slack.messages, slack.search or slack.history). Gives at most the first 100 messages of a thread.`,
     params: { id: { type: "string", description: `The message: ${MESSAGE_ID_HELP}.` } },
     required: ["id"],
     async run(args, ctx) {
@@ -73,6 +89,30 @@ export const SLACK_TOOLS: Tool[] = [
         ? `The thread${link}${data.more ? ", its first 100 messages" : ""}:`
         : `That message${link} is not in a thread. It and the messages before it in its conversation:`;
       return part(`${intro}\n${listed(messages, postLine, "messages")}`, args.skip);
+    },
+  }),
+  paged("items", {
+    name: "slack.history",
+    source: "slack",
+    write: false,
+    description: "A Slack conversation's messages, newest first, 100 at a time: each message's id, who wrote it, when, its text and how many replies it has (read them with slack.thread). conversation is a channel, private channel, group or direct-message id from slack.search or slack.messages (the part of a message id before the colon), or its Slack link. before and after narrow it to a window of time, and before reads further back. It cannot list channels: find a channel's id with slack.search, like in:#dev.",
+    params: {
+      conversation: { type: "string", description: "A conversation id like C0123ABC (D… for a direct message), a message id in it, or the conversation's Slack link." },
+      before: { type: "string", description: "Only messages before this time, like 2026-12-01 or 2026-12-01T09:00:00Z." },
+      after: { type: "string", description: "Only messages after this time, like 2026-12-01." },
+    },
+    required: ["conversation"],
+    async run(args, ctx) {
+      const conversation = conversationId(args.conversation);
+      const bounds = new URLSearchParams();
+      const before = slackTime(args.before, "before");
+      const after = slackTime(args.after, "after");
+      if (before) bounds.set("before", before);
+      if (after) bounds.set("after", after);
+      const data = await call(ctx, "slack", `/api/slack/conversations/${conversation}/messages${bounds.size ? `?${bounds}` : ""}`);
+      const messages = listIn<SlackPost>(data, "messages", "slack");
+      const older = data.more && messages.length ? `There are older messages: call again with before ${messages[messages.length - 1].sentAt} to read them.\n` : "";
+      return older + entries(messages, postLine, `messages in ${conversation}`, args.skip);
     },
   }),
   {
