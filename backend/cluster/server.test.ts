@@ -9,7 +9,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { capRefOf } from "./agent.ts";
+import { capRefOf, MAX_OUTCOME } from "./agent.ts";
 import { TOOLS } from "./agentTools.ts";
 import { createQueue } from "./queue.ts";
 import { createClusterServer, hidePrivateJobs, ownerOf, REFRESH, whoIn } from "./server.ts";
@@ -261,7 +261,8 @@ const IDENTITY: Record<string, Record<string, unknown>> = {
 // connected and on, those in off that they are connected but turned off, the rest that they are not
 // connected. Every call but the connection check is recorded. holdSlack keeps Slack's answers back until
 // released. A source named in hang never answers its connection check.
-// dropPosts makes every source take a POST and close the connection without answering.
+// dropPosts makes every source take a POST and close the connection without answering. refuse makes
+// one call answer with that status and error.
 async function startSources(hang?: string, sourcesOn = ["slack", "jira"], sourcesOff: string[] = []) {
   const seen: Seen[] = [];
   const answers: Record<string, unknown> = {
@@ -271,6 +272,7 @@ async function startSources(hang?: string, sourcesOn = ["slack", "jira"], source
   let held: Promise<void> | null = null;
   let release = () => {};
   let dropping = false;
+  const refusals: Record<string, [number, string]> = {};
   const urls: Record<string, string> = {};
   for (const source of ["jira", "slack", "github", "outlook", "teams", "notion"]) {
     const on = sourcesOn.includes(source);
@@ -286,6 +288,11 @@ async function startSources(hang?: string, sourcesOn = ["slack", "jira"], source
       seen.push({ method: req.method!, path: req.url!, sid: req.headers.cookie?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1] ?? null, origin: req.headers.origin, body });
       if (source === "slack" && held) await held;
       if (dropping && req.method === "POST") return res.destroy();
+      const refusal = refusals[`${req.method} ${req.url}`];
+      if (refusal) {
+        res.statusCode = refusal[0];
+        return res.end(JSON.stringify({ error: refusal[1] }));
+      }
       res.end(JSON.stringify(answers[`${req.method} ${req.url}`] ?? { ok: true }));
     });
     servers.add(server);
@@ -295,7 +302,8 @@ async function startSources(hang?: string, sourcesOn = ["slack", "jira"], source
   const holdSlack = () => {
     held = new Promise<void>((resolve) => (release = () => { held = null; resolve(); }));
   };
-  return { seen, urls, holdSlack, release: () => release(), dropPosts: () => (dropping = true), posts: () => seen.filter((request) => request.method === "POST") };
+  const refuse = (call: string, status: number, error: string) => (refusals[call] = [status, error]);
+  return { seen, urls, holdSlack, release: () => release(), dropPosts: () => (dropping = true), refuse, posts: () => seen.filter((request) => request.method === "POST") };
 }
 
 // The real queue behind a node that answers as the only orchestrator and applies each command as it comes,
@@ -594,6 +602,21 @@ test("an approved write runs once, as the job's browser, with the arguments the 
   assert.equal(again.status, 409);
   assert.equal(sources.posts().length, 1);
   assert.equal((await job(id)).job.agent.waitingSince, null);
+});
+
+test("a long outcome is cut with a mark, so the model and the person know there was more", async () => {
+  const { run, propose, ask, job, sources, apply } = await startAgentCluster();
+  const id = await run(MINE);
+  propose("slack.send", { id: "C0123ABC:1712345678.000100", text: "On my way" });
+  const [proposed] = (await job(id)).actions;
+  sources.refuse("POST /api/slack/messages/C0123ABC%3A1712345678.000100/message", 400, "x".repeat(3000));
+
+  const { action } = await (await ask("/api/assistant/actions/A-1/decide", MINE, { approve: true, sha: proposed.sha })).json();
+  assert.equal(action.status, "failed");
+  assert.equal(action.outcome.length, MAX_OUTCOME);
+  assert.ok(action.outcome.endsWith("… [cut]"));
+  const { agent } = apply({ type: "claim", worker: "Q-02" });
+  assert.ok(agent.decision.outcome.endsWith("… [cut]"), "the model is told the outcome was cut");
 });
 
 test("an approved write the app took without answering is uncertain at once, not failed, and is never sent again", async () => {

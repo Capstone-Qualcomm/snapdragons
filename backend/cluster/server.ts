@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hasConnectedSession } from "../sessions.mts";
-import { capRefOf, MAX_TIME_ZONE } from "./agent.ts";
+import { capRefOf, MAX_OUTCOME, MAX_TIME_ZONE } from "./agent.ts";
+import { cut } from "./agentProtocol.ts";
 import type { ActionRecord, AgentJob, AppState } from "./agent.ts";
 import { call, fetchAs, listIn, MAX_TEXT, runTool, SourceError, specsFor, STORY_POINTS, ticketProblem, TITLES, TOOLS } from "./agentTools.ts";
 import { complete, jsonFrom } from "./llm.ts";
@@ -457,7 +458,8 @@ export function createClusterServer(options: ServerOptions = {}) {
     }
     const result = await runTool(begun.tool, begun.args, { fetchSource: fetchAs(runAs, sourceUrl, appOrigin) });
     // ok is null when the app was sent it and no clear answer came back: the queue marks it uncertain, not failed.
-    const ended = await clusterRequest({ type: "action", action: id, phase: "end", attempt, ok: result.ok, outcome: result.text });
+    // The outcome is cut here, marked, so the model and the person know when there was more.
+    const ended = await clusterRequest({ type: "action", action: id, phase: "end", attempt, ok: result.ok, outcome: cut(result.text, MAX_OUTCOME) });
     return [200, { action: ended ?? begun }];
   }
 

@@ -40,6 +40,9 @@ export const MAX_REPLY = 2000;
 export const MAX_OBSERVATION = 4000;
 // A step's final answer can be longer than a turn's reply: it is what the person reads.
 export const MAX_ANSWER = 6000;
+// What a change's outcome keeps. The gateway cuts it to this with a mark before the queue sees it,
+// since the queue cuts what it applies without one, and an old log must replay to what it did.
+export const MAX_OUTCOME = 2000;
 // The longest a proposal's arguments may be, measured as the queue keeps them (agentQueue's
 // argsLength), so the person can read all of what they approve. The board's checks refuse longer
 // ones with a reason the model can act on, and the queue ends a job whose board sent one anyway.

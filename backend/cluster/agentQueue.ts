@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { capRefOf, DEFAULT_LIMITS, MAX_ANSWER, MAX_ARGS, MAX_OBSERVATION, MAX_REPLY, MAX_TIME_ZONE, partsPayable } from "./agent.ts";
+import { capRefOf, DEFAULT_LIMITS, MAX_ANSWER, MAX_ARGS, MAX_OBSERVATION, MAX_OUTCOME, MAX_REPLY, MAX_TIME_ZONE, partsPayable } from "./agent.ts";
 import type { ActionCommand, ActionRecord, AgentCommand, AgentContext, DecideCommand, Decision, Limits, PartAnswer, TurnCommand, TurnRec, Yield } from "./agent.ts";
 import type { Json } from "./plan.ts";
 import type { Data, Job, Task } from "./queue.ts";
@@ -17,7 +17,6 @@ const ACTION_TIMEOUT = 120_000;
 // job at the gate for ever, since the deadline does not run while a job waits. After a day the
 // job carries on as if the person had said no, and its next step tells them so.
 const DECISION_TIMEOUT = 24 * 60 * 60_000;
-const MAX_OUTCOME = 2000;
 // A board's word for what it sends is not enough, so a split's parts and a proposal's arguments
 // are held to the sizes the board's own checks allow.
 const MAX_LABEL = 40;
