@@ -251,6 +251,22 @@ const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; bo
     text: "Sent the reply.",
   },
   {
+    tool: "outlook.send",
+    args: { to: ["lee@example.com"], subject: "Budget", body: "Numbers attached." },
+    path: "/api/outlook/send",
+    body: { to: ["lee@example.com"], subject: "Budget", body: "Numbers attached." },
+    answer: { ok: true },
+    text: "Sent the email \"Budget\" to lee@example.com. Outlook gives a new email no id; the copy is in Sent Items.",
+  },
+  {
+    tool: "outlook.forward",
+    args: { id: "AAMkAGI2=", to: ["dana@example.com"] },
+    path: "/api/outlook/messages/AAMkAGI2%3D/forward",
+    body: { to: ["dana@example.com"] },
+    answer: { ok: true },
+    text: "Forwarded email AAMkAGI2= to dana@example.com.",
+  },
+  {
     tool: "teams.send",
     args: { id: "19:abc_def@unq.gbl.spaces:1712345678901", text: "Sure." },
     path: "/api/teams/messages/19%3Aabc_def%40unq.gbl.spaces%3A1712345678901/message",

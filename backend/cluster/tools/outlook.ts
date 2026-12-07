@@ -6,6 +6,9 @@ const OUTLOOK_ID = /^[A-Za-z0-9+/=_-]{1,400}$/;
 const OUTLOOK_HOSTS = ["outlook.office365.com", "outlook.office.com", "outlook.live.com"];
 const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/;
 const MAX_QUERY = 500;
+const MAX_SUBJECT = 255;
+// One address, no display name, as the Outlook backend takes it.
+const ADDRESS = /^[^\s@<>()[\],;:"\\]+@[^\s@<>()[\],;:"\\]+\.[^\s@<>()[\],;:"\\]+$/;
 
 // The folders outlook.recent lists, by the names Outlook gives them.
 const FOLDERS: Record<string, string> = { inbox: "Inbox", sentitems: "Sent Items", archive: "Archive", deleteditems: "Deleted Items", junkemail: "Junk Email" };
@@ -56,6 +59,19 @@ function messageLine(message: OutlookMessage): string {
   const preview = message.preview ? `\n  ${snip(message.preview, 200)}` : "";
   return `${message.id} | from ${person(message.from, message.fromAddress)}${to} | ${when(message.receivedAt)}${state ? ` | ${state}` : ""} | ${snip(message.subject, 200)}${link}${preview}`;
 }
+
+// The email a write acts on, for its outcome: the id as given, which may be a link.
+const which = (args: Record<string, Json>) => `email ${args.id}`;
+
+// Why a list of addresses is not one Outlook will send to, or null.
+function addressProblem(value: Json | undefined, name: string, required: boolean): string | null {
+  const list = (value ?? []) as string[];
+  if (required && !list.length) return `${name} must have at least one address.`;
+  const bad = list.find((address) => address.length > 254 || !ADDRESS.test(address));
+  return bad === undefined ? null : `${name} must hold plain email addresses like lee@example.com, not ${snip(bad, 100)}.`;
+}
+
+const ADDRESSES_HELP = "Plain email addresses like lee@example.com, no names, up to 50. outlook.search and outlook.thread show people's addresses.";
 
 export const OUTLOOK_TOOLS: Tool[] = [
   paged("items", {
@@ -130,17 +146,62 @@ export const OUTLOOK_TOOLS: Tool[] = [
     name: "outlook.reply",
     source: "outlook",
     write: true,
-    description: "Reply to the sender of an email, and mark it read. id is an email id from another Outlook tool, or the email's Outlook link.",
+    description: "Reply to an email, and mark it read. It goes to the sender only, or to the sender and everyone else on the email with replyAll. id is an email id from another Outlook tool, or the email's Outlook link.",
     params: {
       id: { type: "string", description: ID_HELP },
       comment: { type: "string", description: "The reply's text." },
+      replyAll: { type: "boolean", description: "true to reply to everyone on the email, not just the sender. Leave out to reply to the sender." },
     },
     required: ["id", "comment"],
     check: textWithin("comment"),
     async run(args, ctx) {
       const id = emailId(args.id);
-      const result = await send(ctx, "outlook", `/api/outlook/messages/${id}/reply`, { comment: args.comment }, "Whether the reply was sent is unknown");
-      return result.markedRead === false ? "Sent the reply, but the email could not be marked read." : "Sent the reply.";
+      const body: Record<string, Json> = args.replyAll === undefined ? { comment: args.comment } : { comment: args.comment, replyAll: args.replyAll };
+      const result = await send(ctx, "outlook", `/api/outlook/messages/${id}/reply`, body, "Whether the reply was sent is unknown");
+      const sent = args.replyAll === true ? "Sent the reply to everyone on the email" : "Sent the reply";
+      return result.markedRead === false ? `${sent}, but the email could not be marked read.` : `${sent}.`;
+    },
+  },
+  {
+    name: "outlook.send",
+    source: "outlook",
+    write: true,
+    description: "Send a new email from your Outlook, with a subject and plain text. To answer an email, use outlook.reply instead, so it stays in its conversation. Outlook accepts a new email for delivery without giving it an id; the copy is saved in Sent Items.",
+    params: {
+      to: { type: "strings", description: ADDRESSES_HELP },
+      cc: { type: "strings", description: `Who to copy. ${ADDRESSES_HELP}` },
+      subject: { type: "string", description: `The subject, up to ${MAX_SUBJECT} characters.` },
+      body: { type: "string", description: "The email's text, plain text; blank lines start new paragraphs." },
+    },
+    required: ["to", "subject", "body"],
+    check: (args) => addressProblem(args.to, "to", true)
+      ?? addressProblem(args.cc, "cc", false)
+      ?? (!String(args.subject).trim() || String(args.subject).length > MAX_SUBJECT ? `subject must be 1 to ${MAX_SUBJECT} characters.` : null)
+      ?? (!String(args.body).trim() ? "body must not be empty." : textWithin("body")(args)),
+    async run(args, ctx) {
+      const email: Record<string, Json> = { to: args.to, subject: args.subject, body: args.body, ...(args.cc === undefined ? {} : { cc: args.cc }) };
+      await send(ctx, "outlook", "/api/outlook/send", email, `Whether the email "${snip(args.subject, 100)}" was sent is unknown`);
+      const cc = (args.cc as string[] | undefined)?.length ? `, copying ${(args.cc as string[]).join(", ")}` : "";
+      return `Sent the email "${snip(args.subject, 100)}" to ${(args.to as string[]).join(", ")}${cc}. Outlook gives a new email no id; the copy is in Sent Items.`;
+    },
+  },
+  {
+    name: "outlook.forward",
+    source: "outlook",
+    write: true,
+    description: "Forward an email, with an optional comment above it. id is an email id from another Outlook tool, or the email's Outlook link. The forward is saved in Sent Items.",
+    params: {
+      id: { type: "string", description: ID_HELP },
+      to: { type: "strings", description: ADDRESSES_HELP },
+      comment: { type: "string", description: "Text to put above the forwarded email. Leave out for none." },
+    },
+    required: ["id", "to"],
+    check: (args) => addressProblem(args.to, "to", true) ?? textWithin("comment")(args),
+    async run(args, ctx) {
+      const id = emailId(args.id);
+      const forward: Record<string, Json> = { to: args.to, ...(args.comment === undefined ? {} : { comment: args.comment }) };
+      await send(ctx, "outlook", `/api/outlook/messages/${id}/forward`, forward, `Whether ${which(args)} was forwarded is unknown`);
+      return `Forwarded ${which(args)} to ${(args.to as string[]).join(", ")}.`;
     },
   },
 ];

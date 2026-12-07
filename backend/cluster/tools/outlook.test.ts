@@ -69,6 +69,7 @@ test("outlook.messages shows the sender's address and the start of the text", as
 
 test("bad arguments are refused before Outlook is asked", async () => {
   const source = await fakeSource(200, { messages: [] });
+  const email = { to: ["lee@example.com"], subject: "Q3", body: "Plan attached." };
   const cases: Array<[string, Record<string, Json>, RegExp]> = [
     ["outlook.search", { query: "  " }, /query must be 1 to 500 characters on one line/],
     ["outlook.search", { query: "from:lee\nsubject:x" }, /on one line/],
@@ -77,6 +78,15 @@ test("bad arguments are refused before Outlook is asked", async () => {
     ["outlook.recent", { folder: "inbox", since: "yesterday" }, /since must be a date/],
     ["outlook.thread", { id: "https://evil.example/owa/?ItemID=AAMk" }, /Outlook email link/],
     ["outlook.thread", { id: "https://outlook.office365.com/owa/?ItemID=..%2F..%2Fsend" }, /email id/],
+    ["outlook.reply", { id: "AAMk=", comment: "hi", replyAll: "yes" }, /replyAll must be a boolean/],
+    ["outlook.send", { ...email, to: [] }, /to must have at least one address/],
+    ["outlook.send", { ...email, to: "lee@example.com" }, /to must be a list of strings/],
+    ["outlook.send", { ...email, to: ["Lee Chen <lee@example.com>"] }, /plain email addresses/],
+    ["outlook.send", { ...email, cc: ["lee@example.com, ops@example.com"] }, /cc must hold plain email addresses/],
+    ["outlook.send", { ...email, subject: " " }, /subject must be 1 to 255 characters/],
+    ["outlook.send", { ...email, body: "" }, /body must not be empty/],
+    ["outlook.send", { ...email, body: "x".repeat(65_537) }, /body must be at most 65,536 characters/],
+    ["outlook.forward", { id: "AAMk=", to: ["lee"] }, /plain email addresses/],
   ];
   for (const [name, args, error] of cases) {
     const result = await runTool(name, args, source.ctx);
@@ -84,4 +94,35 @@ test("bad arguments are refused before Outlook is asked", async () => {
     assert.match(result.text, error, `${name} ${JSON.stringify(args).slice(0, 80)}`);
   }
   assert.deepEqual(source.seen, []);
+});
+
+test("outlook.reply can answer everyone on the email", async () => {
+  const result = await run("outlook.reply", { id: "AAMk=", comment: "Done", replyAll: true }, 200, { ok: true, markedRead: true });
+  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "Sent the reply to everyone on the email." });
+  assert.deepEqual(requests(result.seen), [{ method: "POST", path: "/api/outlook/messages/AAMk%3D/reply", body: { comment: "Done", replyAll: true } }]);
+});
+
+test("outlook.send sends a new email and says Outlook gave it no id", async () => {
+  const result = await run("outlook.send", { to: ["lee@example.com", "dana@example.com"], cc: ["ops@example.com"], subject: "Q3 plan", body: "Attached." }, 200, { ok: true });
+  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: 'Sent the email "Q3 plan" to lee@example.com, dana@example.com, copying ops@example.com. Outlook gives a new email no id; the copy is in Sent Items.' });
+  assert.deepEqual(requests(result.seen), [{ method: "POST", path: "/api/outlook/send", body: { to: ["lee@example.com", "dana@example.com"], cc: ["ops@example.com"], subject: "Q3 plan", body: "Attached." } }]);
+});
+
+test("outlook.forward forwards an email to the addresses given", async () => {
+  const result = await run("outlook.forward", { id: "AAMk=", to: ["lee@example.com"], comment: "FYI" }, 200, { ok: true });
+  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "Forwarded email AAMk= to lee@example.com." });
+  assert.deepEqual(requests(result.seen), [{ method: "POST", path: "/api/outlook/messages/AAMk%3D/forward", body: { to: ["lee@example.com"], comment: "FYI" } }]);
+});
+
+test("a change Outlook refuses is failed in its words; one with no clear answer is unknown", async () => {
+  const changes: Array<[string, Record<string, Json>, string]> = [
+    ["outlook.send", { to: ["lee@example.com"], subject: "Q3", body: "Hi" }, 'Whether the email "Q3" was sent is unknown'],
+    ["outlook.forward", { id: "AAMk=", to: ["lee@example.com"] }, "Whether email AAMk= was forwarded is unknown"],
+  ];
+  for (const [name, args, unsure] of changes) {
+    const refused = await run(name, args, 404, { error: "This Outlook message could not be found." });
+    assert.deepEqual({ ok: refused.ok, text: refused.text }, { ok: false, text: "This Outlook message could not be found." }, name);
+    const unclear = await run(name, args, 502, { error: "Outlook could not be reached." });
+    assert.deepEqual({ ok: unclear.ok, text: unclear.text }, { ok: null, text: `${unsure}: check Outlook. Outlook could not be reached.` }, name);
+  }
 });
