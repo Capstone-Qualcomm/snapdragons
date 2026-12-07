@@ -1,4 +1,4 @@
-import { call, count, entries, linkIn, listed, listIn, moreThan, NARROW, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when, youAre } from "./shared.ts";
+import { call, count, entries, linkIn, listed, listIn, moreThan, NARROW, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, outcome, textWithin, when, youAre } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // What a drafted change may be, the same whether the Assistant's prepare route drafted it or the agent
@@ -243,11 +243,11 @@ export const JIRA_TOOLS: Tool[] = [
       };
       if (done.length) await update(fields, `Nothing changed on ${key}`, `Whether ${key} was changed is unknown`);
       if (args.transitionId !== undefined) {
-        const made = done.length ? `Updated ${key}: ${done.join(", ")}.` : null;
+        const made = done.length ? outcome(`Updated ${key} (${done.join(", ")})`) : null;
         await update({ transitionId: args.transitionId }, made ? `${made} But transition ${args.transitionId} was not made` : `Nothing changed on ${key}`, made ? `${made} Whether transition ${args.transitionId} was made is unknown` : `Whether transition ${args.transitionId} was made on ${key} is unknown`);
         done.push(`made transition ${args.transitionId}`);
       }
-      return `Updated ${key}: ${done.join(", ")}.`;
+      return outcome(`Updated ${key} (${done.join(", ")})`);
     },
   },
   {
@@ -274,7 +274,7 @@ export const JIRA_TOOLS: Tool[] = [
       // The same ticket the Assistant's Notion-to-Jira action sends, with the optional fields only when given.
       const optional = Object.fromEntries(["assignee", "labels", "storyPointEstimate", "parentKey"].filter((name) => args[name] !== undefined).map((name) => [name, args[name]]));
       const created = await send(ctx, "jira", "/api/jira/issues/create", { projectKey: args.projectKey, summary: args.summary, description: args.description, issueType: args.issueType ?? "Task", ...optional }, `Whether the issue was created in ${args.projectKey} is unknown`);
-      return `Created ${created.key}: ${created.url}`;
+      return outcome(`Created ${created.key}`, created.url);
     },
   },
   {
@@ -291,7 +291,7 @@ export const JIRA_TOOLS: Tool[] = [
     async run(args, ctx) {
       const key = issueKey(args.key);
       const posted = await send(ctx, "jira", `/api/jira/issues/${key}/comments`, { body: args.body }, `Whether the comment was posted on ${key} is unknown`);
-      return `Commented on ${key}: ${posted.url}`;
+      return outcome(`Commented on ${key}`, posted.url);
     },
   },
 ];

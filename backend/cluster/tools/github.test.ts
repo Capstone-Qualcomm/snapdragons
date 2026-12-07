@@ -120,14 +120,14 @@ test("github.comment takes an item's link, and gives back the new comment's link
 test("github.create_issue says which labels and assignees GitHub did not set", async () => {
   const created = result("acme/api", 12, { labels: ["Bug"], assignees: [] });
   const { text } = await run("github.create_issue", { repository: "acme/api", title: "Webhooks drop", labels: ["bug", "docs"], assignees: ["sam"] }, 200, created);
-  assert.equal(text, "Created acme/api#12: https://github.com/acme/api/issues/12 GitHub did not set labels docs or assignees sam: you may not be allowed to set them there, or they do not exist.");
+  assert.equal(text, "Created acme/api#12; GitHub did not set labels docs or assignees sam, as you may not be allowed to set them there or they do not exist: https://github.com/acme/api/issues/12");
 });
 
 test("github.update_issue sends only the changes given, and says what the issue now is", async () => {
   const source = await fakeSourceWith(() => ({ status: 200, body: result("acme/api", 7, { labels: ["bug"], assignees: ["sam"] }) }));
   const outcome = await runTool("github.update_issue", { repository: "https://github.com/acme/api/issues/7", number: 7, state: "open", title: "Webhooks drop", body: "", labels: ["bug", "infra"], assignees: ["sam"] }, source.ctx);
   assert.deepEqual(JSON.parse(source.seen[0].body), { state: "open", title: "Webhooks drop", body: "", labels: ["bug", "infra"], assignees: ["sam"] });
-  assert.equal(outcome.text, "Updated acme/api#7: reopened it, replaced the title, replaced the description, labels now bug, assigned to sam. https://github.com/acme/api/issues/7 GitHub did not set labels infra: you may not be allowed to set them there, or they do not exist.");
+  assert.equal(outcome.text, "Updated acme/api#7 (reopened it, replaced the title, replaced the description, labels now bug, assigned to sam); GitHub did not set labels infra, as you may not be allowed to set them there or they do not exist: https://github.com/acme/api/issues/7");
 });
 
 test("github.update_issue passes on GitHub refusing to change a pull request, as nothing done", async () => {

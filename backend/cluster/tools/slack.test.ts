@@ -142,20 +142,20 @@ test("slack.people with no one matching says so, and a name it cannot take is ne
   assert.deepEqual(source.seen, []);
 });
 
-test("slack.send posts in a conversation, in a message's conversation, or in its thread, and says where with the link", async () => {
+test("slack.send posts in a conversation, in a message's conversation, or in its thread, and gives the link", async () => {
   const cases: Array<[Record<string, Json>, string, string]> = [
-    [{ id: "D2", text: "On it" }, "/api/slack/conversations/D2/message", "Sent the Slack message in conversation D2: https://x.slack.com/archives/C1/p1796000000000900"],
-    [{ id: "https://x.slack.com/archives/C1", text: "On it" }, "/api/slack/conversations/C1/message", "Sent the Slack message in conversation C1: https://x.slack.com/archives/C1/p1796000000000900"],
+    [{ id: "D2", text: "On it" }, "/api/slack/conversations/D2/message", "Sent the Slack message: https://x.slack.com/archives/C1/p1796000000000900"],
+    [{ id: "https://x.slack.com/archives/C1", text: "On it" }, "/api/slack/conversations/C1/message", "Sent the Slack message: https://x.slack.com/archives/C1/p1796000000000900"],
     [{ id: "C1:1796000000.000300", text: "On it" }, "/api/slack/messages/C1%3A1796000000.000300/message", "Sent the Slack message: https://x.slack.com/archives/C1/p1796000000000900"],
-    [{ id: "C1:1796000000.000300", text: "On it", thread: true }, "/api/slack/messages/C1%3A1796000000.000300/reply", "Replied in the thread of C1:1796000000.000300: https://x.slack.com/archives/C1/p1796000000000900"],
-    [{ id: "https://x.slack.com/archives/C1/p1796000000000300", text: "On it", thread: true }, "/api/slack/messages/C1%3A1796000000.000300/reply", "Replied in the thread of C1:1796000000.000300: https://x.slack.com/archives/C1/p1796000000000900"],
+    [{ id: "C1:1796000000.000300", text: "On it", thread: true }, "/api/slack/messages/C1%3A1796000000.000300/reply", "Replied in the Slack thread: https://x.slack.com/archives/C1/p1796000000000900"],
+    [{ id: "https://x.slack.com/archives/C1/p1796000000000300", text: "On it", thread: true }, "/api/slack/messages/C1%3A1796000000.000300/reply", "Replied in the Slack thread: https://x.slack.com/archives/C1/p1796000000000900"],
   ];
   for (const [args, path, text] of cases) {
     const result = await run("slack.send", args, 200, { ok: true, ts: "1796000000.000900", channel: "C1", url: "https://x.slack.com/archives/C1/p1796000000000900" });
     assert.deepEqual(result.seen.map((seen) => [seen.method, seen.path, seen.body]), [["POST", path, JSON.stringify({ text: "On it" })]]);
     assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text }, JSON.stringify(args));
   }
-  assert.equal((await run("slack.send", { id: "D2", text: "hi" }, 200, { ok: true, ts: "1", url: "" })).text, "Sent the Slack message in conversation D2.");
+  assert.equal((await run("slack.send", { id: "D2", text: "hi" }, 200, { ok: true, ts: "1", url: "" })).text, "Sent the Slack message.");
   assert.equal((await run("slack.send", { id: "C1:1796000000.000300", text: "hi" }, 200, { ok: true, ts: "1" })).text, "Sent the Slack message.");
 });
 

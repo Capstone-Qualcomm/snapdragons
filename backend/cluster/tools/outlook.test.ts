@@ -113,36 +113,36 @@ test("outlook.send sends a new email and says Outlook gave it no id", async () =
 
 test("outlook.forward forwards an email to the addresses given", async () => {
   const result = await run("outlook.forward", { id: "AAMk=", to: ["lee@example.com"], comment: "FYI" }, 200, { ok: true });
-  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "Forwarded email AAMk= to lee@example.com." });
+  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "Forwarded the email to lee@example.com." });
   assert.deepEqual(requests(result.seen), [{ method: "POST", path: "/api/outlook/messages/AAMk%3D/forward", body: { to: ["lee@example.com"], comment: "FYI" } }]);
 });
 
 test("outlook.delete moves the email to Deleted Items, and says so", async () => {
   const result = await run("outlook.delete", { id: "AAMk=" }, 200, { ok: true });
-  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "Moved email AAMk= to Deleted Items." });
+  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "Moved the email to Deleted Items." });
   assert.deepEqual(requests(result.seen), [{ method: "POST", path: "/api/outlook/messages/AAMk%3D/delete", body: {} }]);
 });
 
 test("outlook.mark sends only the changes given and names them", async () => {
-  const source = await fakeSource(200, { ok: true });
-  assert.deepEqual(await runTool("outlook.mark", { id: "AAMk=", read: false, flagged: true }, source.ctx), { ok: true, text: "Marked email AAMk= unread and flagged." });
-  assert.deepEqual(await runTool("outlook.mark", { id: "AAMk=", flagged: false }, source.ctx), { ok: true, text: "Marked email AAMk= not flagged." });
+  const source = await fakeSource(200, { ok: true, subject: "Q3 plan" });
+  assert.deepEqual(await runTool("outlook.mark", { id: "AAMk=", read: false, flagged: true }, source.ctx), { ok: true, text: "Marked the email \"Q3 plan\" unread and flagged." });
+  assert.deepEqual(await runTool("outlook.mark", { id: "AAMk=", flagged: false }, source.ctx), { ok: true, text: "Marked the email \"Q3 plan\" not flagged." });
   assert.deepEqual(source.seen.map((request) => JSON.parse(request.body)), [{ read: false, flagged: true }, { flagged: false }]);
 });
 
 test("outlook.move gives the email's new id and link", async () => {
-  const result = await run("outlook.move", { id: "AAMk=", folder: "archive" }, 200, { ok: true, id: "AAMkNew=", url: "https://outlook.office365.com/owa/?ItemID=AAMkNew%3D" });
-  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "Moved email AAMk= to Archive. Its id is now AAMkNew=: https://outlook.office365.com/owa/?ItemID=AAMkNew%3D." });
+  const result = await run("outlook.move", { id: "AAMk=", folder: "archive" }, 200, { ok: true, id: "AAMkNew=", subject: "Q3 plan", url: "https://outlook.office365.com/owa/?ItemID=AAMkNew%3D" });
+  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "Moved the email \"Q3 plan\" to Archive. Its id is now AAMkNew=: https://outlook.office365.com/owa/?ItemID=AAMkNew%3D" });
   assert.deepEqual(requests(result.seen), [{ method: "POST", path: "/api/outlook/messages/AAMk%3D/move", body: { folder: "archive" } }]);
 });
 
 test("a change Outlook refuses is failed in its words; one with no clear answer is unknown", async () => {
   const changes: Array<[string, Record<string, Json>, string]> = [
     ["outlook.send", { to: ["lee@example.com"], subject: "Q3", body: "Hi" }, 'Whether the email "Q3" was sent is unknown'],
-    ["outlook.forward", { id: "AAMk=", to: ["lee@example.com"] }, "Whether email AAMk= was forwarded is unknown"],
-    ["outlook.delete", { id: "AAMk=" }, "Whether email AAMk= was deleted is unknown"],
-    ["outlook.mark", { id: "AAMk=", read: true }, "Whether email AAMk= was changed is unknown"],
-    ["outlook.move", { id: "AAMk=", folder: "inbox" }, "Whether email AAMk= was moved is unknown"],
+    ["outlook.forward", { id: "AAMk=", to: ["lee@example.com"] }, "Whether the email was forwarded is unknown"],
+    ["outlook.delete", { id: "AAMk=" }, "Whether the email was deleted is unknown"],
+    ["outlook.mark", { id: "AAMk=", read: true }, "Whether the email was changed is unknown"],
+    ["outlook.move", { id: "AAMk=", folder: "inbox" }, "Whether the email was moved is unknown"],
   ];
   for (const [name, args, unsure] of changes) {
     const refused = await run(name, args, 404, { error: "This Outlook message could not be found." });

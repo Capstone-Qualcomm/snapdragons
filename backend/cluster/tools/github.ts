@@ -1,4 +1,4 @@
-import { call, count, entries, linkIn, listed, listIn, moreThan, NARROW, oneLine, paged, part, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
+import { call, count, entries, linkIn, listed, listIn, moreThan, NARROW, oneLine, paged, part, queryIn, queryWithin, outcome, send, snip, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 // GitHub names have no slashes, and a repository cannot be called "." or "..", which a URL would read as a step up.
@@ -84,7 +84,7 @@ function notSet(args: Record<string, Json>, result: Summary): string {
   const labels = missing(args.labels, result.labels);
   const assignees = missing(args.assignees, result.assignees);
   const dropped = [...(labels.length ? [`labels ${labels.join(", ")}`] : []), ...(assignees.length ? [`assignees ${assignees.join(", ")}`] : [])];
-  return dropped.length ? ` GitHub did not set ${dropped.join(" or ")}: you may not be allowed to set them there, or they do not exist.` : "";
+  return dropped.length ? `; GitHub did not set ${dropped.join(" or ")}, as you may not be allowed to set them there or they do not exist` : "";
 }
 
 // Only the arguments given, so an absent field is left as it is.
@@ -220,7 +220,7 @@ export const GITHUB_TOOLS: Tool[] = [
     async run(args, ctx) {
       const { path, name } = item(args);
       const posted = await send(ctx, "github", `${path}/comments`, { body: args.body }, `Whether the comment was posted on ${name} is unknown`);
-      return typeof posted.url === "string" ? `Commented on ${name}: ${posted.url}` : `Commented on ${name}.`;
+      return outcome(`Commented on ${name}`, posted.url);
     },
   },
   {
@@ -238,7 +238,7 @@ export const GITHUB_TOOLS: Tool[] = [
       const [owner, repo] = String(args.repository).split("/");
       const fields = given(args, ["title", "body", "labels", "assignees"]);
       const created = (await send(ctx, "github", `/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`, fields, `Whether the issue was created in ${args.repository} is unknown`)) as unknown as Summary;
-      return `Created ${args.repository}#${created.number}: ${created.url}${notSet(args, created)}`;
+      return outcome(`Created ${args.repository}#${created.number}${notSet(args, created)}`, created.url);
     },
   },
   {
@@ -265,7 +265,7 @@ export const GITHUB_TOOLS: Tool[] = [
         ...(changes.labels !== undefined ? [`labels now ${updated.labels.length ? updated.labels.join(", ") : "none"}`] : []),
         ...(changes.assignees !== undefined ? [`assigned to ${people(updated.assignees)}`] : []),
       ];
-      return `Updated ${name}: ${done.join(", ")}. ${updated.url}${notSet(args, updated)}`;
+      return outcome(`Updated ${name} (${done.join(", ")})${notSet(args, updated)}`, updated.url);
     },
   },
 ];

@@ -147,7 +147,7 @@ test("teams.send posts to a chat by its id or link, and names the chat and the n
   const source = await teams(200, { ok: true, id: "19:capstone@thread.v2:1765000000009" });
 
   const sent = await source.run("teams.send", { chat: "19:capstone@thread.v2", text: "On it." });
-  assert.deepEqual(sent, { ok: true, text: "Sent the Teams message to chat 19:capstone@thread.v2 (https://teams.microsoft.com/l/chat/19%3Acapstone%40thread.v2/0). Its id is 19:capstone@thread.v2:1765000000009." });
+  assert.deepEqual(sent, { ok: true, text: "Sent the Teams message: https://teams.microsoft.com/l/chat/19%3Acapstone%40thread.v2/0" });
   await source.run("teams.send", { chat: "https://teams.microsoft.com/l/chat/19%3Acapstone%40thread.v2/0?tenantId=t1", text: "On it." });
   await source.run("teams.send", { id: "19:capstone@thread.v2:1765000000002", text: "On it." });
   assert.deepEqual(asked(source.seen), [

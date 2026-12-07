@@ -1,4 +1,4 @@
-import { call, entries, listed, linkIn, listIn, moreThan, NARROW, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
+import { call, entries, listed, linkIn, listIn, moreThan, NARROW, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
 import type { Json, Tool } from "./shared.ts";
 
 const OUTLOOK_ID = /^[A-Za-z0-9+/=_-]{1,400}$/;
@@ -47,8 +47,8 @@ function messageLine(message: OutlookMessage): string {
   return `${message.id} | from ${person(message.from, message.fromAddress)}${to} | ${when(message.receivedAt)}${state ? ` | ${state}` : ""} | ${snip(message.subject, 200)}${link}${preview}`;
 }
 
-// The email a write acts on, for its outcome: the id as given, which may be a link.
-const which = (args: Record<string, Json>) => `email ${args.id}`;
+// The email a write acted on, for its outcome: by its subject when Outlook gave it back.
+const theEmail = (subject?: unknown) => (typeof subject === "string" && subject ? `the email "${snip(subject, 100)}"` : "the email");
 
 // Why a list of addresses is not one Outlook will send to, or null.
 function addressProblem(value: Json | undefined, name: string, required: boolean): string | null {
@@ -187,8 +187,8 @@ export const OUTLOOK_TOOLS: Tool[] = [
     async run(args, ctx) {
       const id = emailId(args.id);
       const forward: Record<string, Json> = { to: args.to, ...(args.comment === undefined ? {} : { comment: args.comment }) };
-      await send(ctx, "outlook", `/api/outlook/messages/${id}/forward`, forward, `Whether ${which(args)} was forwarded is unknown`);
-      return `Forwarded ${which(args)} to ${(args.to as string[]).join(", ")}.`;
+      await send(ctx, "outlook", `/api/outlook/messages/${id}/forward`, forward, "Whether the email was forwarded is unknown");
+      return outcome(`Forwarded the email to ${(args.to as string[]).join(", ")}`);
     },
   },
   {
@@ -199,8 +199,8 @@ export const OUTLOOK_TOOLS: Tool[] = [
     params: { id: { type: "string", description: ID_HELP } },
     required: ["id"],
     async run(args, ctx) {
-      await send(ctx, "outlook", `/api/outlook/messages/${emailId(args.id)}/delete`, {}, `Whether ${which(args)} was deleted is unknown`);
-      return `Moved ${which(args)} to Deleted Items.`;
+      await send(ctx, "outlook", `/api/outlook/messages/${emailId(args.id)}/delete`, {}, "Whether the email was deleted is unknown");
+      return outcome("Moved the email to Deleted Items");
     },
   },
   {
@@ -219,12 +219,12 @@ export const OUTLOOK_TOOLS: Tool[] = [
       const id = emailId(args.id);
       const changes: Record<string, Json> = {};
       for (const field of ["read", "flagged"]) if (args[field] !== undefined) changes[field] = args[field];
-      await send(ctx, "outlook", `/api/outlook/messages/${id}/mark`, changes, `Whether ${which(args)} was changed is unknown`);
+      const marked = await send(ctx, "outlook", `/api/outlook/messages/${id}/mark`, changes, "Whether the email was changed is unknown");
       const done = [
         ...(args.read === undefined ? [] : [args.read ? "read" : "unread"]),
         ...(args.flagged === undefined ? [] : [args.flagged ? "flagged" : "not flagged"]),
       ];
-      return `Marked ${which(args)} ${done.join(" and ")}.`;
+      return outcome(`Marked ${theEmail(marked.subject)} ${done.join(" and ")}`);
     },
   },
   {
@@ -238,9 +238,9 @@ export const OUTLOOK_TOOLS: Tool[] = [
     },
     required: ["id", "folder"],
     async run(args, ctx) {
-      const moved = await send(ctx, "outlook", `/api/outlook/messages/${emailId(args.id)}/move`, { folder: args.folder }, `Whether ${which(args)} was moved is unknown`);
-      const now = typeof moved.id === "string" && moved.id ? ` Its id is now ${moved.id}${typeof moved.url === "string" && moved.url ? `: ${moved.url}` : ""}.` : "";
-      return `Moved ${which(args)} to ${FOLDERS[String(args.folder)]}.${now}`;
+      const moved = await send(ctx, "outlook", `/api/outlook/messages/${emailId(args.id)}/move`, { folder: args.folder }, "Whether the email was moved is unknown");
+      const now = typeof moved.id === "string" && moved.id ? `. Its id is now ${moved.id}` : "";
+      return outcome(`Moved ${theEmail(moved.subject)} to ${FOLDERS[String(args.folder)]}${now}`, moved.url);
     },
   },
 ];

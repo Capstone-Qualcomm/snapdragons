@@ -227,7 +227,7 @@ const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; bo
     path: "/api/jira/issues/APP-12",
     body: { description: "Users go back.", storyPointEstimate: 5 },
     answer: { ok: true },
-    text: "Updated APP-12: replaced the description, set story points to 5.",
+    text: "Updated APP-12 (replaced the description, set story points to 5).",
   },
   {
     tool: "jira.create_issue",
@@ -267,7 +267,7 @@ const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; bo
     path: "/api/github/repos/acme/api/issues/12",
     body: { state: "closed", assignees: [] },
     answer: { repository: "acme/api", number: 12, kind: "issue", state: "closed", labels: ["bug"], assignees: [], url: "https://github.com/acme/api/issues/12" },
-    text: "Updated acme/api#12: closed it, assigned to nobody. https://github.com/acme/api/issues/12",
+    text: "Updated acme/api#12 (closed it, assigned to nobody): https://github.com/acme/api/issues/12",
   },
   {
     tool: "slack.send",
@@ -299,7 +299,7 @@ const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; bo
     path: "/api/outlook/messages/AAMkAGI2%3D/forward",
     body: { to: ["dana@example.com"] },
     answer: { ok: true },
-    text: "Forwarded email AAMkAGI2= to dana@example.com.",
+    text: "Forwarded the email to dana@example.com.",
   },
   {
     tool: "outlook.delete",
@@ -307,7 +307,7 @@ const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; bo
     path: "/api/outlook/messages/AAMkAGI2%3D/delete",
     body: {},
     answer: { ok: true },
-    text: "Moved email AAMkAGI2= to Deleted Items.",
+    text: "Moved the email to Deleted Items.",
   },
   {
     tool: "outlook.mark",
@@ -315,7 +315,7 @@ const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; bo
     path: "/api/outlook/messages/AAMkAGI2%3D/mark",
     body: { read: true },
     answer: { ok: true },
-    text: "Marked email AAMkAGI2= read.",
+    text: "Marked the email read.",
   },
   {
     tool: "outlook.move",
@@ -323,7 +323,7 @@ const WRITES: Array<{ tool: string; args: Record<string, Json>; path: string; bo
     path: "/api/outlook/messages/AAMkAGI2%3D/move",
     body: { folder: "archive" },
     answer: { ok: true, id: "AAMkAGI3=", url: "" },
-    text: "Moved email AAMkAGI2= to Archive. Its id is now AAMkAGI3=.",
+    text: "Moved the email to Archive. Its id is now AAMkAGI3=.",
   },
   {
     tool: "teams.send",
@@ -399,8 +399,8 @@ async function failWrite(name: string, args: Record<string, Json>, failure: Fail
 
 test("jira.update_issue changes the fields, then the status, and says which part was made when one fails", async () => {
   const args = { key: "APP-12", transitionId: "31", storyPointEstimate: 5 };
-  assert.deepEqual(await failWrite("jira.update_issue", args, "refuse", 3), { ok: true, text: "Updated APP-12: set story points to 5, made transition 31.", seen: [{ storyPointEstimate: 5 }, { transitionId: "31" }] });
-  assert.deepEqual(await failWrite("jira.update_issue", args, "refuse", 2), { ok: false, text: "Updated APP-12: set story points to 5. But transition 31 was not made: The app said no.", seen: [{ storyPointEstimate: 5 }, { transitionId: "31" }] });
+  assert.deepEqual(await failWrite("jira.update_issue", args, "refuse", 3), { ok: true, text: "Updated APP-12 (set story points to 5, made transition 31).", seen: [{ storyPointEstimate: 5 }, { transitionId: "31" }] });
+  assert.deepEqual(await failWrite("jira.update_issue", args, "refuse", 2), { ok: false, text: "Updated APP-12 (set story points to 5). But transition 31 was not made: The app said no.", seen: [{ storyPointEstimate: 5 }, { transitionId: "31" }] });
   assert.deepEqual(await failWrite("jira.update_issue", args, "refuse", 1), { ok: false, text: "Nothing changed on APP-12: The app said no.", seen: [{ storyPointEstimate: 5 }] });
   assert.deepEqual(await failWrite("jira.update_issue", { key: "APP-12", transitionId: "31" }, "refuse", 1), { ok: false, text: "Nothing changed on APP-12: The app said no.", seen: [{ transitionId: "31" }] });
 });
@@ -408,7 +408,7 @@ test("jira.update_issue changes the fields, then the status, and says which part
 test("jira.update_issue with no clear answer stops there, and says exactly which part may have been made", async () => {
   const args = { key: "APP-12", transitionId: "31", storyPointEstimate: 5 };
   // The fields were set; the move was sent and nothing clear came back.
-  assert.deepEqual(await failWrite("jira.update_issue", args, "closed", 2), { ok: null, text: "Updated APP-12: set story points to 5. Whether transition 31 was made is unknown: check Jira. The Jira backend could not be reached.", seen: [{ storyPointEstimate: 5 }, { transitionId: "31" }] });
+  assert.deepEqual(await failWrite("jira.update_issue", args, "closed", 2), { ok: null, text: "Updated APP-12 (set story points to 5). Whether transition 31 was made is unknown: check Jira. The Jira backend could not be reached.", seen: [{ storyPointEstimate: 5 }, { transitionId: "31" }] });
   // The fields may or may not have changed, so the move is not sent after them.
   assert.deepEqual(await failWrite("jira.update_issue", args, "5xx", 1), { ok: null, text: "Whether APP-12 was changed is unknown: check Jira. The app is busy.", seen: [{ storyPointEstimate: 5 }] });
   assert.deepEqual(await failWrite("jira.update_issue", { key: "APP-12", transitionId: "31" }, "garbled", 1), { ok: null, text: "Whether transition 31 was made on APP-12 is unknown: check Jira. Jira answered with something other than JSON.", seen: [{ transitionId: "31" }] });
@@ -771,7 +771,7 @@ test("a board refuses story points off Jira's scale before proposing them, from 
 
 test("jira.update_issue removes an estimate with null, as the Today page's editor does, and still refuses other values", async () => {
   const result = await run("jira.update_issue", { key: "APP-12", storyPointEstimate: null }, 200, { ok: true });
-  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "Updated APP-12: removed the story points." });
+  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "Updated APP-12 (removed the story points)." });
   assert.equal(result.seen.length, 1);
   assert.equal(result.seen[0].path, "/api/jira/issues/APP-12");
   assert.deepEqual(JSON.parse(result.seen[0].body), { storyPointEstimate: null });

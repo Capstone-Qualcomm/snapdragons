@@ -1,4 +1,4 @@
-import { call, chatLine, count, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when, youAre } from "./shared.ts";
+import { call, chatLine, count, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when, youAre } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const SLACK_ID = /^[A-Z0-9]{2,20}:\d{1,12}\.\d{1,8}$/;
@@ -165,9 +165,7 @@ export const SLACK_TOOLS: Tool[] = [
         : args.thread ? `/api/slack/messages/${messageId(id)}/reply`
         : `/api/slack/messages/${messageId(id)}/message`;
       const sent = await send(ctx, "slack", path, { text: args.text }, "Whether the Slack message was sent is unknown");
-      const link = sent.url ? `: ${sent.url}` : ".";
-      if (args.thread) return `Replied in the thread of ${id}${link}`;
-      return isMessage ? `Sent the Slack message${link}` : `Sent the Slack message in conversation ${id}${link}`;
+      return outcome(args.thread ? "Replied in the Slack thread" : "Sent the Slack message", sent.url);
     },
   },
 ];

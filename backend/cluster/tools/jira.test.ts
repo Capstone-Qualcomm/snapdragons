@@ -141,13 +141,13 @@ test("jira.update_issue sends each new field as the issue route takes it, and na
   const args = { key: "https://x.atlassian.net/browse/APP-12", summary: "Fix the login redirect", assignee: "712020:abc", priority: "High", labels: ["auth", "urgent"], dueDate: "2026-12-20" };
   const result = await run("jira.update_issue", args, 200, { ok: true });
   assert.deepEqual(result.asked, [{ path: "/api/jira/issues/APP-12", body: { summary: "Fix the login redirect", assignee: "712020:abc", priority: "High", labels: ["auth", "urgent"], dueDate: "2026-12-20" } }]);
-  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: 'Updated APP-12: renamed it to "Fix the login redirect", assigned it to accountId 712020:abc, set the priority to High, set the labels to auth, urgent, set the due date to 2026-12-20.' });
+  assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: 'Updated APP-12 (renamed it to "Fix the login redirect", assigned it to accountId 712020:abc, set the priority to High, set the labels to auth, urgent, set the due date to 2026-12-20).' });
 });
 
 test("jira.update_issue clears the assignee, due date and labels", async () => {
   const result = await run("jira.update_issue", { key: "APP-12", assignee: null, dueDate: null, labels: [] }, 200, { ok: true });
   assert.deepEqual(result.asked[0].body, { assignee: null, dueDate: null, labels: [] });
-  assert.equal(result.text, "Updated APP-12: unassigned it, removed all labels, removed the due date.");
+  assert.equal(result.text, "Updated APP-12 (unassigned it, removed all labels, removed the due date).");
 });
 
 test("jira.update_issue is not sent a field Jira would not take", async () => {

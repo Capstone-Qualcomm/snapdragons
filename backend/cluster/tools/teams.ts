@@ -1,4 +1,4 @@
-import { call, chatLine, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
+import { call, chatLine, entries, listed, linkIn, listIn, moreThan, NARROW, older, oneLine, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, SourceError, textWithin, when } from "./shared.ts";
 import type { ChatMessage, Json, Tool } from "./shared.ts";
 
 const TEAMS_ID = /^19:[\w.@-]{1,200}:\d{1,20}$/;
@@ -128,9 +128,8 @@ export const TEAMS_TOOLS: Tool[] = [
       const sent = args.chat === undefined
         ? await send(ctx, "teams", `/api/teams/messages/${pathId(args.id, TEAMS_ID, "id must be a Teams message id from teams.messages, teams.chat or teams.search, like 19:abc@thread.v2:1712345678901.")}/message`, { text: args.text }, unsure)
         : await send(ctx, "teams", `/api/teams/chats/${chatId(args.chat, "chat")}/messages`, { text: args.text }, unsure);
-      if (typeof sent.id !== "string" || !sent.id) return "Sent the Teams message.";
-      const chat = sent.id.slice(0, sent.id.lastIndexOf(":"));
-      return `Sent the Teams message to chat ${chat} (https://teams.microsoft.com/l/chat/${encodeURIComponent(chat)}/0). Its id is ${sent.id}.`;
+      const chat = typeof sent.id === "string" && sent.id ? sent.id.slice(0, sent.id.lastIndexOf(":")) : "";
+      return outcome("Sent the Teams message", chat && `https://teams.microsoft.com/l/chat/${encodeURIComponent(chat)}/0`);
     },
   },
 ];

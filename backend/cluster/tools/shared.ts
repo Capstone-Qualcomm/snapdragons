@@ -102,6 +102,9 @@ export function linkIn(value: Json | undefined, hosts: string[]): URL | null {
 // person" block already names them in each app, but not by these ids.
 export const youAre = (name: string, idName: string, id: string) => `You are ${name} (${idName} ${id}).`;
 
+// A write's outcome: what was done, to what by its human name, and the link last when there is one.
+export const outcome = (said: string, url?: unknown) => (typeof url === "string" && url ? `${said}: ${url}` : `${said}.`);
+
 // Whitespace folded, for text shown on one line.
 export const oneLine = (value: unknown) => String(value ?? "").replace(/\s+/g, " ").trim();
 

@@ -1,4 +1,4 @@
-import { call, entries, linkIn, listIn, moreThan, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
+import { call, entries, linkIn, listIn, moreThan, outcome, paged, part, pathId, queryIn, queryWithin, send, snip, textWithin, when } from "./shared.ts";
 import type { Param } from "../agent.ts";
 import type { Json, Tool } from "./shared.ts";
 
@@ -106,7 +106,7 @@ export const NOTION_TOOLS: Tool[] = [
       const parentId = notionId(args.parent, "parent must be a Notion page or database id, or a notion.so link, from notion.search or notion.page.");
       const where = args.parentKind === "database" ? "row" : "page";
       const created = await send(ctx, "notion", "/api/notion/pages", { parentId, parentKind: args.parentKind, title: args.title, text: args.text ?? "" }, `Whether the Notion ${where} "${snip(args.title, 100)}" was created is unknown`);
-      return `Created the Notion ${where} "${snip(args.title, 100)}": ${created.url}`;
+      return outcome(`Created the Notion ${where} "${snip(args.title, 100)}"`, created.url);
     },
   },
   {
@@ -123,7 +123,7 @@ export const NOTION_TOOLS: Tool[] = [
     async run(args, ctx) {
       const id = notionId(args.id, PAGE_ID);
       const added = await send(ctx, "notion", `/api/notion/pages/${id}/append`, { text: args.text }, "Whether the text was added to the Notion page is unknown");
-      return `Added the text to the end of the Notion page: ${added.url}`;
+      return outcome("Added the text to the end of the Notion page", added.url);
     },
   },
   {
@@ -140,7 +140,7 @@ export const NOTION_TOOLS: Tool[] = [
     async run(args, ctx) {
       const id = notionId(args.id, PAGE_ID);
       const comment = await send(ctx, "notion", `/api/notion/pages/${id}/comments`, { text: args.text }, "Whether the comment was posted on the Notion page is unknown");
-      return `Commented on the Notion page: ${comment.url}`;
+      return outcome("Commented on the Notion page", comment.url);
     },
   },
 ];
