@@ -45,6 +45,16 @@ export type IssueSummary = {
   parent: string | null;
 };
 
+type LinkedIssue = { key: string; summary: string; status: string };
+export type IssueDetail = IssueSummary & {
+  description: string;
+  comments: Array<{ id: string; author: string; created: string | null; text: string }>;
+  commentCount: number;
+  links: Array<LinkedIssue & { relation: string }>;
+  subtasks: LinkedIssue[];
+  attachments: Array<{ filename: string; size: number | null }>;
+};
+
 // The fields of an issue in a list. Sprint and story points are custom fields, added per site.
 const LIST_FIELDS = ["summary", "status", "issuetype", "updated", "created", "labels", "reporter", "assignee", "priority", "duedate", "parent"];
 
@@ -194,6 +204,46 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return "error" in result ? result : { issues: result.issues.map((issue) => toSummary(issue, customFields)), more: result.more };
   }
 
+  // One issue whole: its list fields, the description as text, the newest 100 comments (oldest
+  // first) with how many there are, linked issues, subtasks and attachment names.
+  async function getIssue(issueKey: string): Promise<Failure | { issue: IssueDetail }> {
+    const path = issuePath(issueKey);
+    const { fields, customFields } = await listFields();
+    const issueFields = [...fields, "description", "issuelinks", "subtasks", "attachment"].join(",");
+    const [issueResponse, commentResponse] = await Promise.all([
+      jiraRequest(`${path}?${new URLSearchParams({ fields: issueFields })}`),
+      jiraRequest(`${path}/comment?${new URLSearchParams({ maxResults: "100", orderBy: "-created" })}`),
+    ]);
+    if (!issueResponse.ok) return failure(issueResponse);
+    if (!commentResponse.ok) return failure(commentResponse);
+    const issue = await issueResponse.json() as JiraIssue;
+    const page = await commentResponse.json() as { comments?: Array<{ id?: unknown; author?: unknown; created?: unknown; body?: unknown }>; total?: number };
+    const comments = (page.comments ?? []).map((comment) => ({
+      id: String(comment.id ?? ""),
+      author: text((comment.author as { displayName?: unknown } | undefined)?.displayName) ?? "Unknown",
+      created: text(comment.created),
+      text: toPlainText(comment.body).trim(),
+    })).reverse();
+    const linked = (value: unknown) => {
+      const other = value as { key?: unknown; fields?: { summary?: unknown; status?: unknown } } | undefined;
+      return { key: text(other?.key) ?? "", summary: text(other?.fields?.summary) ?? "", status: nameOf(other?.fields?.status) ?? "Unknown" };
+    };
+    const issueLinks = Array.isArray(issue.fields?.issuelinks) ? issue.fields.issuelinks as Array<{ type?: { inward?: unknown; outward?: unknown }; inwardIssue?: unknown; outwardIssue?: unknown }> : [];
+    const subtasks = Array.isArray(issue.fields?.subtasks) ? issue.fields.subtasks : [];
+    const attachments = Array.isArray(issue.fields?.attachment) ? issue.fields.attachment as Array<{ filename?: unknown; size?: unknown }> : [];
+    return { issue: {
+      ...toSummary(issue, customFields),
+      description: toPlainText(issue.fields?.description).trim(),
+      comments,
+      commentCount: typeof page.total === "number" ? page.total : comments.length,
+      links: issueLinks.map((link) => link.outwardIssue
+        ? { relation: text(link.type?.outward) ?? "relates to", ...linked(link.outwardIssue) }
+        : { relation: text(link.type?.inward) ?? "relates to", ...linked(link.inwardIssue) }),
+      subtasks: subtasks.map(linked),
+      attachments: attachments.map((attachment) => ({ filename: text(attachment.filename) ?? "unnamed", size: typeof attachment.size === "number" ? attachment.size : null })),
+    } };
+  }
+
   async function getAssignedIssues(): Promise<Array<IssueSummary & { description: string }>> {
     if (!jiraConnection.connected || !jiraConnection.cloudId) {
       throw new Error("Jira is not connected. Connect Jira.");
@@ -308,5 +358,5 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     return { key: result.key, url: issueUrl(result.key) };
   }
 
-  return { getAssignedIssues, search, getProjects, getTransitions, updateIssue, createIssue };
+  return { getAssignedIssues, search, getIssue, getProjects, getTransitions, updateIssue, createIssue };
 }

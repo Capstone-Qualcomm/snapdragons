@@ -102,6 +102,12 @@ export function createJiraServer(options: ServerOptions = {}) {
         return true;
       }
 
+      const issuePath = req.method === "GET" && url.pathname.match(/^\/api\/jira\/issues\/([^/]+)$/);
+      if (issuePath) {
+        await respond(res, () => jiraApi.getIssue(decodeURIComponent(issuePath[1])));
+        return true;
+      }
+
       const transitionsPath = req.method === "GET" && url.pathname.match(/^\/api\/jira\/issues\/([^/]+)\/transitions$/);
       if (transitionsPath) {
         await respond(res, () => jiraApi.getTransitions(decodeURIComponent(transitionsPath[1])));

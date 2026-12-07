@@ -535,6 +535,84 @@ test("does not send Jira an empty or overlong JQL query", async () => {
   assert.equal(searched, false);
 });
 
+const adf = (line: string) => ({ type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: line }] }] });
+
+// Jira's answers for reading SD-7 whole: the issue, then its comments newest first.
+function readIssueAnswer(seen: URL[] = []) {
+  return ({ url, init }: { url: URL; init: RequestInit }) => {
+    if (init.method !== undefined && init.method !== "GET") return undefined;
+    if (url.pathname.endsWith("/rest/api/3/issue/SD-7")) {
+      seen.push(url);
+      const { key, fields } = exampleIssue();
+      return Response.json({ key, fields: {
+        ...fields,
+        issuelinks: [
+          { type: { inward: "is blocked by", outward: "blocks" }, outwardIssue: { key: "SD-9", fields: { summary: "Ship it", status: { name: "To Do" } } } },
+          { type: { inward: "is blocked by", outward: "blocks" }, inwardIssue: { key: "SD-3", fields: { summary: "Design", status: { name: "Done" } } } },
+        ],
+        subtasks: [{ key: "SD-8", fields: { summary: "Write tests", status: { name: "In Progress" } } }],
+        attachment: [{ filename: "trace.log", size: 2048, content: "https://example.atlassian.net/secure/attachment/1" }],
+      } });
+    }
+    if (url.pathname.endsWith("/rest/api/3/issue/SD-7/comment")) {
+      seen.push(url);
+      return Response.json({ total: 140, comments: [
+        { id: "202", author: { displayName: "Sam" }, created: "2026-12-02T10:00:00.000+0000", body: adf("Second") },
+        { id: "201", author: { displayName: "Riley" }, created: "2026-12-01T10:00:00.000+0000", body: adf("First") },
+      ] });
+    }
+    return undefined;
+  };
+}
+
+test("reads one Jira issue whole by its key", async () => {
+  const seen: URL[] = [];
+  const baseUrl = await startServer({ fetch: createJiraFetch({ answer: readIssueAnswer(seen) }) });
+  await connectJira(baseUrl);
+  const { response, body } = await request(baseUrl, "/api/jira/issues/SD-7");
+
+  assert.equal(response.status, 200);
+  const [issueUrl, commentUrl] = seen;
+  assert.match(issueUrl.searchParams.get("fields") ?? "", /^summary,.*,description,issuelinks,subtasks,attachment$/);
+  assert.equal(commentUrl.searchParams.get("maxResults"), "100");
+  assert.equal(commentUrl.searchParams.get("orderBy"), "-created");
+  assert.equal(body.issue.key, "SD-7");
+  assert.equal(body.issue.description, "Details");
+  assert.equal(body.issue.priority, "High");
+  assert.deepEqual(body.issue.comments, [
+    { id: "201", author: "Riley", created: "2026-12-01T10:00:00.000+0000", text: "First" },
+    { id: "202", author: "Sam", created: "2026-12-02T10:00:00.000+0000", text: "Second" },
+  ]);
+  assert.equal(body.issue.commentCount, 140);
+  assert.deepEqual(body.issue.links, [
+    { relation: "blocks", key: "SD-9", summary: "Ship it", status: "To Do" },
+    { relation: "is blocked by", key: "SD-3", summary: "Design", status: "Done" },
+  ]);
+  assert.deepEqual(body.issue.subtasks, [{ key: "SD-8", summary: "Write tests", status: "In Progress" }]);
+  assert.deepEqual(body.issue.attachments, [{ filename: "trace.log", size: 2048 }]);
+});
+
+test("passes on Jira's 404 for an issue that does not exist or cannot be seen", async () => {
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: ({ url }) => url.pathname.includes("/rest/api/3/issue/SD-404") ? jiraError(404, "Issue does not exist or you do not have permission to see it.") : undefined,
+  }) });
+  await connectJira(baseUrl);
+  const { response, body } = await request(baseUrl, "/api/jira/issues/SD-404");
+
+  assert.equal(response.status, 404);
+  assert.equal(body.error, "Issue does not exist or you do not have permission to see it.");
+});
+
+test("answers 502 when Jira fails to give an issue's comments", async () => {
+  const issueAnswer = readIssueAnswer();
+  const baseUrl = await startServer({ fetch: createJiraFetch({
+    answer: (request) => request.url.pathname.endsWith("/comment") ? jiraError(500, "Oops") : issueAnswer(request),
+  }) });
+  await connectJira(baseUrl);
+
+  assert.equal((await request(baseUrl, "/api/jira/issues/SD-7")).response.status, 502);
+});
+
 test("listens on loopback only", async () => {
   await startServer();
   assert.equal(([...servers][0].address() as { address: string }).address, "127.0.0.1");
