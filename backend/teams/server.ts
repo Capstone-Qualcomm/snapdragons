@@ -53,6 +53,10 @@ export function createTeamsServer(options: ServerOptions = {}) {
         await answer(res, () => teamsApi.readChat(decodePart(chatMessages[1]), url.searchParams.get("before") ?? undefined));
         return true;
       }
+      if (req.method === "POST" && chatMessages) {
+        await answer(res, async () => ({ ok: true, id: await teamsApi.sendMessage(decodePart(chatMessages[1]), await readText(req)) }));
+        return true;
+      }
       const messagePath = req.method === "POST" && url.pathname.match(/^\/api\/teams\/messages\/([^/]+)\/message$/);
       if (messagePath) {
         await answer(res, async () => {

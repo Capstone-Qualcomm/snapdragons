@@ -440,3 +440,29 @@ test("reading a chat refuses a bad id or time, passes on Teams' refusal, and say
   assert.deepEqual(await read("../me"), [400, { error: "Teams chat could not be identified." }]);
   assert.deepEqual(await read("19:quiet@thread.v2", "?before=yesterday"), [400, { error: "before must be a date and time, like 2026-12-01T09:00:00Z." }]);
 });
+
+test("posts a message to a chat by its id", async () => {
+  let sent: unknown;
+  const { fetchImpl } = fakeMicrosoft((url, init) => {
+    if (url.pathname === "/v1.0/chats/19%3Au1_u2%40unq.gbl.spaces/messages" && init?.method === "POST") {
+      sent = JSON.parse(String(init.body));
+      return Response.json({ id: "1765000000000" }, { status: 201 });
+    }
+    return undefined;
+  });
+  const base = await startServer(fetchImpl);
+  await connectTeams(base);
+  const post = (id: string, body: unknown) => fetch(base + `/api/teams/chats/${encodeURIComponent(id)}/messages`, { method: "POST", body: JSON.stringify(body) });
+
+  const response = await post("19:u1_u2@unq.gbl.spaces", { text: " On my way " });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, id: "19:u1_u2@unq.gbl.spaces:1765000000000" });
+  assert.deepEqual(sent, { body: { contentType: "text", content: "On my way" } });
+
+  sent = undefined;
+  const blank = await post("19:u1_u2@unq.gbl.spaces", { text: "" });
+  assert.deepEqual([blank.status, await blank.json()], [400, { error: "Message must be text." }]);
+  const elsewhere = await post("19:u1_u2@unq.gbl.spaces/../../me", { text: "Hi" });
+  assert.deepEqual([elsewhere.status, await elsewhere.json()], [400, { error: "Teams chat could not be identified." }]);
+  assert.equal(sent, undefined);
+});
