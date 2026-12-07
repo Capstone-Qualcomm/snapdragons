@@ -15,7 +15,7 @@ import type { Json } from "./plan.ts";
 // message. It sometimes wraps its JSON in prose or a code fence, which is let through, and
 // sometimes says nothing, which is a bad reply like any other and gets a repair turn.
 
-const SYSTEM = "You do work for one person with tools that read their apps. Every reply you give is exactly one JSON object, in the format the first message sets out.";
+const SYSTEM = "You do work for one person with tools that read their apps and, once they approve, change things in them. Every reply you give is exactly one JSON object, in the format the first message sets out.";
 
 const NEXT_TURN = "Reply with your next action as one JSON object.";
 const LAST_TURN = 'This is your last turn in this step. Reply with a "final" action now: answer from what you have, and say what is still missing.';
@@ -273,7 +273,7 @@ function brief(context: AgentContext, tools: ToolSpec[], manifest: ToolSpec[], p
   return [
     context.child
       ? "You are doing one part of a person's request. Other workers do the other parts at the same time, and your answer goes back to the one who split the request up."
-      : "You are doing a request for a person, using tools that read their apps.",
+      : `You are doing a request for a person, using tools that read their apps${writes.length ? " and, once they approve, change things in them" : ""}.`,
     "You work in turns. Each reply is one action, and you see its result before your next reply.",
     "",
     "## How to reply",

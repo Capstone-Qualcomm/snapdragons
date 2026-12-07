@@ -30,7 +30,11 @@ test("a fresh root step gets a short system message, then the rules, its tools, 
   const messages = buildMessages(context(), [], MANIFEST, { lastTurn: false });
   assert.equal(roles(messages), "system user");
   assert.ok(messages[0].content.length < 250, "the system message stays short");
+  assert.match(messages[0].content, /tools that read their apps and, once they approve, change things in them/);
   const brief = messages[1].content;
+  assert.ok(brief.startsWith("You are doing a request for a person, using tools that read their apps and, once they approve, change things in them."));
+  const readOnly = buildMessages(context({ tools: ["jira.my_issues"] }), [], MANIFEST, { lastTurn: false })[1].content;
+  assert.ok(readOnly.startsWith("You are doing a request for a person, using tools that read their apps.\n"), "a job with no write tools is not told it can change things");
   for (const type of ["tool", "spawn", "propose", "final"]) assert.ok(brief.includes(`{"type":"${type}"`), `an example of ${type}`);
   assert.match(brief, /- jira\.my_issues: .*\n {2}- status \(string, one of: open, done\)/);
   assert.match(brief, /- slack\.thread: .*\n {2}- id \(string, required\): The message id\.\n {2}- limit \(number\)/);
