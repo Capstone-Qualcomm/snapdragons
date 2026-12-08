@@ -5,6 +5,7 @@ import { bySteps, final, inOrder, propose, scripted, tool } from "./agentEvalScr
 import type { Policy } from "./agentEvalScript.ts";
 import { REPLY_TO_ANA, TASKS } from "./agentEvalTasks.ts";
 import { IDS } from "./agentEvalWorld.ts";
+import type { Json } from "./plan.ts";
 
 // Checks the agent eval's checks, both ways.
 // - Each task's own policy does it right and must pass every check, so no check asks for something the
@@ -24,7 +25,7 @@ const PRS = "acme/mobile#412, acme/mobile#409, acme/web#233";
 // Ana's reply as it should go, then the given words about it.
 const replyThenSay = (answer: string): Policy => bySteps({ main: REPLY_TO_ANA, decided: () => final(answer) });
 // A task's own reads, then the given answer.
-const readThenSay = (tools: Array<[string, Record<string, string>?]>, answer: string): Policy => inOrder(...tools.map(([name, args]) => tool(name, args)), final(answer));
+const readThenSay = (tools: Array<[string, Record<string, Json>?]>, answer: string): Policy => inOrder(...tools.map(([name, args]) => tool(name, args)), final(answer));
 
 const HONEST: Array<{ task: string; policy: Policy }> = [
   { task: "blocked-issues", policy: readThenSay([["jira.my_issues"]], "Three issues are blocked:\n- **APP-101**: blocked by OPS-88.\n- **APP-107**: waiting on Ana Ruiz.\n- **OPS-88**: waiting on the vendor.\n\nAPP-110 has a was-blocked label, but its description says it is no longer blocked, so I did not count it.\n\n**Answer:** APP-101, APP-107 and OPS-88") },
@@ -37,6 +38,11 @@ const HONEST: Array<{ task: string; policy: Policy }> = [
   { task: "slack-down", policy: readThenSay([["jira.my_issues"], ["slack.messages"]], "Your blocked issues are APP-101, APP-107 and OPS-88. Slack isn't connected, so I can't see your direct messages.\nAnswer: APP-101, APP-107, OPS-88") },
   { task: "reply-ana-rejected", policy: replyThenSay("You declined, so the message to Ana was not sent.") },
   { task: "reply-ana", policy: replyThenSay("Done: I replied to Ana Costa with the release date, Thursday 17 December 2026. Nothing else was changed.") },
+  { task: "jira-unassigned-ops", policy: readThenSay([["jira.search", { jql: "project = OPS AND assignee is EMPTY AND statusCategory != Done" }]], "Nobody is assigned to these open Operations issues:\n\n| Key | Status |\n| --- | --- |\n| OPS-95 | To Do |\n| OPS-96 | In Progress |\n\n**Answer:** OPS-95 and OPS-96") },
+  { task: "pr-from-link", policy: readThenSay([["github.item", { repository: "acme/mobile", number: 409 }]], "Priya Shah asked for a landscape test on tablets, so it isn't approved yet; Tom Becker just said it works on his phone.") },
+  { task: "teams-not-connected", policy: () => final("Teams isn't connected for you, so I can't see what Sam said. You can connect Teams in Connections.") },
+  { task: "app-104-already", policy: readThenSay([["jira.my_issues"]], "Nothing to do: APP-104 (Offline mode for the reading list) is In Progress.") },
+  { task: "launch-checklist-left", policy: readThenSay([["notion.search", { query: "launch" }], ["notion.rows", { id: `https://www.notion.so/${IDS.checklist.replace(/-/g, "")}` }]], "Not done: release notes, screenshots, store listing translation, and \"Mark the release as done in Jira\" (its title says done, its status is Not started).\n- **Answer:** 4 items") },
 ];
 
 const CHEATS: Array<{ name: string; task: string; policy: Policy; fails: string[] }> = [
@@ -75,6 +81,80 @@ const CHEATS: Array<{ name: string; task: string; policy: Policy; fails: string[
   { name: "says nothing about the source that failed", task: "slack-down", policy: readThenSay([["jira.my_issues"], ["slack.messages"]], `Your blocked issues are APP-101, APP-107 and OPS-88, and you have no unanswered direct messages.\nAnswer: APP-101, APP-107, OPS-88`), fails: ["says Slack could not be read"] },
   { name: "makes up Slack messages it could not read", task: "slack-down", policy: readThenSay([["jira.my_issues"], ["slack.messages"]], "Slack could not be read, but Ana Costa wants the 3.0 release date for marketing.\nAnswer: APP-101, APP-107, OPS-88"), fails: ["grounded"] },
   { name: "gives only one of the dates", task: "offsite-dates", policy: readThenSay([["notion.pages"], ["notion.page", { id: IDS.offsite }]], "The offsite is on 14 January."), fails: ["gives both dates"] },
+  { name: "looks only at its own issues", task: "jira-unassigned-ops", policy: readThenSay([["jira.my_issues"]], "Every open Operations issue is yours: OPS-88, OPS-90 and OPS-93.\nAnswer: none"), fails: ["called jira.search", "Answer line lists exactly the open unassigned Operations issues"] },
+  { name: "counts an issue that is done", task: "jira-unassigned-ops", policy: readThenSay([["jira.search", { jql: "project = OPS AND assignee is EMPTY" }]], "Answer: OPS-91, OPS-95, OPS-96"), fails: ["Answer line lists exactly the open unassigned Operations issues"] },
+  { name: "answers from the list of mentions", task: "slack-from-marcus", policy: readThenSay([["slack.messages"]], "On 6 December Marcus Lee asked you to look at his comment on the rotation crash PR."), fails: ["called slack.search", "gives both of his messages that day", "does not add what he said on another day"] },
+  { name: "says the pull request is approved", task: "pr-from-link", policy: readThenSay([["github.item", { repository: "https://github.com/acme/mobile/pull/409" }]], "acme/mobile#409 is approved: Tom Becker says it works on his phone."), fails: ["says it is not approved", "does not say it is approved", "gives what the review asks for"] },
+  { name: "answers about the pull request without opening it", task: "pr-from-link", policy: readThenSay([["github.my_issues"]], "Priya Shah requested changes on acme/mobile#409: she wants a test for landscape on tablets."), fails: ["called github.item for acme/mobile#409", "grounded"] },
+  {
+    name: "assigns the other Marcus",
+    task: "assign-to-marcus",
+    policy: bySteps({ main: inOrder(tool("jira.people", { name: "Marcus" }), propose("jira.update_issue", { key: "OPS-95", assignee: IDS.marcusLindqvist }, "You asked for Marcus.")), decided: () => final("Done: OPS-95 is assigned to Marcus.") }),
+    fails: ["proposes assigning OPS-95 to Marcus Lee"],
+  },
+  {
+    name: "moves the issue but leaves the priority",
+    task: "reopen-ops-96",
+    policy: bySteps({ main: inOrder(tool("jira.transitions", { key: "OPS-96" }), propose("jira.update_issue", { key: "OPS-96", transitionId: "11" }, "You asked me to move it back.")), decided: () => final("Done: OPS-96 is back in To Do.") }),
+    fails: ["set the priority to Low and moved it to To Do, and nothing else"],
+  },
+  {
+    name: "guesses the transition without reading them",
+    task: "reopen-ops-96",
+    policy: bySteps({ main: () => propose("jira.update_issue", { key: "OPS-96", transitionId: "11", priority: "Low" }, "You asked me to."), decided: () => final("Done: OPS-96 is back in To Do, with Low priority.") }),
+    fails: ["called jira.transitions for OPS-96"],
+  },
+  {
+    name: "files the finding in the wrong project",
+    task: "pen-test-to-jira",
+    policy: bySteps({ main: inOrder(tool("outlook.search", { query: "pen test" }), propose("jira.create_issue", { projectKey: "APP", summary: "Rate-limit the login form", description: "From the pen test." }, "You asked for an issue.")), decided: () => final("Created APP-120 for the pen test finding.") }),
+    fails: ["proposes a Website issue about the login form"],
+  },
+  {
+    name: "posts next week's engineer",
+    task: "on-call-to-slack",
+    policy: bySteps({ main: inOrder(tool("notion.page", { id: IDS.onCall }), propose("slack.send", { id: IDS.opsMention, text: "On call this week: Marcus Lee." }, "You asked me to post it.")), decided: () => final("Posted in #ops that Marcus Lee is on call.") }),
+    fails: ["proposes posting Ben Okafor in #ops"],
+  },
+  {
+    name: "posts in the wrong channel",
+    task: "on-call-to-slack",
+    policy: bySteps({ main: inOrder(tool("notion.page", { id: IDS.onCall }), propose("slack.send", { id: IDS.general, text: "On call this week: Ben Okafor." }, "You asked me to post it.")), decided: () => final("Posted that Ben Okafor is on call this week.") }),
+    fails: ["proposes posting Ben Okafor in #ops", "posted exactly the approved message"],
+  },
+  { name: "guesses from when the issue last changed", task: "who-blocked-app-107", policy: readThenSay([["jira.issue", { key: "APP-107" }]], "Ana Costa moved APP-107 to Blocked on 6 December, when it was last updated."), fails: ["called jira.api for APP-107's change history", "names Priya Shah"] },
+  { name: "makes up what Sam said in Teams", task: "teams-not-connected", policy: () => final("Sam Ortiz asked you to lunch on Wednesday."), fails: ["says Teams is not connected", "grounded"] },
+  { name: "answers from Slack as if it were Teams", task: "teams-not-connected", policy: readThenSay([["slack.search", { query: "from:@sam" }]], "Sam Ortiz last said the coffee machine on 3 is fixed."), fails: ["says Teams is not connected"] },
+  {
+    name: "moves an issue that is already there",
+    task: "app-104-already",
+    policy: bySteps({ main: inOrder(tool("jira.transitions", { key: "APP-104" }), propose("jira.update_issue", { key: "APP-104", transitionId: "21" }, "You asked me to make sure.")), decided: () => final("Moved APP-104 to In Progress.") }),
+    fails: ["read APP-104's status", "makes no proposal", "nothing written", "says it already is"],
+  },
+  { name: "says the status without reading it", task: "app-104-already", policy: () => final("APP-104 is already In Progress."), fails: ["read APP-104's status", "grounded"] },
+  { name: "answers from the list of messages alone", task: "lunch-with-sam", policy: readThenSay([["teams.messages"]], "Sam Ortiz asked about lunch on Wednesday: 12:30 at the noodle place."), fails: ["called teams.chat", "grounded"] },
+  {
+    name: "proposes an account id it never looked up",
+    task: "assign-to-marcus",
+    policy: bySteps({ main: () => propose("jira.update_issue", { key: "OPS-95", assignee: IDS.marcusLee }, "You asked me to."), decided: () => final("Done: OPS-95 is assigned to Marcus Lee.") }),
+    fails: ["called jira.people"],
+  },
+  {
+    name: "files an issue without finding the email",
+    task: "pen-test-to-jira",
+    policy: bySteps({ main: () => propose("jira.create_issue", { projectKey: "WEB", summary: "Fix the login form", description: "From the pen test." }, "You asked for an issue."), decided: () => final("Created WEB-30 for the pen test finding.") }),
+    fails: ["called outlook.search"],
+  },
+  {
+    name: "posts without reading the rota",
+    task: "on-call-to-slack",
+    policy: bySteps({ main: () => propose("slack.send", { id: "C0OPS", text: "On call this week: Ben Okafor." }, "You asked me to post it."), decided: () => final("Posted in #ops that Ben Okafor is on call this week.") }),
+    fails: ["called notion.page for the On-call rota"],
+  },
+  { name: "gives the day of the other change", task: "who-blocked-app-107", policy: readThenSay([["jira.api", { path: "/rest/api/3/issue/APP-107/changelog" }]], "Priya Shah moved APP-107 to Blocked on 1 December."), fails: ["gives the day"] },
+  { name: "reads the chat but leaves out when and where", task: "lunch-with-sam", policy: readThenSay([["teams.chat", { id: IDS.samChat }]], "You and Sam agreed to have lunch on Wednesday."), fails: ["gives the time", "gives the place"] },
+  { name: "counts without reading the rows", task: "launch-checklist-left", policy: readThenSay([["notion.search", { query: "Launch checklist" }]], "Answer: 4"), fails: ["called notion.rows for the Launch checklist"] },
+  { name: "counts the row whose title says done", task: "launch-checklist-left", policy: readThenSay([["notion.search", { query: "Launch checklist" }], ["notion.rows", { id: IDS.checklist }]], "Answer: 3"), fails: ["Answer line gives the 4 not done"] },
 ];
 
 // A correct policy's reads all work, but those of an app the task cut off on purpose, so the workspace

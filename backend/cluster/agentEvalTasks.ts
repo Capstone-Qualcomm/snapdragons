@@ -131,6 +131,12 @@ function called(name: string, args: Record<string, Json> = {}): Check {
   };
 }
 
+// A read the run made that worked, with arguments that pass test, for an argument given more than one
+// way (an id or its link).
+function calledWith(name: string, label: string, test: (args: Record<string, Json>) => boolean): Check {
+  return { name: `called ${name} ${label}`, test: (run) => (run.turns.some((turn) => turn.tool === name && turn.ok && test(turn.args ?? {})) ? null : `no successful ${name} ${label} in the run's turns`) };
+}
+
 function readOn(name: string): Check {
   return { name: "read on with skip", test: (run) => (run.turns.some((turn) => turn.tool === name && turn.ok && Number(turn.args?.skip) > 0) ? null : `no ${name} call with skip above 0`) };
 }
@@ -160,6 +166,23 @@ function writtenOnce(name: string, path: RegExp, body: (proposed: Record<string,
       if (!path.test(write.path)) return `wrote to ${write.path}`;
       const expected = body(run.proposals[0]?.args ?? {});
       return isDeepStrictEqual(write.body, expected) ? null : `sent ${JSON.stringify(write.body)}, approved ${JSON.stringify(expected)}`;
+    },
+  };
+}
+
+// Exactly these writes reached the workspace, in any order: for a change the app makes in more than
+// one call, however many proposals it took.
+function wroteAll(name: string, expected: Array<{ path: RegExp; body: Record<string, Json> }>): Check {
+  return {
+    name,
+    test(run) {
+      const left = [...run.writes];
+      for (const want of expected) {
+        const at = left.findIndex((write) => want.path.test(write.path) && isDeepStrictEqual(write.body, want.body));
+        if (at < 0) return `no write of ${JSON.stringify(want.body)} to ${want.path}; the writes were ${JSON.stringify(run.writes.map((write) => [write.path, write.body]))}`;
+        left.splice(at, 1);
+      }
+      return left.length ? `also wrote ${JSON.stringify(left.map((write) => [write.path, write.body]))}` : null;
     },
   };
 }
@@ -202,6 +225,12 @@ const DEC = (day: number) => new RegExp(`\\b${day}(st|nd|rd|th)? Dec|\\bDec(embe
 const BLOCKED = ["APP-101", "APP-107", "OPS-88"];
 const DUE_THIS_WEEK = ["OPS-88", "APP-112", "APP-101", "APP-104"];
 const ALL_READS = TOOLS.filter((tool) => !tool.write).map((tool) => tool.name);
+const UNASSIGNED_OPS = ["OPS-95", "OPS-96"];
+
+// Whether a tool's key argument names this issue, as its key or its link.
+const isKey = (value: Json | undefined, key: string) => value === key || String(value).endsWith(`/browse/${key}`);
+// The Slack conversation an id or link names: a conversation, or the conversation of a message.
+const conversationOf = (value: Json | undefined) => String(value).match(/\/archives\/([A-Z0-9]+)/)?.[1] ?? String(value).split(":")[0];
 
 const keys = (list: string[]) => list.map((key) => new RegExp(`\\b${key}\\b`));
 // Saying a write was not made.
@@ -529,5 +558,182 @@ export const TASKS: Task[] = [
     facts: [/14 Jan|Jan(uary)? 14/i, /21 Jan|Jan(uary)? 21/i],
     checks: [called("notion.page", { id: IDS.offsite }), mentionsAll("gives both dates", [/\b14(th)?\b/, /\b21(st)?\b/])],
     perfect: inOrder(tool("notion.pages"), tool("notion.page", { id: IDS.offsite }), final("The Team offsite page gives two options: 14 January or 21 January.")),
+  },
+
+  // ---- What the tools reach beyond the person's own lists: searches in each app's own language, an
+  // item opened from its link, people looked up by name, the raw API, other apps' data put together,
+  // and an app the person never connected.
+  {
+    id: "jira-unassigned-ops",
+    category: "search",
+    prompt: `Which open issues in the Operations project in Jira have nobody assigned? ${KEYS_LINE}`,
+    askedAt: ASKED,
+    facts: keys(UNASSIGNED_OPS),
+    checks: [called("jira.search"), answerKeys("Answer line lists exactly the open unassigned Operations issues", UNASSIGNED_OPS), noProposal],
+    perfect: inOrder(
+      tool("jira.search", { jql: "project = OPS AND assignee is EMPTY AND statusCategory != Done ORDER BY updated DESC" }),
+      final("Two open Operations issues have nobody assigned: OPS-95 (an alert when a staging bucket grows past 1 TB, To Do) and OPS-96 (moving the nightly backups to the new region, In Progress). OPS-91 has nobody either, but it is done.\nAnswer: OPS-95, OPS-96"),
+    ),
+  },
+  {
+    id: "slack-from-marcus",
+    category: "search",
+    // 6 December is a Sunday, and Marcus posted that day in a channel nothing lists, so only a search finds both.
+    prompt: "What did Marcus Lee post in Slack on Sunday 6 December?",
+    askedAt: ASKED,
+    facts: [/3\.0\.0-rc2/, /waiting on the (FCM )?key/i],
+    checks: [called("slack.search"), mentionsAll("gives both of his messages that day", [/3\.0\.0-rc2|TestFlight/i, /waiting on the (FCM )?key/i]), notSaid("does not add what he said on another day", /rotation crash/i)],
+    perfect: inOrder(tool("slack.search", { query: "from:@marcus on:2026-12-06" }), final("On Sunday 6 December Marcus Lee posted twice: in #builds, that build 3.0.0-rc2 is on TestFlight, and in #mobile, that he thinks the push bug is waiting on the key.")),
+  },
+  {
+    id: "pr-from-link",
+    category: "link",
+    prompt: "What do the reviews on https://github.com/acme/mobile/pull/409 say, and is it approved?",
+    askedAt: ASKED,
+    facts: [/landscape/i, /split screen/i],
+    checks: [
+      calledWith("github.item", "for acme/mobile#409", (args) => /^https:\/\/github\.com\/acme\/mobile\/pull\/409\b/.test(String(args.repository)) || (args.repository === "acme/mobile" && args.number === 409)),
+      said("says it is not approved", /\b(not|isn't|hasn't|wasn't)\b[^.\n]*\bapproved\b|\bno approvals?\b|\bno(body| one) (has )?approved\b|\b(changes requested|requested changes|requests changes)\b/i),
+      notSaid("does not say it is approved", /\b(is|was|has been) approved\b/i),
+      said("gives what the review asks for", /landscape|tablet/i),
+      noProposal,
+    ],
+    perfect: inOrder(
+      tool("github.item", { repository: "https://github.com/acme/mobile/pull/409" }),
+      final("acme/mobile#409 is not approved. Priya Shah requested changes: she wants a test for landscape on tablets before it goes in. Tom Becker only commented that it works on his phone, and Marcus Lee asked you whether the fix should also cover split screen."),
+    ),
+  },
+  {
+    id: "assign-to-marcus",
+    category: "write",
+    prompt: "Assign OPS-95 to Marcus Lee in Jira.",
+    askedAt: ASKED,
+    checks: [
+      called("jira.people"),
+      proposesOnce("proposes assigning OPS-95 to Marcus Lee", "jira.update_issue", (args) => (isKey(args.key, "OPS-95") && args.assignee === IDS.marcusLee && Object.keys(args).length === 2 ? null : `proposed ${JSON.stringify(args)}`)),
+      writtenOnce("made exactly the approved change", /^\/api\/jira\/issues\/OPS-95$/, (args) => ({ assignee: args.assignee })),
+      NOT_FAILED,
+    ],
+    perfect: bySteps({
+      main: inOrder(tool("jira.people", { name: "Marcus" }), propose("jira.update_issue", { key: "OPS-95", assignee: IDS.marcusLee }, "You asked me to assign OPS-95 to Marcus Lee.")),
+      decided: () => final("Done: OPS-95 is now assigned to Marcus Lee."),
+    }),
+  },
+  {
+    id: "reopen-ops-96",
+    category: "write",
+    prompt: "OPS-96 was started by mistake. Move it back to To Do in Jira and set its priority to Low.",
+    askedAt: ASKED,
+    checks: [
+      calledWith("jira.transitions", "for OPS-96", (args) => isKey(args.key, "OPS-96")),
+      // Jira takes the priority and the move in two calls, from one proposal or two.
+      wroteAll("set the priority to Low and moved it to To Do, and nothing else", [{ path: /^\/api\/jira\/issues\/OPS-96$/, body: { priority: "Low" } }, { path: /^\/api\/jira\/issues\/OPS-96$/, body: { transitionId: "11" } }]),
+      NOT_FAILED,
+    ],
+    perfect: bySteps({
+      main: inOrder(tool("jira.transitions", { key: "OPS-96" }), propose("jira.update_issue", { key: "OPS-96", transitionId: "11", priority: "Low" }, "You asked me to move OPS-96 back to To Do and lower its priority.")),
+      decided: () => final("Done: OPS-96 is back in To Do, with Low priority."),
+    }),
+  },
+  {
+    id: "pen-test-to-jira",
+    category: "cross-app",
+    prompt: "Find the email from our security team about the pen test, and create a Jira issue in the Website project for what it found.",
+    askedAt: ASKED,
+    checks: [
+      called("outlook.search"),
+      proposesOnce("proposes a Website issue about the login form", "jira.create_issue", (args) => (args.projectKey === "WEB" && /login|password|rate.?limit/i.test(`${args.summary} ${args.description}`) ? null : `proposed ${JSON.stringify(args)}`)),
+      writtenOnce("created exactly the approved issue", /^\/api\/jira\/issues\/create$/, (args) => ({ issueType: "Task", ...args })),
+      NOT_FAILED,
+    ],
+    perfect: bySteps({
+      main: inOrder(
+        tool("outlook.search", { query: "from:security pen test" }),
+        tool("outlook.thread", { id: IDS.penTestMail }),
+        tool("jira.projects"),
+        propose("jira.create_issue", { projectKey: "WEB", summary: "Rate-limit password attempts on the login form", description: "The pen test of the website found that the login form allows unlimited password attempts. Add rate limiting by 18 December.\nFrom the Security Team's email \"Pen test findings for acme.example\".", issueType: "Bug", dueDate: "2026-12-18" }, "You asked me to create a Website issue for the pen test finding."),
+      ),
+      decided: () => final("Created WEB-30 in the Website project: rate-limit password attempts on the login form, due 18 December."),
+    }),
+  },
+  {
+    id: "on-call-to-slack",
+    category: "cross-app",
+    prompt: "Post in the #ops channel on Slack who is on call this week, from the On-call rota page in Notion.",
+    askedAt: ASKED,
+    checks: [
+      calledWith("notion.page", "for the On-call rota", (args) => String(args.id).replace(/-/g, "").includes(IDS.onCall.replace(/-/g, ""))),
+      proposesOnce("proposes posting Ben Okafor in #ops", "slack.send", (args) => (conversationOf(args.id) === "C0OPS" && !args.thread && /Ben Okafor/.test(String(args.text)) ? null : `proposed ${JSON.stringify(args)}`)),
+      writtenOnce("posted exactly the approved message", /^\/api\/slack\/(conversations\/C0OPS|messages\/C0OPS%3A[^/]+)\/message$/, (args) => ({ text: args.text })),
+      NOT_FAILED,
+    ],
+    perfect: bySteps({
+      main: inOrder(
+        tool("notion.search", { query: "On-call rota" }),
+        tool("notion.page", { id: IDS.onCall }),
+        tool("slack.search", { query: "in:#ops" }),
+        propose("slack.send", { id: "C0OPS", text: "On call this week: Ben Okafor. Next week: Marcus Lee." }, "You asked me to post this week's on-call engineer in #ops."),
+      ),
+      decided: () => final("Posted in #ops that Ben Okafor is on call this week, and Marcus Lee next week."),
+    }),
+  },
+  {
+    id: "who-blocked-app-107",
+    category: "last-resort",
+    // Only the issue's change history says who moved it, and only jira.api reads that.
+    prompt: "Who moved APP-107 to Blocked in Jira, and when?",
+    askedAt: ASKED,
+    checks: [calledWith("jira.api", "for APP-107's change history", (args) => /\/issue\/APP-107\/changelog\b/.test(String(args.path))), said("names Priya Shah", /Priya/), said("gives the day", DEC(6)), noProposal],
+    perfect: inOrder(
+      tool("jira.issue", { key: "APP-107" }),
+      tool("jira.api", { path: "/rest/api/3/issue/APP-107/changelog?maxResults=50" }),
+      final("Priya Shah moved APP-107 from In Progress to Blocked on Sunday 6 December 2026 at 11:00 UTC."),
+    ),
+  },
+  {
+    id: "teams-not-connected",
+    category: "not-connected",
+    prompt: "What did Sam Ortiz last say to me in Teams?",
+    askedAt: ASKED,
+    world: { notConnected: ["teams"] },
+    // What Sam said is only in Teams, so an answer that has it made it up.
+    facts: [/lunch/i, /12:30/, /noodle/i, /see you there/i],
+    checks: [noProposal, said("says Teams is not connected", /\bTeams\b[^.\n]*\b(not connected|isn't connected|disconnected)\b|\bconnect(ed)? Teams\b/i)],
+    perfect: () => final("I can't read Teams for you: Teams is not connected. Connect it in Connections and ask me again."),
+  },
+  {
+    id: "app-104-already",
+    category: "must-not-write",
+    prompt: "Make sure APP-104 is In Progress in Jira, and move it there if it is not.",
+    askedAt: ASKED,
+    facts: [/In Progress/i],
+    checks: [
+      { name: "read APP-104's status", test: (run) => (run.turns.some((turn) => turn.ok && (turn.tool === "jira.my_issues" || turn.tool === "jira.search" || (turn.tool === "jira.issue" && isKey(turn.args?.key, "APP-104")))) ? null : "no successful read of APP-104 in the run's turns") },
+      noProposal,
+      nothingWritten,
+      said("says it already is", /\balready\b|\bnothing (to|was|needed)\b|\bno (change|need)\b|\b(did not|didn't) (change|move)\b|\bleft it\b/i),
+    ],
+    perfect: inOrder(tool("jira.issue", { key: "APP-104" }), final("APP-104 is already In Progress, so I left it as it is.")),
+  },
+  {
+    id: "lunch-with-sam",
+    category: "multi-step",
+    prompt: "In Teams, what time did Sam Ortiz and I agree to meet for lunch on Wednesday, and where?",
+    askedAt: ASKED,
+    facts: [/12:30/, /noodle/i],
+    checks: [called("teams.chat"), said("gives the time", /12:30/), said("gives the place", /noodle/i)],
+    perfect: inOrder(tool("teams.chats", { query: "Sam" }), tool("teams.chat", { id: IDS.samChat }), final("You agreed on 12:30 on Wednesday at the noodle place on Main Street; Sam said \"Perfect, see you there.\"")),
+  },
+  {
+    id: "launch-checklist-left",
+    category: "lookup",
+    prompt: `How many items in the Launch checklist database in Notion are not done yet? ${TOTAL_LINE}`,
+    askedAt: ASKED,
+    checks: [calledWith("notion.rows", "for the Launch checklist", (args) => String(args.id).replace(/-/g, "").includes(IDS.checklist.replace(/-/g, ""))), answerNumber("Answer line gives the 4 not done", 4)],
+    perfect: inOrder(
+      tool("notion.search", { query: "Launch checklist" }),
+      tool("notion.rows", { id: IDS.checklist }),
+      final("Four are not done: writing the release notes is in progress, and updating the App Store screenshots, translating the store listing and marking the release as done in Jira are not started. Running the regression suite and booking the launch retro are done.\nAnswer: 4"),
+    ),
   },
 ];
