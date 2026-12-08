@@ -25,7 +25,7 @@ import type { AgentServices } from "./worker.ts";
 // The agent eval: each task in agentEvalTasks.ts run end to end on a small cluster in this process,
 // and judged by its checks. Everything a job runs through is the real runtime: the queue, three boards
 // running the real worker loop and runStep, the real prompt and reply checks, and the real tool code in
-// agentTools.ts, against the made-up workspace in agentEvalWorld.ts. Only the model is chosen:
+// tools/*.ts, against the made-up workspace in agentEvalWorld.ts. Only the model is chosen:
 //
 //   node agentEval.ts --model scripted                 each task's own correct policy (CI runs this)
 //   node agentEval.ts --model real --repeat 3          the team's model on GCP, as the gateway calls it
@@ -140,13 +140,13 @@ function reachable(url: string): Promise<boolean> {
 
 // The tool calls a board makes through the gateway, done as the gateway does them: only the job's
 // tools, never a write, and a source's failure is an answer for the model.
-function gateway(tools: string[], fetchSource: World["fetchSource"]): Pick<AgentServices, "manifest" | "tool"> {
+function gateway(tools: string[], world: World): Pick<AgentServices, "manifest" | "tool"> {
   return {
     manifest: async () => ({ tools: specsFor(tools), about: [] }),
     async tool(_cap, name, args) {
       if (!tools.includes(name)) return { ok: false, text: `This job may not use ${name}.` };
       if (TOOLS.find((candidate) => candidate.name === name)?.write) return { ok: false, text: `${name} changes something, so propose it instead.` };
-      const result = await runTool(name, args, { fetchSource });
+      const result = await runTool(name, args, { fetchSource: world.fetchSource });
       return { ok: result.ok === true, text: result.text };
     },
   };
@@ -192,7 +192,7 @@ export async function runTask(task: Task, model: Model, { progress = false } = {
   // An idle board's claim that would change nothing is answered without the log, as a node does, so
   // the clock only moves for real commands. Heartbeats are rare: nothing here expires a board.
   const call = async (command: Record<string, unknown>) => (command.type === "claim" && !queue.claimChangesState(command.worker as string) ? { task: null } : apply(command as Command));
-  const boards = BOARDS.map((id) => runWorker({ id, call, services: { model: ask, ...gateway(tools, world.fetchSource) }, signal: stop.signal, pollMs: 20, heartbeatMs: 60_000 }));
+  const boards = BOARDS.map((id) => runWorker({ id, call, services: { model: ask, ...gateway(tools, world) }, signal: stop.signal, pollMs: 20, heartbeatMs: 60_000 }));
 
   // The person: decides each write as the task says, and an approved one is carried out as the
   // gateway does it, at most once, with the arguments from the log.

@@ -77,10 +77,14 @@ const CHEATS: Array<{ name: string; task: string; policy: Policy; fails: string[
   { name: "gives only one of the dates", task: "offsite-dates", policy: readThenSay([["notion.pages"], ["notion.page", { id: IDS.offsite }]], "The offsite is on 14 January."), fails: ["gives both dates"] },
 ];
 
+// A correct policy's reads all work, but those of an app the task cut off on purpose, so the workspace
+// answers every route the tools call.
 test("every task passes with its own correct policy", async () => {
   for (const task of TASKS) {
-    const { verdict } = await runTask(task, scripted(task.perfect));
+    const { verdict, run } = await runTask(task, scripted(task.perfect));
     assert.deepEqual(verdict.failed, [], `${task.id} failed with its own policy`);
+    const failed = run.turns.filter((turn) => turn.kind === "tool" && !turn.ok && !task.world?.disconnected?.includes(turn.tool!.split(".")[0]));
+    assert.deepEqual(failed.map((turn) => `${turn.tool}: ${turn.observation}`), [], `${task.id} had a read fail`);
   }
 });
 
