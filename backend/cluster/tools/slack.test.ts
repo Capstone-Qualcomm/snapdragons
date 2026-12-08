@@ -100,10 +100,21 @@ test("slack.history reads a conversation between two times, and says how to read
   assert.deepEqual(source.seen.map((seen) => seen.path), ["/api/slack/conversations/C1/messages?before=1796169600&after=1796040000"]);
   assert.deepEqual(result, { ok: true, text: [
     "2 messages in C1:",
-    `There are older messages: call again with "before": "${SENT}" to read them.`,
+    `There are older messages: call again with "before": "1796000000.000100" to read them.`,
     "C1:1796000000.000300 | Sam | 2026-12-01 09:30 UTC | second | 4 replies",
     "C1:1796000000.000100 | Maya | 2026-12-01 09:30 UTC | first",
   ].join("\n") });
+});
+
+// The digits after a Slack time's dot order messages within one second, so a page that stops at
+// .000200 must go on from exactly there, or .000100 in the same second is never shown.
+test("slack.history reads on from the exact Slack time of the oldest message shown", async () => {
+  const source = await slack({ more: true, messages: [post("C1:1796000000.000300", "Sam", "later"), post("C1:1796000000.000200", "Maya", "oldest shown")] });
+  const first = await source.run("slack.history", { conversation: "C1" });
+  const before = first.text.match(/"before": "([^"]+)"/)?.[1];
+  assert.equal(before, "1796000000.000200");
+  await source.run("slack.history", { conversation: "C1", before: before! });
+  assert.equal(source.seen[1].path, "/api/slack/conversations/C1/messages?before=1796000000.000200");
 });
 
 test("slack.history takes a conversation id, a message id in it, or its Slack link", async () => {

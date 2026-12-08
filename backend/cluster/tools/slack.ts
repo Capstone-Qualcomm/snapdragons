@@ -25,8 +25,13 @@ function conversationId(value: Json): string {
   return pathId(conversation, CONVERSATION_ID, "conversation must be a Slack conversation id like C0123ABC (or D… for a direct message), or its Slack link.");
 }
 
-// A time the model gives, as Slack's seconds since 1970.
-const slackTime = (value: Json | undefined, name: string) => (value === undefined ? null : String(timeIn(value, name) / 1000));
+// A time the model gives, as Slack's seconds since 1970. A Slack time like 1712345678.000100 is kept
+// exactly: the digits after the dot order the messages within one second.
+const SLACK_TIME = /^\d{1,12}\.\d{1,8}$/;
+const slackTime = (value: Json | undefined, name: string) =>
+  value === undefined ? null : typeof value === "string" && SLACK_TIME.test(value) ? value : String(timeIn(value, name) / 1000);
+// The Slack time in a message id like C0123ABC:1712345678.000100.
+const timeOf = (id: string) => id.slice(id.indexOf(":") + 1);
 
 // A message as the Slack backend's reads give it, and as search gives it: threadId is set on a reply,
 // to its thread's first message.
@@ -103,7 +108,7 @@ export const SLACK_TOOLS: Tool[] = [
     description: "A Slack conversation's messages, newest first, 100 at a time, each with its id and reply count (read replies with slack.thread). before and after narrow it to a time window; before reads further back. It cannot list channels: find a channel's id with slack.search, like in:#dev.",
     params: {
       conversation: { type: "string", description: "A conversation id like C0123ABC (D… for a direct message) from slack.search, slack.people or slack.messages, a message id in it, or the conversation's Slack link." },
-      before: { type: "string", description: "Only messages before this time, like 2026-12-01 or 2026-12-01T09:00:00Z." },
+      before: { type: "string", description: "Only messages before this time, like 2026-12-01 or 2026-12-01T09:00:00Z, or a Slack time like 1712345678.000100." },
       after: { type: "string", description: "Only messages after this time, like 2026-12-01." },
     },
     required: ["conversation"],
@@ -116,7 +121,7 @@ export const SLACK_TOOLS: Tool[] = [
       if (after) bounds.set("after", after);
       const data = await call(ctx, "slack", `/api/slack/conversations/${conversation}/messages${bounds.size ? `?${bounds}` : ""}`);
       const messages = listIn<SlackPost>(data, "messages", "slack");
-      return entries(messages, postLine, `messages in ${conversation}`, args.skip, data.more && messages.length ? [older(messages[messages.length - 1].sentAt)] : []);
+      return entries(messages, postLine, `messages in ${conversation}`, args.skip, data.more && messages.length ? [older(timeOf(messages[messages.length - 1].id))] : []);
     },
   }),
   paged("items", {
