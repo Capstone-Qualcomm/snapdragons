@@ -76,6 +76,16 @@ function issueKey(value: Json): { key: string; site: string } {
   return { key: pathId(key, ISSUE_KEY, "key must be a Jira issue key like APP-12, or an issue's link."), site: link ? `?${new URLSearchParams({ site: link.hostname })}` : "" };
 }
 
+// Why value is neither an issue key nor an issue's link, or null, for a write's check.
+function keyProblem(value: Json): string | null {
+  try {
+    issueKey(value);
+    return null;
+  } catch (cause) {
+    return (cause as Error).message;
+  }
+}
+
 const person = (who: Person) => `${who.displayName} (accountId ${who.accountId})`;
 
 // One issue on one line, starting with its key and ending with its link.
@@ -229,13 +239,17 @@ export const JIRA_TOOLS: Tool[] = [
       storyPointEstimate: { type: "number", description: "Story points, or null to remove the estimate.", enum: STORY_POINTS.map(String), nullable: true },
     },
     required: ["key"],
-    check: (args) => textWithin("description", { max: JIRA_TEXT, blank: true })(args) ?? fieldsProblem(args),
+    check: (args) => {
+      const key = keyProblem(args.key);
+      if (key) return key;
+      if (args.transitionId !== undefined && !/^\d{1,10}$/.test(String(args.transitionId))) return "transitionId must be a transition id from jira.transitions.";
+      if (!Object.keys(given(args, FIELDS)).length && args.transitionId === undefined) return `Give at least one change: transitionId, ${FIELDS.join(", ")}.`;
+      return textWithin("description", { max: JIRA_TEXT, blank: true })(args) ?? fieldsProblem(args);
+    },
     async run(args, ctx) {
       const { key, site } = issueKey(args.key);
-      if (args.transitionId !== undefined && !/^\d{1,10}$/.test(String(args.transitionId))) throw new Error("transitionId must be a transition id from jira.transitions.");
       // Only the changes given, as the issue editor sends them: an absent field is left as it is.
       const fields = given(args, FIELDS);
-      if (!Object.keys(fields).length && args.transitionId === undefined) throw new Error(`Give at least one change: transitionId, ${FIELDS.join(", ")}.`);
       const done = FIELDS.filter((field) => fields[field] !== undefined).map((field) => changed(field, fields[field]));
       // Jira changes the fields and then the status in two calls, and the status can fail after the fields
       // changed. Sent one at a time, in that order, so the outcome can say which part was made. A call
@@ -296,7 +310,7 @@ export const JIRA_TOOLS: Tool[] = [
       body: { type: "string", description: "The comment, as plain text, up to 32,767 characters." },
     },
     required: ["key", "body"],
-    check: textWithin("body", { max: JIRA_TEXT }),
+    check: (args) => keyProblem(args.key) ?? textWithin("body", { max: JIRA_TEXT })(args),
     async run(args, ctx) {
       const { key, site } = issueKey(args.key);
       const posted = await send(ctx, "jira", `/api/jira/issues/${key}/comments${site}`, { body: args.body }, `Whether the comment was posted on ${key} is unknown`);

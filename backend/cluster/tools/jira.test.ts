@@ -184,6 +184,15 @@ test("jira.update_issue is not sent a field Jira would not take", async () => {
   }
 });
 
+test("the Jira writes find every argument problem in their check, the same as when run", () => {
+  const check = (name: string, args: Record<string, Json>) => JIRA_TOOLS.find((tool) => tool.name === name)?.check?.(args);
+  assert.equal(check("jira.update_issue", { key: "APP-12" }), "Give at least one change: transitionId, summary, assignee, priority, labels, dueDate, description, storyPointEstimate.");
+  assert.equal(check("jira.update_issue", { key: "APP-12", transitionId: "Done" }), "transitionId must be a transition id from jira.transitions.");
+  assert.equal(check("jira.update_issue", { key: "../myself", priority: "High" }), "key must be a Jira issue key like APP-12, or an issue's link.");
+  assert.equal(check("jira.comment", { key: "APP-12/comment", body: "Hi" }), "key must be a Jira issue key like APP-12, or an issue's link.");
+  assert.equal(check("jira.update_issue", { key: "APP-12", transitionId: "31" }), null);
+});
+
 test("jira.update_issue says nothing changed when Jira refuses, and may have changed when unsure", async () => {
   const refused = await run("jira.update_issue", { key: "APP-12", priority: "Urgent" }, 400, { error: "The priority selected is invalid." });
   assert.deepEqual({ ok: refused.ok, text: refused.text }, { ok: false, text: "Nothing changed on APP-12: The priority selected is invalid." });
