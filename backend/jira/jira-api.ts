@@ -1,5 +1,5 @@
 import type { JiraConnection } from "./jira-auth.ts";
-import { apiAnswer, apiPath } from "../source-server.mts";
+import { apiAnswer, apiPath, mustReconnect } from "../source-server.mts";
 import type { ApiRule } from "../source-server.mts";
 
 type JiraApiOptions = {
@@ -10,6 +10,10 @@ type JiraApiOptions = {
 
 // A request that was not sent to Jira because what was asked is not valid.
 export class InputError extends Error {}
+
+// The sign-in could not be refreshed, for a reason other than needing to reconnect, so nothing was
+// sent to Jira.
+export class SignInError extends Error {}
 
 // Jira's refusal or failure in its own words, with the status the route answers with.
 export type Failure = { status: number; error: string };
@@ -176,7 +180,9 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
 
   async function jiraRequest(path: string, options: RequestInit = {}): Promise<Response> {
     const makeRequest = async (forceRefresh = false) => {
-      const accessToken = await getAccessToken(forceRefresh);
+      const accessToken = await getAccessToken(forceRefresh).catch((error: unknown) => {
+        throw error instanceof Error && mustReconnect(error.message, "Jira") ? error : new SignInError("Jira could not refresh the sign-in. Try again.");
+      });
       return fetchImpl(`https://api.atlassian.com/ex/jira/${encodeURIComponent(jiraConnection.cloudId ?? "")}${path}`, {
         ...options,
         headers: {

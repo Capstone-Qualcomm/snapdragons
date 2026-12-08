@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
-import { createJiraApi, InputError } from "./jira-api.ts";
+import { createJiraApi, InputError, SignInError } from "./jira-api.ts";
 import type { Failure } from "./jira-api.ts";
 import { createJiraAuth } from "./jira-auth.ts";
 import type { JiraConnection } from "./jira-auth.ts";
@@ -27,10 +27,10 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
   }
 }
 
-// Answers with Jira's result or its refusal. A thrown InputError was never sent to Jira (400); any
-// throw saying the person must reconnect happened before anything was sent (401); any other throw
-// means Jira could not be reached or answered with something unreadable (502), so a change may or may
-// not have been made.
+// Answers with Jira's result or its refusal. A thrown InputError was never sent to Jira (400), nor was
+// a SignInError, a sign-in that could not be refreshed (424); any throw saying the person must
+// reconnect happened before anything was sent (401); any other throw means Jira could not be reached
+// or answered with something unreadable (502), so a change may or may not have been made.
 async function respond(res: ServerResponse, work: () => Promise<Failure | object>, okStatus = 200): Promise<void> {
   try {
     const result = await work();
@@ -38,6 +38,7 @@ async function respond(res: ServerResponse, work: () => Promise<Failure | object
     else send(res, okStatus, result);
   } catch (error) {
     if (error instanceof InputError) send(res, 400, { error: error.message });
+    else if (error instanceof SignInError) send(res, 424, { error: error.message });
     else if (error instanceof URIError) send(res, 400, { error: "The issue key in the address is not valid." });
     else if (error instanceof Error && mustReconnect(error.message, "Jira")) send(res, 401, { error: error.message });
     else send(res, 502, { error: "Jira could not be reached or gave an answer that could not be read." });

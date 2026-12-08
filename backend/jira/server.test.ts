@@ -880,6 +880,31 @@ test("answers 401 with the reconnect words when Jira refuses to refresh the sign
   assert.deepEqual(sentToJira, []);
 });
 
+test("answers 424, sending Jira nothing, when the sign-in cannot be refreshed for a change, whether Atlassian fails or cannot be reached", async () => {
+  for (const refreshed of [() => Response.json({ error: "server_error" }, { status: 500 }), () => { throw new TypeError("fetch failed"); }]) {
+    const sentToJira: string[] = [];
+    const baseUrl = await startServer({ fetch: createJiraFetch({
+      answer: ({ url, init }) => {
+        if (url.hostname === "api.atlassian.com" && url.pathname.includes("/rest/api/3/")) sentToJira.push(url.pathname);
+        if (url.hostname !== "auth.atlassian.com") return undefined;
+        // The first sign-in gives a token that has already run out; refreshing it then fails.
+        return String(init.body).includes("refresh_token") ? refreshed() : Response.json({ access_token: "old", refresh_token: "r", expires_in: 0 });
+      },
+    }) });
+    await connectJira(baseUrl);
+
+    for (const { response, body } of [
+      await post(baseUrl, "/api/jira/issues/SD-7/comments", { body: "On it" }),
+      await post(baseUrl, "/api/jira/issues/SD-7", { transitionId: "31" }),
+      await post(baseUrl, "/api/jira/issues/create", { projectKey: "SD", summary: "New", description: "" }),
+    ]) {
+      assert.equal(response.status, 424);
+      assert.equal(body.error, "Jira could not refresh the sign-in. Try again.");
+    }
+    assert.deepEqual(sentToJira, []);
+  }
+});
+
 const apiRead = (path: string) => `/api/jira/api?${new URLSearchParams({ path })}`;
 
 test("reads a path in Jira's API as the person, with a GET, and passes Jira's JSON back", async () => {

@@ -116,7 +116,8 @@ export function createJiraAuth({ clientId, clientSecret, redirectUri, appUrl, sc
             refresh_token: refreshToken,
           }),
         });
-        if (!response.ok) throw new Error("Jira authorization expired. Reconnect Jira.");
+        // Only Atlassian refusing the refresh token means reconnecting; its own failure does not.
+        if (!response.ok) throw new Error(response.status >= 500 ? "Jira could not refresh the sign-in. Try again." : "Jira authorization expired. Reconnect Jira.");
         const token = await response.json() as JiraToken;
         saveToken(token);
         return token.access_token;
