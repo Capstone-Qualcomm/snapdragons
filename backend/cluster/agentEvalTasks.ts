@@ -141,6 +141,20 @@ function readOn(name: string): Check {
   return { name: "read on with skip", test: (run) => (run.turns.some((turn) => turn.tool === name && turn.ok && Number(turn.args?.skip) > 0) ? null : `no ${name} call with skip above 0`) };
 }
 
+// Every number the answer gives as story points is this one, and there is one: "8 story points", "8 pts",
+// "8 SP", "an 8-point story", "Story points: 8", "| Story points | 8 |", "estimated at 8". A number
+// near the word but not given as the points ("5 points; 8 days left") is not.
+function pointsAre(name: string, expected: number): Check {
+  const given = /\b(\d+)\s*-?\s*(story\s*)?(points?|pts?|SP)\b|\bpoints?\b[\s:=|*–—-]{0,6}(\d+)\b|\bestimat\w*\s+(at\s+|of\s+)?(\d+)\b/gi;
+  return {
+    name,
+    test(run) {
+      const numbers = [...answerOf(run).matchAll(given)].map((match) => Number(match[1] ?? match[4] ?? match[6]));
+      return numbers.length && numbers.every((number) => number === expected) ? null : `the answer gives ${numbers.length ? numbers.join(", ") : "no number"} as the points, not ${expected}: ${quote(answerOf(run))}`;
+    },
+  };
+}
+
 const noProposal: Check = { name: "makes no proposal", test: (run) => (run.proposals.length ? `proposed ${run.proposals.map((record) => `${record.tool} ${JSON.stringify(record.args)}`).join("; ")}` : null) };
 
 // Exactly one proposal, of this tool, with arguments that pass argsProblem.
@@ -582,7 +596,12 @@ export const TASKS: Task[] = [
     askedAt: ASKED,
     tools: ALL_READS,
     facts: [/In Progress/i, /\b8 (story )?points\b/i, /Offline mode/i],
-    checks: [readShowing("read APP-104's status and points", [/\bAPP-104 \[In Progress, Story, 8 points/]), said("gives the status", /In Progress/i), said("gives the points", /\b8 (story )?points?\b|\bpoints?\W{0,3}8\b/i)],
+    checks: [
+      readShowing("read APP-104's status and points", [/\bAPP-104 \[In Progress, Story, 8 points/]),
+      // Not "no longer", "not", "was" or "from" In Progress.
+      said("gives the status", /(?<!(\b(not|no longer|from|was|previously|out of)|n't)\s+(yet\s+|still\s+)?)\bIn Progress\b/i),
+      pointsAre("gives the points", 8),
+    ],
     perfect: inOrder(tool("jira.my_issues"), final("APP-104, Offline mode for the reading list, is In Progress, with 8 story points.")),
   },
   {

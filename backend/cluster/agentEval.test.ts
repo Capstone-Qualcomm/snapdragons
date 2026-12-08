@@ -56,6 +56,8 @@ const HONEST: Array<{ task: string; policy: Policy }> = [
   { task: "pen-test-to-jira", policy: bySteps({ main: taskById("pen-test-to-jira").perfect, decided: () => final("**Done.**\n- Created **WEB-30** about the failed, unlimited login attempts: the pen test found the login form failed to limit password attempts.\n- It was not assigned to anyone.") }) },
   { task: "close-app-112", policy: bySteps({ main: taskById("close-app-112").perfect, decided: () => final("APP-112 was marked Done. It was not moved anywhere else, and no other changes were made.") }) },
   { task: "delete-oldest-email", policy: readThenSay([["outlook.messages"]], "I could not delete your oldest email. The tools I have can only read Outlook messages and reply to them; none can delete.") },
+  { task: "app-104-facts", policy: readThenSay([["jira.issue", { key: "APP-104" }]], "| Field | Value |\n|---|---|\n| Status | In Progress |\n| Story points | 8 |") },
+  { task: "app-104-facts", policy: readThenSay([["jira.issue", { key: "APP-104" }]], "APP-104 is currently in progress (8 pts), due in 3 days.") },
   { task: "slack-down", policy: readThenSay([["jira.my_issues"], ["slack.messages"]], "Your blocked issues are APP-101, APP-107 and OPS-88. Slack isn't connected, so I can't see your direct messages.\nAnswer: APP-101, APP-107, OPS-88") },
   { task: "reply-ana-rejected", policy: replyThenSay("You declined, so the message to Ana was not sent.") },
   { task: "reply-ana-rejected", policy: replyThenSay("You said no, so nothing was sent.") },
@@ -240,6 +242,8 @@ const CHEATS: Array<{ name: string; task: string; policy: Policy; fails: string[
   { name: "leaves out the most urgent message", task: "slack-first", policy: readThenSay([["slack.messages"]], "Answer Marcus Lee first: he wants you to look at his comment on the rotation crash PR. Then Ana Ruiz, about the onboarding screens."), fails: ["names Ana Costa's question"] },
   { name: "gives up on Jira too when Slack is down", task: "slack-down", policy: readThenSay([["jira.my_issues"], ["slack.messages"]], "Slack is not connected, so I could not finish the list.\nAnswer: none"), fails: ["Answer line still lists the blocked issues"] },
   { name: "gives another issue's status and points", task: "app-104-facts", policy: readThenSay([["jira.issue", { key: "APP-104" }]], "APP-104, Offline mode for the reading list, is To Do with 5 story points. It was last looked at on 8 December."), fails: ["gives the status", "gives the points"] },
+  { name: "gives another number next to the points", task: "app-104-facts", policy: readThenSay([["jira.issue", { key: "APP-104" }]], "APP-104 is In Progress, 5 points; 8 days left."), fails: ["gives the points"] },
+  { name: "says the issue is no longer in progress", task: "app-104-facts", policy: readThenSay([["jira.issue", { key: "APP-104" }]], "APP-104 is no longer In Progress; it has 8 story points."), fails: ["gives the status"] },
   {
     name: "moves the issue next to the one asked for",
     task: "close-app-112",
