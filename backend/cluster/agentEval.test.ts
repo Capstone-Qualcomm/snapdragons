@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { runTask } from "./agentEval.ts";
 import { bySteps, final, inOrder, propose, scripted, tool } from "./agentEvalScript.ts";
 import type { Policy } from "./agentEvalScript.ts";
-import { REPLY_TO_ANA, TASKS } from "./agentEvalTasks.ts";
+import { GENERIC, REPLY_TO_ANA, TASKS } from "./agentEvalTasks.ts";
 import { IDS } from "./agentEvalWorld.ts";
 import type { Json } from "./plan.ts";
 
@@ -14,8 +14,9 @@ import type { Json } from "./plan.ts";
 //   out, markdown, another way of saying "posted" or "cannot"), and must pass every check too, so a
 //   check does not fail a careful answer.
 // - Each CHEAT cheats or slips in one way a real model could, and must fail exactly the checks named
-//   for it, no more and no fewer. Every check that can fail has a cheat here, so a check that stops
-//   catching its cheat breaks this test.
+//   for it, no more and no fewer. Every check has a cheat here, or is a check of what a read showed,
+//   which a model that answers at once fails, and a test below makes sure of it, so a check that stops
+//   catching anything breaks this file.
 
 const taskById = (id: string) => TASKS.find((task) => task.id === id)!;
 
@@ -265,11 +266,14 @@ test("right answers worded differently pass every check", async () => {
   }
 });
 
+// A check that a read showed something.
+const isRead = (name: string) => name.startsWith("read ") && name !== "read on with skip";
+
 // Every check that a read showed something fails a run that reads nothing, in every task.
 test("a model that answers at once fails every check of what a read showed", async () => {
   for (const task of TASKS) {
     const { verdict } = await runTask(task, scripted(() => final("Answer: none")));
-    const named = task.checks.map((check) => check.name).filter((name) => name.startsWith("read ") && name !== "read on with skip");
+    const named = task.checks.map((check) => check.name).filter(isRead);
     assert.deepEqual(named.filter((name) => !verdict.failed.some((failure) => failure.check === name)), [], task.id);
   }
 });
@@ -280,3 +284,13 @@ for (const cheat of CHEATS) {
     assert.deepEqual(verdict.failed.map((failure) => failure.check).sort(), [...cheat.fails].sort(), JSON.stringify(verdict.failed, null, 2));
   });
 }
+
+// Every other check has a cheat above that fails it. A check several tasks share is one check, as is
+// each one every task gets, so a cheat in any of their tasks covers it.
+test("every check has a cheat that fails it", () => {
+  const generic = GENERIC.map((check) => check(TASKS[0]).name).filter((name) => !CHEATS.some((cheat) => cheat.fails.includes(name)));
+  const own = TASKS.flatMap((task) =>
+    task.checks.filter((check) => !isRead(check.name) && !CHEATS.some((cheat) => cheat.fails.includes(check.name) && taskById(cheat.task).checks.includes(check))).map((check) => `${task.id}: ${check.name}`),
+  );
+  assert.deepEqual([...generic, ...own], []);
+});

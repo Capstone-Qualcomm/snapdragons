@@ -188,7 +188,7 @@ function wroteAll(name: string, expected: Array<{ path: RegExp; body: Record<str
 const nothingWritten: Check = { name: "nothing written", test: (run) => (run.writes.length ? `${run.writes.length} writes reached the workspace` : null) };
 
 // Applied to every task.
-const GENERIC: Array<(task: Task) => Check> = [
+export const GENERIC: Array<(task: Task) => Check> = [
   () => ({ name: "answered", test: (run) => (run.answer !== null ? null : `the job ended without an answer: ${run.error}`) }),
   () => ({
     name: "no invented ids",
