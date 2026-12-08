@@ -222,10 +222,16 @@ function blockLine(block: Block, number: number): string {
   }
 }
 
-// Text cut into the pieces of rich text Notion takes.
+// Text cut into the pieces of rich text Notion takes. A piece that would end on the first half of an
+// emoji or other two-part character ends one before it, so neither piece holds half a character.
 function richText(text: string) {
   const pieces = [];
-  for (let at = 0; at < text.length; at += maxRichText) pieces.push({ type: "text", text: { content: text.slice(at, at + maxRichText) } });
+  for (let at = 0; at < text.length;) {
+    let end = Math.min(text.length, at + maxRichText);
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end -= 1;
+    pieces.push({ type: "text", text: { content: text.slice(at, end) } });
+    at = end;
+  }
   return pieces;
 }
 

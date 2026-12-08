@@ -126,3 +126,12 @@ test("plain text becomes headings, bullets, to-dos and paragraphs split at blank
     ["paragraph", [2_000, "y"]],
   ]);
 });
+
+test("long text is not split in the middle of an emoji", () => {
+  const text = "a".repeat(1_999) + "😀" + "b";
+  const [block] = textBlocks(text);
+  const pieces = (block.paragraph as { rich_text: Array<{ text: { content: string } }> }).rich_text.map((piece) => piece.text.content);
+  // isWellFormed is in Node 24 but not in this package's ES2022 types.
+  assert.deepEqual(pieces.map((piece) => (piece as unknown as { isWellFormed(): boolean }).isWellFormed()), [true, true]);
+  assert.equal(pieces.join(""), text);
+});
