@@ -357,6 +357,28 @@ test("says plainly when the connection may not write, and when a change may or m
   }
 });
 
+test("a change whose sign-in cannot be refreshed says to reconnect only when Notion refuses the refresh, and sends it once", async () => {
+  const cases: Array<[() => Response, number, string]> = [
+    [() => Response.json({ error: "invalid_grant" }, { status: 400 }), 401, "Notion authorization expired. Reconnect Notion."],
+    [() => Response.json({ error: "server_error" }, { status: 500 }), 424, "Notion could not refresh the sign-in. Try again."],
+    [() => { throw new TypeError("fetch failed"); }, 424, "Notion could not refresh the sign-in. Try again."],
+  ];
+  for (const [refreshed, status, error] of cases) {
+    const sent: string[] = [];
+    const base = await startServer(async (input, init) => {
+      const url = new URL(String(input));
+      sent.push(`${init?.method ?? "GET"} ${url.pathname}`);
+      if (url.pathname !== "/v1/oauth/token") return refusal(401, "unauthorized", "API token is invalid.");
+      return String(init?.body).includes("refresh_token") ? refreshed() : Response.json({ access_token: "token", refresh_token: "refresh", workspace_id: "w1" });
+    });
+    const start = await fetch(base + "/auth/notion/start", { redirect: "manual" });
+    await fetch(base + `/auth/notion/callback?state=${new URL(start.headers.get("location")!).searchParams.get("state")}&code=test`, { redirect: "manual" });
+
+    assert.deepEqual(await answer(await post(base + `/api/notion/pages/${PAGE}/append`, { text: "More" })), { status, body: { error } });
+    assert.deepEqual(sent, ["POST /v1/oauth/token", `PATCH /v1/blocks/${PAGE}/children`, "POST /v1/oauth/token"]);
+  }
+});
+
 test("adds text to the end of a page", async () => {
   const { base, sent } = await connected(() => Response.json({ object: "list", results: [] }));
 
