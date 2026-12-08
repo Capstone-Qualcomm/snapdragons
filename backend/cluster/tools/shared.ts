@@ -243,12 +243,15 @@ export const listed = <T>(items: T[], entry: (item: T) => string, noun: string) 
 // Keys in an app's raw answer that are API plumbing, not facts about the item: links back to the API,
 // expansion hints, ids for other APIs, avatar and icon maps, rich-text duplicates of a message's text.
 const PLUMBING = new Set(["self", "expand", "node_id", "gravatar_id", "avatarUrls", "avatar_hash", "iconUrl", "icons", "blocks", "annotations", "request_id", "client_msg_id", "user_view_type", "cover"]);
+// The *_url keys that are links a person opens: a page, a file to download, a published page.
+const LINKS = new Set(["html_url", "download_url", "browser_download_url", "public_url"]);
 const isPlumbing = (key: string, value: unknown) =>
   PLUMBING.has(key)
-  || (key.endsWith("_url") && key !== "html_url")
+  || (key.endsWith("_url") && !LINKS.has(key))
   || (key.startsWith("@odata.") && key !== "@odata.nextLink")
   || /^image_(\d+|original)$/.test(key)
-  || (typeof value === "string" && value.startsWith("https://api.github.com/"));
+  // Only a value that is nothing but a link back to GitHub's API: text that starts with one is kept.
+  || (typeof value === "string" && /^https:\/\/api\.github\.com\/\S*$/.test(value));
 // The longest single value shown; anything longer is cut, with a mark saying so.
 const API_VALUE_MAX = 300;
 

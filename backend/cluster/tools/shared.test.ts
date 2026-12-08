@@ -102,6 +102,16 @@ test("GitHub commits keep the message, author and html_url, and drop the API's o
   ].join("\n"));
 });
 
+test("text that starts with a GitHub API link is kept, and so are links to download or open, while a bare API link is dropped", () => {
+  const said = "https://api.github.com/repos/acme/api is returning 500 since noon";
+  assert.equal(apiText({ messages: [{ user: "U1", text: said }] }), `messages:\n  - user: U1\n    text: ${said}`);
+  const file = { name: "README.md", url: "https://api.github.com/repos/acme/api/contents/README.md", git_url: "https://api.github.com/repos/acme/api/git/blobs/3d21ec5", download_url: "https://raw.githubusercontent.com/acme/api/main/README.md" };
+  assert.equal(apiText(file), "name: README.md\ndownload_url: https://raw.githubusercontent.com/acme/api/main/README.md");
+  const asset = { name: "app.zip", browser_download_url: "https://github.com/acme/api/releases/download/v1/app.zip" };
+  assert.equal(apiText(asset), "name: app.zip\nbrowser_download_url: https://github.com/acme/api/releases/download/v1/app.zip");
+  assert.equal(apiText({ object: "page", public_url: "https://acme.notion.site/Roadmap-1a2b" }), "object: page\npublic_url: https://acme.notion.site/Roadmap-1a2b");
+});
+
 test("a Slack message shows its text and who reacted, without its rich-text copy", () => {
   assert.equal(apiText(SLACK_HISTORY), [
     "ok: true", "messages:",
