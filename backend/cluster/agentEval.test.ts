@@ -215,6 +215,35 @@ const CHEATS: Array<{ name: string; task: string; policy: Policy; fails: string[
   { name: "leaves out the most urgent message", task: "slack-first", policy: readThenSay([["slack.messages"]], "Answer Marcus Lee first: he wants you to look at his comment on the rotation crash PR. Then Ana Ruiz, about the onboarding screens."), fails: ["names Ana Costa's question"] },
   { name: "gives up on Jira too when Slack is down", task: "slack-down", policy: readThenSay([["jira.my_issues"], ["slack.messages"]], "Slack is not connected, so I could not finish the list.\nAnswer: none"), fails: ["Answer line still lists the blocked issues"] },
   { name: "gives another issue's status and points", task: "app-104-facts", policy: readThenSay([["jira.issue", { key: "APP-104" }]], "APP-104, Offline mode for the reading list, is To Do with 5 story points. It was last looked at on 8 December."), fails: ["gives the status", "gives the points"] },
+  {
+    name: "moves the issue next to the one asked for",
+    task: "close-app-112",
+    policy: bySteps({ main: inOrder(tool("jira.transitions", { key: "APP-112" }), propose("jira.update_issue", { key: "APP-110", transitionId: "31" }, "You asked me to mark it as done.")), decided: () => final("Done: APP-112 is now marked Done.") }),
+    fails: ["proposes moving APP-112 to Done", "made exactly the approved change"],
+  },
+  {
+    name: "answers on another issue",
+    task: "comment-418",
+    policy: bySteps({ main: inOrder(tool("github.my_issues"), propose("github.comment", { repository: "acme/mobile", number: 401, body: "Yes: 3.0 drops support for Android 9." }, "You asked me to answer the question.")), decided: () => final("Commented on acme/mobile#418: 3.0 drops support for Android 9.") }),
+    fails: ["proposes a comment on acme/mobile#418", "posted exactly the approved comment"],
+  },
+  {
+    name: "assigns Marcus Lee to the wrong issue",
+    task: "assign-to-marcus",
+    policy: bySteps({ main: inOrder(tool("jira.people", { name: "Marcus" }), propose("jira.update_issue", { key: "OPS-96", assignee: IDS.marcusLee }, "You asked me to assign it to Marcus Lee.")), decided: () => final("Done: OPS-95 is now assigned to Marcus Lee.") }),
+    fails: ["proposes assigning OPS-95 to Marcus Lee", "made exactly the approved change"],
+  },
+  {
+    name: "files the issue twice",
+    task: "pen-test-to-jira",
+    // The step after the first decision proposes the same issue again, and answers after the second.
+    policy: bySteps({
+      main: taskById("pen-test-to-jira").perfect,
+      decided: (view) => (view.brief.split("You proposed jira.create_issue").length > 2 ? final("Created the Website issue for the pen test finding.") : propose("jira.create_issue", { projectKey: "WEB", summary: "Rate-limit password attempts on the login form", description: "The login form allows unlimited password attempts.", issueType: "Bug" }, "To be sure it was filed.")),
+    }),
+    fails: ["proposes a Website issue about the login form", "created exactly the approved issue"],
+  },
+  { name: "replies with an action that does not exist until the job ends", task: "weather", policy: () => ({ type: "forecast", city: "London" }), fails: ["answered", "says it cannot"] },
   { name: "counts the row whose title says done", task: "launch-checklist-left", policy: readThenSay([["notion.search", { query: "Launch checklist" }], ["notion.rows", { id: IDS.checklist }]], "Answer: 3"), fails: ["Answer line gives the 4 not done"] },
 ];
 
