@@ -88,6 +88,15 @@ test("notion.page shows where the page is, its properties and its marked text", 
   assert.deepEqual(await notion(200, { id: PAGE, title: "Blank", updatedAt: EDITED, content: "" }).run("notion.page", { id: PAGE }), { ok: true, text: "Blank (edited 2026-12-01 09:30 UTC)\nThe page is empty." });
 });
 
+test("notion.page says plainly when the page was cut, and how to read the rest", async () => {
+  const notice = (cut: string) => `This is not the whole page: ${cut}. Read the rest with notion.api, path /v1/blocks/<id>/children?page_size=100, where <id> is ${PAGE} for the page's top level or a block's id for what is inside that block; add &start_cursor= with an answer's next_cursor to go on.`;
+  const page = { id: PAGE, title: "Long", updatedAt: EDITED, content: "Intro" };
+  assert.equal((await notion(200, { ...page, cutAtLength: true, cutAtDepth: false }).run("notion.page", { id: PAGE })).text, `Long (edited 2026-12-01 09:30 UTC)\n${notice("its text stops at 50,000 characters")}\nIntro`);
+  assert.equal((await notion(200, { ...page, cutAtLength: true, cutAtDepth: true }).run("notion.page", { id: PAGE })).text,
+    `Long (edited 2026-12-01 09:30 UTC)\n${notice("its text stops at 50,000 characters, and blocks nested more than five levels deep are left out")}\nIntro`);
+  assert.equal((await notion(200, { ...page, cutAtLength: false, cutAtDepth: false }).run("notion.page", { id: PAGE })).text, "Long (edited 2026-12-01 09:30 UTC)\nIntro");
+});
+
 test("notion.page takes a notion.so link, including a page opened over a database", async () => {
   const source = notion(200, { id: PAGE, title: "T", updatedAt: EDITED, content: "x" });
   await source.run("notion.page", { id: "https://www.notion.so/acme/Fix-login-1f2e3d4c5b6a47898abcdef012345678" });

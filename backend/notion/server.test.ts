@@ -145,6 +145,8 @@ test("reads a page with its properties, marked blocks and child pages, without s
       'Page "Retro" (id c0ffee00-0000-0000-0000-000000000001)',
       'Database "Tasks" (id c0ffee00-0000-0000-0000-000000000002)',
     ].join("\n"),
+    cutAtLength: false,
+    cutAtDepth: false,
   });
 });
 
@@ -160,8 +162,23 @@ test("follows a page's block cursors and stops at 50,000 characters", async () =
   const { body } = await answer(await fetch(base + `/api/notion/pages/${PAGE}/content`));
 
   assert.equal((body.content as string).length, 50_000 - 1);
+  assert.deepEqual([body.cutAtLength, body.cutAtDepth], [true, false]);
   assert.equal(sent.length, 1 + 5);
   assert.equal(new URL(sent[2].path, "https://api.notion.com").searchParams.get("start_cursor"), "1");
+});
+
+test("says when blocks nested past five levels were left out", async () => {
+  const { base } = await connected(({ path }) => {
+    if (path.startsWith("/v1/pages/")) return Response.json({ id: PAGE, properties: title("Deep") });
+    const parent = /^\/v1\/blocks\/([^/]+)\/children/.exec(path)![1];
+    const depth = parent === PAGE ? 0 : Number(parent.slice("level-".length));
+    return Response.json({ results: [{ id: `level-${depth + 1}`, type: "toggle", has_children: true, toggle: { rich_text: [text(`Level ${depth}`)] } }] });
+  });
+
+  const { body } = await answer(await fetch(base + `/api/notion/pages/${PAGE}/content`));
+
+  assert.equal((body.content as string).split("\n").length, 6);
+  assert.deepEqual([body.cutAtLength, body.cutAtDepth], [false, true]);
 });
 
 test("refuses a page id that is not a Notion id without asking Notion", async () => {

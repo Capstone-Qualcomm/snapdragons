@@ -6,7 +6,7 @@ const NOTION_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]
 // Notion takes a title of at most 2,000 characters.
 const MAX_TITLE = 2_000;
 
-type NotionPage = { id: string; title: string; updatedAt: string; url?: string; parent?: string; properties?: string[]; content?: string };
+type NotionPage = { id: string; title: string; updatedAt: string; url?: string; parent?: string; properties?: string[]; content?: string; cutAtLength?: boolean; cutAtDepth?: boolean };
 type NotionFound = { id: string; kind: string; title: string; updatedAt: string; url: string; parent: string };
 type NotionRow = { id: string; title: string; updatedAt: string; url: string; properties: string[] };
 
@@ -21,6 +21,13 @@ function notionId(value: Json, what: string): string {
 }
 
 const PAGE_ID = "id must be a Notion page id or notion.so link, from notion.pages, notion.search or notion.rows.";
+// What notion.page says when the backend did not read the whole page, and how to read the rest.
+function pageCut(page: NotionPage): string {
+  const cuts = [page.cutAtLength && "its text stops at 50,000 characters", page.cutAtDepth && "blocks nested more than five levels deep are left out"].filter(Boolean);
+  if (!cuts.length) return "";
+  return `This is not the whole page: ${cuts.join(", and ")}. Read the rest with notion.api, path /v1/blocks/<id>/children?page_size=100, where <id> is ${page.id} for the page's top level or a block's id for what is inside that block; add &start_cursor= with an answer's next_cursor to go on.\n`;
+}
+
 // The page a tool takes, as the model is told to give it.
 const pageParam: Param = { type: "string", description: "A page id from notion.pages, notion.search or notion.rows, or a notion.so link to the page." };
 
@@ -56,14 +63,14 @@ export const NOTION_TOOLS: Tool[] = [
     name: "notion.page",
     source: "notion",
     write: false,
-    description: "One Notion page: its title, last edit, link, where it is, its properties as \"name: value\" lines when it is a row of a database, and its text, with headings marked \"#\", list items \"-\" or numbered, to-dos \"[x]\" or \"[ ]\", and links followed by their address. Child pages and databases are named with their ids: open them with notion.page or notion.rows. Reads at most 50,000 characters and five levels of nesting.",
+    description: "One Notion page: its title, last edit, link, where it is, its properties as \"name: value\" lines when it is a row of a database, and its text, with headings marked \"#\", list items \"-\" or numbered, to-dos \"[x]\" or \"[ ]\", and links followed by their address. Child pages and databases are named with their ids: open them with notion.page or notion.rows. Reads at most 50,000 characters and five levels of nesting, and says when the page has more.",
     params: { id: pageParam },
     required: ["id"],
     async run(args, ctx) {
       const id = notionId(args.id, PAGE_ID);
       const page = (await call(ctx, "notion", `/api/notion/pages/${id}/content`)) as NotionPage;
       const properties = page.properties?.length ? `Properties:\n${page.properties.join("\n")}\n` : "";
-      return part(`${snip(page.title, 200)} (edited ${when(page.updatedAt)})${withLink(page.url)}\n${page.parent ? `In ${page.parent}\n` : ""}${properties}${page.content || "The page is empty."}`, args.skip);
+      return part(`${snip(page.title, 200)} (edited ${when(page.updatedAt)})${withLink(page.url)}\n${page.parent ? `In ${page.parent}\n` : ""}${properties}${pageCut(page)}${page.content || "The page is empty."}`, args.skip);
     },
   }),
   paged("items", {

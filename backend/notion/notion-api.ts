@@ -32,7 +32,8 @@ export type NotionPage = {
 };
 
 // parent reads like "page <id>", "database <id>" or "workspace", and is empty when Notion did not say.
-export type NotionPageContent = NotionPage & { parent: string; properties: string[]; content: string };
+// cutAtLength and cutAtDepth say the content stopped at 50,000 characters or left out deeper blocks.
+export type NotionPageContent = NotionPage & { parent: string; properties: string[]; content: string; cutAtLength: boolean; cutAtDepth: boolean };
 export type NotionSearchResult = NotionPage & { kind: "page" | "database"; parent: string };
 export type NotionRow = NotionPage & { properties: string[] };
 export type NotionRows = {
@@ -375,9 +376,14 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
     const page = await call<PageObject>("GET", `/v1/pages/${id}`, { action: "read this page" });
     const lines: string[] = [];
     let length = 0;
+    let cutAtLength = false;
+    let cutAtDepth = false;
 
     async function readBlocks(parentId: string, depth: number): Promise<void> {
-      if (depth > maxDepth) return;
+      if (depth > maxDepth) {
+        cutAtDepth = true;
+        return;
+      }
       let number = 0;
       const children = (cursor?: string) => {
         const query = new URLSearchParams({ page_size: String(pageSize), ...(cursor ? { start_cursor: cursor } : {}) });
@@ -391,7 +397,10 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
             lines.push("  ".repeat(depth) + line);
             length += line.length + depth * 2 + 1;
           }
-          if (length >= maxContent) return;
+          if (length >= maxContent) {
+            cutAtLength = true;
+            return;
+          }
           // A child page or database is named with its id and opened on its own.
           if (block.has_children && block.id && block.type !== "child_page" && block.type !== "child_database") await readBlocks(block.id, depth + 1);
           if (length >= maxContent) return;
@@ -408,6 +417,8 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
       parent: parentOf(page.parent),
       properties: propertyLines(page.properties),
       content: lines.join("\n").slice(0, maxContent),
+      cutAtLength,
+      cutAtDepth,
     };
   }
 
