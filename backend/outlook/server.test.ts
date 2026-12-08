@@ -186,6 +186,23 @@ test("rejects mail changes from other sites", async () => {
   assert.equal(calls.length, before);
 });
 
+test("takes a mail change only as a POST and a thread only as a GET", async () => {
+  // Outlook would accept anything here, so a request that got through would show up in the calls.
+  const { fetchImpl, calls } = fakeMicrosoft((call) => call.path.startsWith("/v1.0/me/messages/") ? Response.json({ value: [] }) : undefined);
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+  const before = calls.length;
+
+  for (const action of ["delete", "reply", "forward", "mark", "move"]) {
+    for (const method of ["HEAD", "PUT", "PATCH", "DELETE", "OPTIONS", "GET"]) {
+      const response = await fetch(base + `/api/outlook/messages/m1/${action}`, { method, headers: { Origin: "https://attacker.example" } });
+      assert.equal(response.status, 404, `${method} ${action}`);
+    }
+  }
+  assert.equal((await post(base, "/api/outlook/messages/m1/thread")).status, 404);
+  assert.equal(calls.length, before);
+});
+
 test("answers with Outlook's own words and status when it refuses, and 502 when it fails", async () => {
   const { fetchImpl } = fakeMicrosoft((call) => {
     if (call.path === "/v1.0/me/messages/gone/reply") return new Response(null, { status: 404 });

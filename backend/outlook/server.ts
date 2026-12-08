@@ -124,7 +124,8 @@ export function createOutlookServer(options: ServerOptions = {}) {
       }
 
       const messageRoute = url.pathname.match(/^\/api\/outlook\/messages\/([^/]+)\/(thread|delete|reply|forward|mark|move)$/);
-      if (!messageRoute || (req.method === "GET") !== (messageRoute[2] === "thread")) return false;
+      // A change is taken only as a POST, the one method whose origin is checked; a thread only as a GET.
+      if (!messageRoute || req.method !== (messageRoute[2] === "thread" ? "GET" : "POST")) return false;
       let messageId: string;
       try {
         messageId = decodeURIComponent(messageRoute[1]);
