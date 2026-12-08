@@ -91,7 +91,21 @@ With `CLUSTER_BOARDS` set (say `q-sanyam`), the gateway runs the real Uno Q boar
 - Raft needs a majority, so a failover needs at least three boards.
 - **Testing on boards.** `node --test tests/integration/boards.test.ts` (needs Docker; CI runs it) starts three boards the way `join.sh` does, with its image, command and settings read from `join.sh` and the code from `/api/cluster/code.tgz`, and runs a refresh across them, a board losing power mid-fetch included. Tailscale is the one stand-in: a network with tailnet addresses and about 200 ms a round trip. They run on the machine's own architecture rather than the Uno Q's arm64.
 
-The model runs on GCP. The gateway signs in with the service account in `GCP_AI_KEY` (see `backend/.env.example`). With `GCP_AI_ARMOR` set, the gateway sends each prompt and reply through a Model Armor template and fails the call if the template flags it or can't be reached.
+The team's model runs on GCP. The gateway signs in with the service account in `GCP_AI_KEY` (see `backend/.env.example`). With `GCP_AI_ARMOR` set, the gateway sends each prompt and reply through a Model Armor template and fails the call if the template flags it or can't be reached.
+
+## Using your own model
+
+The gateway can call any server that speaks OpenAI's chat completions (`POST <endpoint>/chat/completions`, streamed or not), such as llama.cpp's server, Ollama or vLLM on your own machine. Set these in `backend/.env`:
+
+- `AI_ENDPOINT`: the base URL the server's `/chat/completions` hangs off, usually ending in `/v1`.
+- `AI_MODEL`: the model name the server expects.
+- `AI_KEY`: optional, sent as `Authorization: Bearer <key>`. Leave it out for a server with no key.
+
+When `AI_ENDPOINT` and `AI_MODEL` are set they win over the `GCP_AI_*` model, so you don't have to delete the team's settings to try yours. Boards need nothing new: they still ask the gateway's `/llm`.
+
+Model Armor still applies if `GCP_AI_ARMOR` is set. It only accepts a Google token, so it is called with the service account in `GCP_AI_KEY`; with `GCP_AI_ARMOR` set and no `GCP_AI_KEY`, every model call fails rather than going out unchecked. Leave `GCP_AI_ARMOR` unset to run your own model without the checks.
+
+What the agent needs from a model: each turn it asks for one JSON object in the reply's text, in a format the prompt sets out, so no tool-calling API is needed, only a model that follows that format. A turn asks for up to 2,500 tokens of reply (`worker.ts`), and a step's earlier turns can take up to 50,000 characters of the prompt (`HISTORY_BUDGET` in `agentProtocol.ts`) on top of the instructions and tool list.
 
 ## Gateway routes
 
