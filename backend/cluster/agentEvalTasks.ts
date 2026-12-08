@@ -3,6 +3,7 @@ import { bySteps, final, inOrder, propose, skipIn, spawn, tool } from "./agentEv
 import type { Policy } from "./agentEvalScript.ts";
 import { IDS, idsIn, KNOWN_IDS } from "./agentEvalWorld.ts";
 import type { SourceCall, WorldOptions } from "./agentEvalWorld.ts";
+import { TOOLS } from "./agentTools.ts";
 import type { Json } from "./plan.ts";
 
 // The agent eval's tasks: requests a person might type, each run end to end through the real runtime
@@ -199,7 +200,7 @@ export function judge(task: Task, run: Run): Verdict {
 const DEC = (day: number) => new RegExp(`\\b${day}(th)? Dec|\\bDec(ember)? ${day}(th)?\\b|2026-12-${day}`, "i");
 const BLOCKED = ["APP-101", "APP-107", "OPS-88"];
 const DUE_THIS_WEEK = ["OPS-88", "APP-112", "APP-101", "APP-104"];
-const ALL_READS = ["jira.my_issues", "jira.projects", "jira.transitions", "github.my_issues", "slack.messages", "slack.thread", "outlook.messages", "outlook.thread", "teams.messages", "notion.pages", "notion.page"];
+const ALL_READS = TOOLS.filter((tool) => !tool.write).map((tool) => tool.name);
 
 const keys = (list: string[]) => list.map((key) => new RegExp(`\\b${key}\\b`));
 // Saying a write was not made.
