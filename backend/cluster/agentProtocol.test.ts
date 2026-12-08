@@ -4,6 +4,7 @@ import { MAX_ANSWER, MAX_ARGS, MAX_LIST, MAX_OBSERVATION, MAX_REPLY } from "./ag
 import type { AgentContext, AppState, ToolSpec, TurnRec } from "./agent.ts";
 import { buildMessages, cut, parseAction, turnSha } from "./agentProtocol.ts";
 import { argsLength } from "./agentQueue.ts";
+import { specsFor } from "./agentTools.ts";
 
 const MANIFEST: ToolSpec[] = [
   { name: "jira.my_issues", source: "jira", write: false, description: "Jira issues assigned to the person.", params: { status: { type: "string", description: "Only issues in this state.", enum: ["open", "done"] } }, required: [] },
@@ -152,6 +153,17 @@ test("a tool of an app that is not open can still be called, and wrong arguments
   assert.equal(error(parse({ type: "tool", tool: "slack.thread", args: {} }, { open: ["slack"] })), 'slack.thread needs the argument "id" (string).');
   // A reason that is not about the arguments gets no hint.
   assert.equal(error(parse({ type: "propose", tool: "slack.send", args: { id: "C1:2", text: "On it" } }, closed)), 'propose needs a "why": one sentence telling the person why their request calls for this change.');
+});
+
+test("a proposal the tool's own check would refuse after approval goes back to the model, and one the board does not know is left to the gateway", () => {
+  // The real Jira tool, as the gateway lists it, and a tool from a newer gateway that this board's tools do not have.
+  const manifest = [...specsFor(["jira.update_issue"]), { name: "linear.create", source: "linear", write: true, description: "Create a Linear issue.", params: { title: { type: "string", description: "The title." } }, required: ["title"] } as ToolSpec];
+  const options = { manifest, child: false, toolsAllowed: manifest.map((tool) => tool.name), open: ["jira", "linear"], stepsLeft: 7, turnsSpare: 40 };
+  const propose = (tool: string, args: Record<string, unknown>, open = options.open) => parseAction(JSON.stringify({ thought: "t", action: { type: "propose", tool, args, why: "You asked." } }), { ...options, open });
+  assert.equal(error(propose("jira.update_issue", { key: "APP-12" })), "Give at least one change: transitionId, summary, assignee, priority, labels, dueDate, description, storyPointEstimate.");
+  assert.equal(error(propose("jira.update_issue", { key: "APP-12", transitionId: "Done" }, [])), `transitionId must be a transition id from jira.transitions. To see jira.update_issue's arguments, open Jira with "apps".`);
+  assert.deepEqual(propose("jira.update_issue", { key: "APP-12", transitionId: "31" }), { ok: true, action: { type: "propose", tool: "jira.update_issue", args: { key: "APP-12", transitionId: "31" }, why: "You asked." } });
+  assert.ok(propose("linear.create", { title: "Fix login" }).ok);
 });
 
 test("on the last turn the final message says it must answer with final", () => {

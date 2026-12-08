@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { MAX_ARGS, MAX_LIST, partsPayable, typeName } from "./agent.ts";
 import type { Action, AgentContext, AppState, ToolSpec, TurnRec } from "./agent.ts";
 import { argsLength } from "./agentQueue.ts";
+import { argsError, TOOLS } from "./agentTools.ts";
 import { jsonIn } from "./llm.ts";
 import type { Message } from "./llm.ts";
 import type { Json } from "./plan.ts";
@@ -453,11 +454,23 @@ function checkArgs(tool: ToolSpec, args: unknown = {}): Record<string, Json> {
   return args as Record<string, Json>;
 }
 
-// A tool's arguments, checked. A tool of an app that is not open may still be called, but the model has
-// not been shown its arguments, so when they are wrong it is told how to see them.
-function argsFor(tool: ToolSpec, args: unknown, open: string[]): Record<string, Json> {
+// What a write's own check, which the gateway runs again once it is approved, refuses in args, so a
+// change it would refuse is never shown to the person. A tool this board does not have, from a newer
+// gateway say, or whose arguments it reads differently, is left to the gateway.
+function refusal(name: string, args: Record<string, Json>): string | null {
+  const tool = TOOLS.find((candidate) => candidate.name === name);
+  return tool && !argsError(tool, args) ? tool.check?.(args) ?? null : null;
+}
+
+// A tool's arguments, checked, and for a proposal also by the write's own check. A tool of an app that
+// is not open may still be called, but the model has not been shown its arguments, so when they are
+// wrong it is told how to see them.
+function argsFor(tool: ToolSpec, args: unknown, open: string[], proposed = false): Record<string, Json> {
   try {
-    return checkArgs(tool, args);
+    const checked = checkArgs(tool, args);
+    const refused = proposed ? refusal(tool.name, checked) : null;
+    if (refused) invalid(refused);
+    return checked;
   } catch (cause) {
     if (cause instanceof Invalid && !open.includes(tool.source)) invalid(`${cause.message} To see ${tool.name}'s arguments, open ${titleOf(tool.source)} with "apps".`);
     throw cause;
@@ -511,7 +524,7 @@ function checkAction(action: Record<string, unknown>, tools: ToolSpec[], open: s
     case "propose": {
       const tool = lookup(action.tool, tools, manifest);
       if (!tool.write) invalid(`"${tool.name}" only reads, so call it with a "tool" action instead of proposing it.`);
-      const args = argsFor(tool, action.args, open);
+      const args = argsFor(tool, action.args, open, true);
       if (argsLength(args) > MAX_ARGS) invalid(`The arguments are too long for the person to review (over ${MAX_ARGS.toLocaleString("en-US")} characters). Shorten them.`);
       if (typeof action.why !== "string" || !action.why.trim()) invalid('propose needs a "why": one sentence telling the person why their request calls for this change.');
       return { type, tool: tool.name, args, why: action.why.trim() };

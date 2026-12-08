@@ -5,6 +5,7 @@ import type { AgentContext, LoopDeps, ToolSpec, TurnCommand, TurnRec } from "./a
 import { Gone, runStep } from "./agentLoop.ts";
 import type { ClaimedStep } from "./agentLoop.ts";
 import { turnSha } from "./agentProtocol.ts";
+import { specsFor } from "./agentTools.ts";
 import type { Json } from "./plan.ts";
 import type { Message } from "./llm.ts";
 import { createQueue } from "./queue.ts";
@@ -125,6 +126,16 @@ test("a write called as a tool is refused without running it, and the model then
   assert.equal(commits[0].rec.observation, "That tool changes something, so propose it instead.");
   assert.deepEqual(toolCalls, []);
   assert.deepEqual(commits[1].yield, { kind: "propose", tool: "slack.send", args, why: "You asked me to reply." });
+});
+
+test("a proposal the tool's own check refuses is a repair turn, not a card, and the corrected one is proposed", async () => {
+  const manifest = [...MANIFEST, ...specsFor(["jira.update_issue"])];
+  const propose = (args: Record<string, Json>) => reply({ type: "propose", tool: "jira.update_issue", args, why: "You asked me to close it." });
+  const { deps, commits } = fakes([propose({ key: "APP-12" }), propose({ key: "APP-12", transitionId: "31" })], { manifest: async () => ({ tools: manifest, about: [] }) });
+  await runStep(step(), context({ tools: manifest.map((spec) => spec.name) }), deps, signal(), { backoffMs: 1 });
+  assert.deepEqual(lines(commits), ["1/1 repair failed", "2/1 propose jira.update_issue → propose"]);
+  assert.match(commits[0].rec.observation!, /^Give at least one change: transitionId, /);
+  assert.equal(commits[0].yield, undefined, "nothing is put to the person");
 });
 
 test("a spawn ends the step with its children, each given the step's read tools unless it named some", async () => {
