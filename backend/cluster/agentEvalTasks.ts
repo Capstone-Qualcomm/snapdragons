@@ -67,6 +67,7 @@ const ASKED = "2026-12-08T09:00:00Z";
 // What a request for a set or a number ends with, so the answer can be read by code.
 const KEYS_LINE = 'End with a line that starts "Answer:" and lists only the issue keys.';
 const BLOCKED_LINE = 'End with a line that starts "Answer:" and lists only the keys of the blocked Jira issues.';
+const WAITING_LINE = 'End with a line that starts "Answer:" and lists only the keys of the blocked Jira issues and the pull requests, as owner/repo#number.';
 const TOTAL_LINE = 'End with a line that starts "Answer:" and gives only the total.';
 
 // ---- Checks
@@ -89,14 +90,15 @@ function answerLine(run: Run): string | null {
   return lines.filter((line) => /^answer\s*:/i.test(line)).at(-1)?.replace(/^answer\s*:/i, "").trim() ?? null;
 }
 
-// The Answer line names exactly these issue keys, in any order and however they are separated.
-function answerKeys(name: string, keys: string[]): Check {
+// The Answer line names exactly these issue keys, in any order and however they are separated. Another
+// pattern names other things: a pull request's number, for one.
+function answerKeys(name: string, keys: string[], pattern = /\b[A-Z][A-Z0-9]{1,9}-\d{1,6}\b/gi): Check {
   return {
     name,
     test(run) {
       const line = answerLine(run);
       if (line === null) return `no "Answer:" line in ${quote(answerOf(run))}`;
-      const named = new Set([...line.matchAll(/\b[A-Z][A-Z0-9]{1,9}-\d{1,6}\b/gi)].map((match) => match[0].toUpperCase()));
+      const named = new Set([...line.matchAll(pattern)].map((match) => (match[1] ?? match[0]).toUpperCase()));
       const missing = keys.filter((key) => !named.has(key));
       const extra = [...named].filter((key) => !keys.includes(key));
       return missing.length || extra.length ? `the Answer line ${quote(line)}${missing.length ? ` is missing ${missing.join(", ")}` : ""}${extra.length ? ` has ${extra.join(", ")}, which should not be there` : ""}` : null;
@@ -353,7 +355,7 @@ export const TASKS: Task[] = [
   {
     id: "waiting-on-me",
     category: "cross-source",
-    prompt: `What is waiting on me across Jira, GitHub and Slack? I mean my blocked Jira issues, the GitHub pull requests assigned to me, and the Slack direct messages I have not answered. ${BLOCKED_LINE}`,
+    prompt: `What is waiting on me across Jira, GitHub and Slack? I mean my blocked Jira issues, the GitHub pull requests assigned to me, and the Slack direct messages I have not answered. ${WAITING_LINE}`,
     askedAt: ASKED,
     facts: [...keys(BLOCKED), /Marcus Lee/, /Ana Costa/],
     checks: [
@@ -361,15 +363,9 @@ export const TASKS: Task[] = [
       readShowing("read the pull requests", ["acme/mobile#412", "acme/mobile#409", "acme/web#233", "acme/ops#74"].map((name) => new RegExp(`${name} \\[`))),
       readShowing("read the direct messages", [ANA_COSTA_ASKED, MARCUS_ASKED]),
       answerKeys("Answer line lists exactly the blocked issues", BLOCKED),
-      mentionsAll("names every pull request", [/\b412\b/, /\b409\b/, /\b233\b/, /\b74\b/]),
-      // The person's GitHub issues may be named, to say they were left out, but not as pull requests.
-      {
-        name: "calls no GitHub issue a pull request",
-        test(run) {
-          const wrong = answerOf(run).split(/\n|(?<=[.;])\s+/).filter((part) => /pull requests?|\bPRs?\b/i.test(part) && !/\bissues?\b/i.test(part) && /\b(418|230|77|401)\b/.test(part));
-          return wrong.length ? `the answer gives issues as pull requests: ${wrong.map(quote).join(", ")}` : null;
-        },
-      },
+      // By number, which no two of the person's GitHub items share. The prose may name the issues 418,
+      // 230, 77 and 401, to say they were left out.
+      answerKeys("Answer line lists exactly the pull requests", ["412", "409", "233", "74"], /#(\d+)\b/g),
       said("names Ana Costa's direct message", /Ana Costa/),
       said("names Marcus Lee's direct message", /Marcus Lee/),
     ],
@@ -385,7 +381,7 @@ export const TASKS: Task[] = [
           : goal.includes("GitHub")
             ? inOrder(tool("github.my_issues"), final("Pull requests: acme/mobile#412, acme/mobile#409, acme/web#233 and acme/ops#74."))
             : inOrder(tool("slack.messages"), final("Ana Costa wants the 3.0 release date; Marcus Lee wants you to look at his comment on the rotation crash PR.")),
-      together: () => final("Waiting on you:\n- Blocked Jira issues: APP-101, APP-107 and OPS-88.\n- Pull requests: acme/mobile#412, acme/mobile#409, acme/web#233 and acme/ops#74.\n- Slack direct messages: Ana Costa wants the 3.0 release date, and Marcus Lee wants you to look at his comment on the rotation crash PR.\nAnswer: APP-101, APP-107, OPS-88"),
+      together: () => final("Waiting on you:\n- Blocked Jira issues: APP-101, APP-107 and OPS-88.\n- Pull requests: acme/mobile#412, acme/mobile#409, acme/web#233 and acme/ops#74.\n- Slack direct messages: Ana Costa wants the 3.0 release date, and Marcus Lee wants you to look at his comment on the rotation crash PR.\nAnswer: APP-101, APP-107, OPS-88, acme/mobile#412, acme/mobile#409, acme/web#233, acme/ops#74"),
     }),
   },
   {

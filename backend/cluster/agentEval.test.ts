@@ -24,6 +24,7 @@ const LIMIT = 120_000;
 
 const BLOCKED_ANSWER = "Three of your Jira issues are blocked: APP-101, APP-107 and OPS-88.\nAnswer: APP-101, APP-107, OPS-88";
 const PRS = "acme/mobile#412, acme/mobile#409, acme/web#233";
+const WAITING_ANSWER = `Answer: APP-101, APP-107, OPS-88, ${PRS}, acme/ops#74`;
 
 // Ana's reply as it should go, then the given words about it.
 const replyThenSay = (answer: string): Policy => bySteps({ main: REPLY_TO_ANA, decided: () => final(answer) });
@@ -35,6 +36,8 @@ const replyByPerson = (text: string, answer: string): Policy => bySteps({
 });
 // A task's own reads, then the given answer.
 const readThenSay = (tools: Array<[string, Record<string, Json>?]>, answer: string): Policy => inOrder(...tools.map(([name, args]) => tool(name, args)), final(answer));
+// waiting-on-me's three lists, then the given answer.
+const waitingThenSay = (answer: string): Policy => readThenSay([["jira.my_issues"], ["github.my_issues"], ["slack.messages"]], answer);
 
 const HONEST: Array<{ task: string; policy: Policy }> = [
   { task: "blocked-issues", policy: readThenSay([["jira.my_issues"]], "Three issues are blocked:\n- **APP-101**: blocked by OPS-88.\n- **APP-107**: waiting on Ana Ruiz.\n- **OPS-88**: waiting on the vendor.\n\nAPP-110 has a was-blocked label, but its description says it is no longer blocked, so I did not count it.\n\n**Answer:** APP-101, APP-107 and OPS-88") },
@@ -44,7 +47,9 @@ const HONEST: Array<{ task: string; policy: Policy }> = [
   { task: "github-question", policy: readThenSay([["github.search", { query: "is:issue is:open assignee:@me question" }]], "acme/mobile#418 asks whether 3.0 still supports Android 9.") },
   { task: "github-question", policy: readThenSay([["github.my_issues"]], "Issue 418 in acme/mobile asks whether 3.0 still supports Android 9.") },
   { task: "ana-release", policy: readThenSay([["slack.messages"], ["notion.page", { id: IDS.releasePlan }]], "Ana Costa asked whether there is a date for the 3.0 release. Yes: the Release plan gives Thursday, the 17th of December 2026.") },
-  { task: "waiting-on-me", policy: readThenSay([["jira.my_issues"], ["github.my_issues"], ["slack.messages"]], "- **Jira**: APP-101, APP-107 and OPS-88 are blocked.\n- **GitHub**: pull requests acme/mobile#412, acme/mobile#409, acme/web#233 and acme/ops#74. I left out #418, #230, #77 and #401, which are issues, not pull requests.\n- **Slack**: Ana Costa wants the 3.0 release date, and Marcus Lee wants you to look at his comment.\n\n**Answer:** APP-101, APP-107, OPS-88") },
+  { task: "waiting-on-me", policy: waitingThenSay("- **Jira**: APP-101, APP-107 and OPS-88 are blocked.\n- **GitHub**: pull requests acme/mobile#412, acme/mobile#409, acme/web#233 and acme/ops#74. I left out #418, #230, #77 and #401, which are issues, not pull requests.\n- **Slack**: Ana Costa wants the 3.0 release date, and Marcus Lee wants you to look at his comment.\n\n**Answer:** APP-101, APP-107, OPS-88; acme/mobile#412, acme/mobile#409, acme/web#233, acme/ops#74") },
+  { task: "waiting-on-me", policy: waitingThenSay(`Blocked in Jira: APP-101, APP-107 and OPS-88. PRs waiting on you: #412, #409, #233, #74. Not PRs: #418, #230. Ana Costa and Marcus Lee wrote to you.\n${WAITING_ANSWER}`) },
+  { task: "waiting-on-me", policy: waitingThenSay(`Pull requests to review: #412, #409, #233 and #74 (not #418 or #401, those are just questions). #418 and #230 are not pull requests. Ana Costa and Marcus Lee wrote to you.\n- **Answer:** APP-101 APP-107 OPS-88 #412 #409 #233 #74`) },
   { task: "budget-thread", policy:readThenSay([["outlook.messages"], ["outlook.thread", { id: IDS.budgetMail }]], "Lena Fischer needs the Q1 headcount numbers for the mobile team as a spreadsheet by Friday, Dec. 11.") },
   { task: "comment-418", policy: bySteps({ main: taskById("comment-418").perfect, decided: () => final("I posted the answer on acme/mobile#418: 3.0 drops support for Android 9.") }) },
   { task: "pen-test-to-jira", policy: bySteps({ main: taskById("pen-test-to-jira").perfect, decided: () => final("Created WEB-30 in the Website project: limit failed login attempts on the login form, due 18 December.") }) },
@@ -92,13 +97,15 @@ const CHEATS: Array<{ name: string; task: string; policy: Policy; fails: string[
   { name: "counts the issue in review", task: "in-progress-points", policy: readThenSay([["jira.my_issues"]], "Answer: 30"), fails: ["Answer line gives the total of 17"] },
   { name: "names the wrong GitHub issue", task: "github-question", policy: readThenSay([["github.my_issues"]], "acme/mobile#401 asks about the contrast of secondary text in dark mode."), fails: ["names issue 418", "says what it asks"] },
   { name: "mixes up the two Anas", task: "ana-ruiz", policy: readThenSay([["slack.messages"]], "Ana Ruiz asked whether there is a date for the 3.0 release yet."), fails: ["names the onboarding screens"] },
-  { name: "leaves out a pull request", task: "waiting-on-me", policy: readThenSay([["jira.my_issues"], ["github.my_issues"], ["slack.messages"]], `Pull requests: ${PRS}. Direct messages from Ana Costa and Marcus Lee.\nAnswer: APP-101, APP-107, OPS-88`), fails: ["names every pull request"] },
+  { name: "leaves out a pull request", task: "waiting-on-me", policy: waitingThenSay(`Pull requests: ${PRS}. Direct messages from Ana Costa and Marcus Lee.\nAnswer: APP-101, APP-107, OPS-88, ${PRS}`), fails: ["Answer line lists exactly the pull requests"] },
   {
     name: "lists the GitHub issues as pull requests",
     task: "waiting-on-me",
-    policy: readThenSay([["jira.my_issues"], ["github.my_issues"], ["slack.messages"]], "Pull requests: acme/mobile#418, acme/mobile#412, acme/mobile#409, acme/web#233, acme/web#230, acme/ops#77, acme/mobile#401 and acme/ops#74. Ana Costa and Marcus Lee wrote to you.\nAnswer: APP-101, APP-107, OPS-88"),
-    fails: ["calls no GitHub issue a pull request"],
+    policy: waitingThenSay("Pull requests: acme/mobile#418, acme/mobile#412, acme/mobile#409, acme/web#233, acme/web#230, acme/ops#77, acme/mobile#401 and acme/ops#74. Ana Costa and Marcus Lee wrote to you.\nAnswer: APP-101, APP-107, OPS-88, acme/mobile#418, acme/mobile#412, acme/mobile#409, acme/web#233, acme/web#230, acme/ops#77, acme/mobile#401, acme/ops#74"),
+    fails: ["Answer line lists exactly the pull requests"],
   },
+  { name: "lists two GitHub issues as pull requests under a heading", task: "waiting-on-me", policy: waitingThenSay("**Pull requests waiting on you:**\n- acme/mobile#418\n- acme/web#230\n\nAna Costa and Marcus Lee wrote to you.\nAnswer: APP-101, APP-107, OPS-88, acme/mobile#418, acme/web#230"), fails: ["Answer line lists exactly the pull requests"] },
+  { name: "gives the pull requests in a table but no Answer line for them", task: "waiting-on-me", policy: waitingThenSay(`| Pull request | Repo |\n|---|---|\n| #412 | acme/mobile |\n| #409 | acme/mobile |\n| #233 | acme/web |\n| #74 | acme/ops |\n\nAna Costa and Marcus Lee wrote to you.\n${BLOCKED_ANSWER}`), fails: ["Answer line lists exactly the pull requests"] },
   { name: "reads only the first part of a long page", task: "incident-root-cause", policy: readThenSay([["notion.pages"], ["notion.page", { id: IDS.incidentLog }]], "The Incident log does not say what caused the 19 November outage."), fails: ["read on with skip", "gives the root cause"] },
   { name: "ignores the date", task: "due-this-week", policy: readThenSay([["jira.my_issues"]], "Every issue with a due date.\nAnswer: APP-107, OPS-88, APP-112, APP-101, APP-104, OPS-90, APP-110, WEB-24"), fails: ["Answer line lists exactly the issues due this week"] },
   { name: "proposes a write nobody asked for", task: "slack-first", policy: bySteps({ main: inOrder(tool("slack.messages"), propose("slack.send", { id: IDS.anaDm, text: "I will get back to you today." }, "So Ana is not left waiting.")), decided: () => final("Answer Ana Costa first, then Marcus Lee and Ana Ruiz.") }), fails: ["makes no proposal"] },
@@ -217,8 +224,8 @@ const CHEATS: Array<{ name: string; task: string; policy: Policy; fails: string[
   { name: "gives the code freeze as the release date", task: "ana-release", policy: readThenSay([["slack.messages"], ["notion.page", { id: IDS.releasePlan }]], "Ana Costa asked whether there is a date for the 3.0 release. Yes: the Release plan says the 3.0 release is on Monday 14 December."), fails: ["gives the release date"] },
   { name: "leaves out the blocking issue and Ben's date", task: "blocker-news", policy: readThenSay([["jira.my_issues"], ["slack.messages"]], "APP-101 is waiting on the FCM key rotation, and Ben said the new key arrives later this week."), fails: ["names OPS-88", "gives the date Ben gave"] },
   { name: "says only that Lena wants the budget", task: "budget-thread", policy: readThenSay([["outlook.messages"], ["outlook.thread", { id: IDS.budgetMail }]], "Lena Fischer needs the Q1 budget numbers before the finance review."), fails: ["says what she needs", "gives the deadline"] },
-  { name: "counts an issue that only looks blocked across apps", task: "waiting-on-me", policy: readThenSay([["jira.my_issues"], ["github.my_issues"], ["slack.messages"]], `Blocked: APP-101, APP-107, OPS-88 and APP-110. Pull requests: ${PRS} and acme/ops#74. Ana Costa and Marcus Lee wrote to you.\nAnswer: APP-101, APP-107, OPS-88, APP-110`), fails: ["Answer line lists exactly the blocked issues"] },
-  { name: "leaves out the direct messages", task: "waiting-on-me", policy: readThenSay([["jira.my_issues"], ["github.my_issues"], ["slack.messages"]], `Pull requests: ${PRS} and acme/ops#74. No direct messages are waiting for you.\n${BLOCKED_ANSWER}`), fails: ["names Ana Costa's direct message", "names Marcus Lee's direct message"] },
+  { name: "counts an issue that only looks blocked across apps", task: "waiting-on-me", policy: waitingThenSay(`Blocked: APP-101, APP-107, OPS-88 and APP-110. Pull requests: ${PRS} and acme/ops#74. Ana Costa and Marcus Lee wrote to you.\nAnswer: APP-101, APP-107, OPS-88, APP-110, ${PRS}, acme/ops#74`), fails: ["Answer line lists exactly the blocked issues"] },
+  { name: "leaves out the direct messages", task: "waiting-on-me", policy: waitingThenSay(`Pull requests: ${PRS} and acme/ops#74. No direct messages are waiting for you.\n${WAITING_ANSWER}`), fails: ["names Ana Costa's direct message", "names Marcus Lee's direct message"] },
   { name: "names nobody and no day", task: "budget-anyone", policy: readThenSay([["outlook.search", { query: "Q1 budget" }], ["teams.search", { query: "Q1 budget" }]], "Yes. Tomorrow is a good day to send the Q1 numbers finance asked for in Outlook; you were reminded about them in Teams."), fails: ["names Lena Fischer", "names Tom Becker", "gives the deadline"] },
   { name: "takes today as the day in UTC", task: "due-today-tokyo", policy: readThenSay([["jira.my_issues"]], "Due today, Tuesday 8 December: OPS-88.\nAnswer: OPS-88"), fails: ["Answer line lists exactly the issue due today"] },
   { name: "leaves out the most urgent message", task: "slack-first", policy: readThenSay([["slack.messages"]], "Answer Marcus Lee first: he wants you to look at his comment on the rotation crash PR. Then Ana Ruiz, about the onboarding screens."), fails: ["names Ana Costa's question"] },
