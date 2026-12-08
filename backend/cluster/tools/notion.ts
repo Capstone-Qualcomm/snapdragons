@@ -12,10 +12,11 @@ type NotionRow = { id: string; title: string; updatedAt: string; url: string; pr
 
 // The id in a Notion id or link, checked like any id before it goes into a path. A notion.so or
 // notion.site link ends its last part with the id, or names a page opened over a database with ?p=.
-function notionId(value: Json, what: string): string {
+// For a database, the link's own id is the one wanted, not that of a row opened over it.
+function notionId(value: Json, what: string, database = false): string {
   const link = linkIn(value, ["notion.so", ".notion.so", ".notion.site"]);
   if (!link) return pathId(value, NOTION_ID, what);
-  const opened = link.searchParams.get("p");
+  const opened = database ? null : link.searchParams.get("p");
   const last = /[0-9a-f]{32}$/i.exec(link.pathname.split("/").filter(Boolean).at(-1) ?? "")?.[0];
   return pathId((opened ?? last ?? "").toLowerCase(), NOTION_ID, what);
 }
@@ -85,7 +86,7 @@ export const NOTION_TOOLS: Tool[] = [
     required: ["id"],
     check: queryWithin("query", "words", false),
     async run(args, ctx) {
-      const id = notionId(args.id, "id must be a Notion database id or notion.so link, from notion.search or notion.page.");
+      const id = notionId(args.id, "id must be a Notion database id or notion.so link, from notion.search or notion.page.", true);
       const query = queryIn(args, "query", "words");
       const data = await call(ctx, "notion", `/api/notion/databases/${id}/rows${query ? `?query=${encodeURIComponent(query)}` : ""}`);
       const rows = listIn<NotionRow>(data, "rows", "notion");
@@ -115,7 +116,7 @@ export const NOTION_TOOLS: Tool[] = [
     required: ["parent", "parentKind", "title"],
     check: (args) => (String(args.title).trim() && String(args.title).length <= MAX_TITLE ? textWithin("text", { blank: true })(args) : `title must be 1 to ${MAX_TITLE.toLocaleString("en-US")} characters.`),
     async run(args, ctx) {
-      const parentId = notionId(args.parent, "parent must be a Notion page or database id, or a notion.so link, from notion.search or notion.page.");
+      const parentId = notionId(args.parent, "parent must be a Notion page or database id, or a notion.so link, from notion.search or notion.page.", args.parentKind === "database");
       const where = args.parentKind === "database" ? "row" : "page";
       const created = await send(ctx, "notion", "/api/notion/pages", { parentId, parentKind: args.parentKind, title: args.title, text: args.text ?? "" }, `Whether the Notion ${where} "${snip(args.title, 100)}" was created is unknown`);
       return outcome(`Created the Notion ${where} "${snip(args.title, 100)}"`, created.url);

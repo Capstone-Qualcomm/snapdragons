@@ -143,6 +143,17 @@ test("notion.rows lists a database's rows with their properties", async () => {
   assert.deepEqual(await notion(200, { id: SOURCE, title: "Tasks", url: "", rows: [], hasMore: false, otherSources: [] }).run("notion.rows", { id: SOURCE }), { ok: true, text: 'No rows in Notion database "Tasks".' });
 });
 
+test("notion.rows and a new row take the database from a link copied while a row was open", async () => {
+  const link = "https://www.notion.so/acme/aaaaaaaabbbbccccddddeeeeeeeeeeee?v=0123&p=1f2e3d4c5b6a47898abcdef012345678";
+  const rows = notion(200, { id: SOURCE, title: "Tasks", url: "", rows: [], hasMore: false, otherSources: [] });
+  await rows.run("notion.rows", { id: link });
+  assert.deepEqual((await rows.asked()).map(({ path }) => path), ["/api/notion/databases/aaaaaaaabbbbccccddddeeeeeeeeeeee/rows"]);
+  const created = notion(201, { id: "new", url: "https://www.notion.so/new" });
+  await created.run("notion.create_page", { parent: link, parentKind: "database", title: "Fix signup" });
+  await created.run("notion.create_page", { parent: link, parentKind: "page", title: "Notes" });
+  assert.deepEqual((await created.asked()).map(({ body }) => body?.parentId), ["aaaaaaaabbbbccccddddeeeeeeeeeeee", "1f2e3d4c5b6a47898abcdef012345678"]);
+});
+
 test("notion.rows gives a long list a part at a time", async () => {
   const source = notion(200, { id: SOURCE, title: "Tasks", url: "", rows: Array.from({ length: 100 }, (_, index) => row(index)), hasMore: false, otherSources: [] });
   const first = await source.run("notion.rows", { id: SOURCE });
