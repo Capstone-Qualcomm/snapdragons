@@ -41,8 +41,9 @@ const CAP = "eval-cap";
 
 // A model as a board's loop calls it.
 export type Model = (messages: Message[], signal: AbortSignal) => Promise<string>;
-// One model call, with exactly what was sent and what came back.
-type ModelCall = { step: string; turn: number; messages: Message[]; reply?: string; error?: string; seconds: number };
+// One model call, with exactly what was sent and what came back. chars is the prompt's size: every
+// message's text, joined.
+type ModelCall = { step: string; turn: number; messages: Message[]; chars: number; reply?: string; error?: string; seconds: number };
 type Result = { task: Task; run: Run; verdict: Verdict; calls: ModelCall[] };
 
 // ---- The model, one call at a time
@@ -174,7 +175,7 @@ export async function runTask(task: Task, model: Model, { progress = false } = {
 
   const calls: ModelCall[] = [];
   const ask: Model = async (messages, signal) => {
-    const call: ModelCall = { step: stepOf(messages), turn: messages.filter((message) => message.role === "assistant").length + 1, messages, seconds: 0 };
+    const call: ModelCall = { step: stepOf(messages), turn: messages.filter((message) => message.role === "assistant").length + 1, messages, chars: messages.reduce((sum, message) => sum + message.content.length, 0), seconds: 0 };
     calls.push(call);
     const asked = Date.now();
     try {
@@ -246,6 +247,24 @@ function wentWrong(run: Run): string {
   return `${turn.step}, turn ${turn.n}: ${what}; reply ${JSON.stringify(turn.reply.slice(0, 160))}`;
 }
 
+// What a set of runs cost and how it went, so two versions of the prompt can be compared on the same
+// tasks: turns, repair turns, model calls, and the prompts' size in characters, in all and the largest.
+type Totals = { runs: number; passed: number; turns: number; repairs: number; modelCalls: number; promptChars: number; largestPrompt: number };
+
+function totals(results: Result[]): Totals {
+  const sum = (of: (result: Result) => number) => results.reduce((total, result) => total + of(result), 0);
+  const prompts = results.flatMap((result) => result.calls.map((call) => call.chars));
+  return {
+    runs: results.length,
+    passed: results.filter((result) => result.verdict.pass).length,
+    turns: sum((result) => result.run.turns.length),
+    repairs: sum((result) => result.run.repairs),
+    modelCalls: prompts.length,
+    promptChars: prompts.reduce((total, chars) => total + chars, 0),
+    largestPrompt: Math.max(0, ...prompts),
+  };
+}
+
 const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor((values.length - 1) / 2)] ?? 0;
 
 function table(rows: string[][]): string {
@@ -259,7 +278,8 @@ function report(results: Result[], model: string, threshold: number): { text: st
   const rows = tasks.map((task) => {
     const runs = results.filter((result) => result.task === task);
     const passed = runs.filter((result) => result.verdict.pass).length;
-    return [task.id, task.category, `${passed}/${runs.length}`, String(median(runs.map((result) => result.run.turns.length))), String(runs.reduce((sum, result) => sum + result.run.repairs, 0)), String(runs.reduce((sum, result) => sum + result.run.modelCalls, 0)), `${(median(runs.map((result) => result.run.ms)) / 1000).toFixed(1)}`];
+    const { repairs, modelCalls, promptChars, largestPrompt } = totals(runs);
+    return [task.id, task.category, `${passed}/${runs.length}`, String(median(runs.map((result) => result.run.turns.length))), String(repairs), String(modelCalls), String(promptChars), String(largestPrompt), `${(median(runs.map((result) => result.run.ms)) / 1000).toFixed(1)}`];
   });
   const categories = [...new Set(tasks.map((task) => task.category))].map((category) => {
     const runs = results.filter((result) => result.task.category === category);
@@ -270,15 +290,17 @@ function report(results: Result[], model: string, threshold: number): { text: st
     return [`${result.task.id} run ${n}:`, ...result.verdict.failed.map(({ check, why }) => `  ${check}: ${why}`), `  went wrong at: ${wentWrong(result.run)}`].join("\n");
   });
   const ok = tasks.every((task) => rate(results.filter((result) => result.task === task)) >= threshold);
+  const all = totals(results);
   const text = [
     `Model: ${model}`,
     "",
-    table([["task", "category", "passed", "turns", "repairs", "model calls", "seconds"], ...rows]),
+    table([["task", "category", "passed", "turns", "repairs", "model calls", "prompt chars", "largest prompt", "seconds"], ...rows]),
     "",
     table([["category", "tasks", "runs passed", "rate"], ...categories]),
     "",
     failures.length ? `Failed checks:\n${failures.join("\n")}` : "Every check passed.",
     "",
+    `Prompts: ${all.promptChars} characters in ${all.modelCalls} model calls, the largest ${all.largestPrompt}; ${all.turns} turns, ${all.repairs} of them repairs.`,
     `${ok ? "PASS" : "FAIL"}: ${tasks.filter((task) => rate(results.filter((result) => result.task === task)) >= threshold).length} of ${tasks.length} tasks passed at least ${Math.round(threshold * 100)}% of their runs.`,
   ].join("\n");
   return { text, ok };
@@ -294,7 +316,7 @@ function transcript(result: Result, model: string): string {
     verdict.pass ? "Passed." : `Failed:\n${verdict.failed.map(({ check, why }) => `- ${check}: ${why}`).join("\n")}`,
     ...calls.flatMap((call, index) => [
       "",
-      `======== Model call ${index + 1}: ${call.step}, turn ${call.turn} (${call.seconds.toFixed(1)} s)`,
+      `======== Model call ${index + 1}: ${call.step}, turn ${call.turn} (${call.chars} characters, ${call.seconds.toFixed(1)} s)`,
       ...call.messages.map((message) => `-------- ${message.role}\n${message.content}`),
       call.error === undefined ? `-------- reply\n${call.reply}` : `-------- error\n${call.error}`,
     ]),
@@ -381,8 +403,13 @@ async function main(): Promise<number> {
   const { text, ok } = report(results, name, threshold);
   console.log(text);
   if (values.json) {
-    const runs = results.map(({ task, run, verdict }) => ({ task: task.id, category: task.category, pass: verdict.pass, failed: verdict.failed, ...(!verdict.pass && { wentWrong: wentWrong(run) }), answer: run.answer, error: run.error, turns: run.turns.length, steps: run.steps, repairs: run.repairs, modelCalls: run.modelCalls, ms: run.ms }));
-    writeFileSync(values.json, JSON.stringify({ model: name, at: new Date().toISOString(), repeat, threshold, pass: ok, runs }, null, 2));
+    const runs = results.map((result) => {
+      const { task, run, verdict } = result;
+      const { promptChars, largestPrompt } = totals([result]);
+      return { task: task.id, category: task.category, pass: verdict.pass, failed: verdict.failed, ...(!verdict.pass && { wentWrong: wentWrong(run) }), answer: run.answer, error: run.error, turns: run.turns.length, steps: run.steps, repairs: run.repairs, modelCalls: run.modelCalls, promptChars, largestPrompt, ms: run.ms };
+    });
+    const byTask = [...new Set(results.map((result) => result.task))].map((task) => ({ task: task.id, ...totals(results.filter((result) => result.task === task)) }));
+    writeFileSync(values.json, JSON.stringify({ model: name, at: new Date().toISOString(), repeat, threshold, pass: ok, totals: totals(results), tasks: byTask, runs }, null, 2));
   }
   return ok ? 0 : 1;
 }
