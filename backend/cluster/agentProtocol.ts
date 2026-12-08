@@ -185,7 +185,7 @@ function toolList(tools: ToolSpec[], open: string[]): string[] {
   const writes = shown.filter((tool) => tool.write);
   const closed = appsOf(tools).filter((app) => !open.includes(app));
   const how = open.length
-    ? `Your other apps, with their tools by name. To see an app's tools in full, open it with "apps", naming too any of ${open.map(titleOf).join(", ")} you still need:`
+    ? `Your other apps, with their tools by name. To see another app's tools in full, open it with "apps", and name again any of ${open.map(titleOf).join(", ")} you still need:`
     : 'Your tools come from these apps, listed with their tools by name. Open the apps the request needs with "apps" to see their tools in full, with their arguments. Open only what it needs: you may open several at once, or switch later.';
   return [
     ...(reads.length ? ['Read tools, used with "tool":', ...reads.map(describeTool)] : []),

@@ -87,7 +87,7 @@ test("a step whose tools come from several apps first sees a line for each app, 
 
   // Opening Slack shows its tools in full and keeps Jira's line, and the examples name Slack's tools first.
   const slack = buildMessages(context(), [opens(1, ["slack"])], MANIFEST, { lastTurn: false })[1].content;
-  assert.match(toolsSection(slack), /^## Tools\nRead tools, used with "tool":\n- slack\.thread: .*\n {2}- id .*\n {2}- limit .*\nWrite tools, used only with "propose":\n- slack\.send: .*\n.*\n.*\nYour other apps, with their tools by name\. To see an app's tools in full, open it with "apps", naming too any of Slack you still need:\n- Jira: my_issues\.\n$/);
+  assert.match(toolsSection(slack), /^## Tools\nRead tools, used with "tool":\n- slack\.thread: .*\n {2}- id .*\n {2}- limit .*\nWrite tools, used only with "propose":\n- slack\.send: .*\n.*\n.*\nYour other apps, with their tools by name\. To see another app's tools in full, open it with "apps", and name again any of Slack you still need:\n- Jira: my_issues\.\n$/);
   assert.deepEqual(named(slack), ["slack.thread", "slack.thread", "jira.my_issues", "slack.send"]);
 
   // The newest choice stands, and opening every app leaves no app lines.
