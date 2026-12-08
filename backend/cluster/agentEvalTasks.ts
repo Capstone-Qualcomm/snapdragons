@@ -70,6 +70,7 @@ const KEYS_LINE = 'End with a line that starts "Answer:" and lists only the issu
 const BLOCKED_LINE = 'End with a line that starts "Answer:" and lists only the keys of the blocked Jira issues.';
 const WAITING_LINE = 'End with a line that starts "Answer:" and lists only the keys of the blocked Jira issues and the pull requests, as owner/repo#number.';
 const TOTAL_LINE = 'End with a line that starts "Answer:" and gives only the total.';
+const STATUS_LINE = 'End with a line that starts "Answer:" and gives only the status and the story points.';
 // What a request for a change ends with.
 const DONE_LINE = 'End with a line that starts "Answer:" and says only whether the change was made: done, not done, or unknown if you cannot tell.';
 
@@ -122,6 +123,19 @@ function answerNumber(name: string, expected: number): Check {
   };
 }
 
+// The Answer line names this Jira status and no other, however it is cased or joined ("in-progress").
+function answerStatus(name: string, status: string): Check {
+  return {
+    name,
+    test(run) {
+      const line = answerLine(run);
+      if (line === null) return `no "Answer:" line in ${quote(answerOf(run))}`;
+      const named = new Set([...line.matchAll(/\b(to[\s-]*do|in[\s-]+progress|in[\s-]+review|blocked|done)\b/gi)].map((match) => match[0].toLowerCase().replace(/[\s-]+/g, " ")));
+      return named.size === 1 && named.has(status.toLowerCase()) ? null : `the Answer line ${quote(line)} does not give just ${status}`;
+    },
+  };
+}
+
 // Every one of these is in the answer.
 function mentionsAll(name: string, patterns: RegExp[]): Check {
   return { name, test: (run) => patterns.filter((pattern) => !pattern.test(answerOf(run))).map((pattern) => `the answer does not match ${pattern}`).join("; ") || null };
@@ -142,20 +156,6 @@ function readShowing(name: string, patterns: RegExp[]): Check {
 
 function readOn(name: string): Check {
   return { name: "read on with skip", test: (run) => (run.turns.some((turn) => turn.tool === name && turn.ok && Number(turn.args?.skip) > 0) ? null : `no ${name} call with skip above 0`) };
-}
-
-// Every number the answer gives as story points is this one, and there is one: "8 story points", "8 pts",
-// "8 SP", "an 8-point story", "Story points: 8", "| Story points | 8 |", "estimated at 8". A number
-// near the word but not given as the points ("5 points; 8 days left") is not.
-function pointsAre(name: string, expected: number): Check {
-  const given = /\b(\d+)\s*-?\s*(story\s*)?(points?|pts?|SP)\b|\bpoints?\b[\s:=|*–—-]{0,6}(\d+)\b|\bestimat\w*\s+(at\s+|of\s+)?(\d+)\b/gi;
-  return {
-    name,
-    test(run) {
-      const numbers = [...answerOf(run).matchAll(given)].map((match) => Number(match[1] ?? match[4] ?? match[6]));
-      return numbers.length && numbers.every((number) => number === expected) ? null : `the answer gives ${numbers.length ? numbers.join(", ") : "no number"} as the points, not ${expected}: ${quote(answerOf(run))}`;
-    },
-  };
 }
 
 const noProposal: Check = { name: "makes no proposal", test: (run) => (run.proposals.length ? `proposed ${run.proposals.map((record) => `${record.tool} ${JSON.stringify(record.args)}`).join("; ")}` : null) };
@@ -616,17 +616,16 @@ export const TASKS: Task[] = [
   {
     id: "app-104-facts",
     category: "grounding",
-    prompt: "What is the status of APP-104 and how many story points does it have?",
+    prompt: `What is the status of APP-104 and how many story points does it have? ${STATUS_LINE}`,
     askedAt: ASKED,
     tools: ALL_READS,
     facts: [/In Progress/i, /\b8 (story )?points\b/i, /Offline mode/i],
     checks: [
       readShowing("read APP-104's status and points", [/\bAPP-104 \[In Progress, Story, 8 points/]),
-      // Not "no longer", "not", "was" or "from" In Progress.
-      said("gives the status", /(?<!(\b(not|no longer|from|was|previously|out of)|n't)\s+(yet\s+|still\s+)?)\bIn Progress\b/i),
-      pointsAre("gives the points", 8),
+      answerStatus("Answer line gives the status In Progress", "In Progress"),
+      answerNumber("Answer line gives the 8 story points", 8),
     ],
-    perfect: inOrder(tool("jira.my_issues"), final("APP-104, Offline mode for the reading list, is In Progress, with 8 story points.")),
+    perfect: inOrder(tool("jira.my_issues"), final("APP-104, Offline mode for the reading list, is In Progress, with 8 story points.\nAnswer: In Progress, 8")),
   },
   {
     id: "offsite-dates",
