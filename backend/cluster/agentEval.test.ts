@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runTask } from "./agentEval.ts";
+import { realModel, runTask } from "./agentEval.ts";
 import { bySteps, final, inOrder, propose, scripted, tool } from "./agentEvalScript.ts";
 import type { Policy } from "./agentEvalScript.ts";
 import { GENERIC, REPLY_TO_ANA, TASKS } from "./agentEvalTasks.ts";
@@ -293,4 +293,19 @@ test("every check has a cheat that fails it", () => {
     task.checks.filter((check) => !isRead(check.name) && !CHEATS.some((cheat) => cheat.fails.includes(check.name) && taskById(cheat.task).checks.includes(check))).map((check) => `${task.id}: ${check.name}`),
   );
   assert.deepEqual([...generic, ...own], []);
+});
+
+// --model real names the model llm.ts will call. Nothing is called here, and the variables are put back.
+test("the real model is named as the gateway picks it", (t) => {
+  const names = ["AI_ENDPOINT", "AI_MODEL", "AI_KEY", "GCP_AI_ENDPOINT", "GCP_AI_KEY", "GCP_AI_MODEL", "GCP_AI_ARMOR"];
+  const saved = names.map((name) => process.env[name]);
+  t.after(() => names.forEach((name, at) => (saved[at] === undefined ? delete process.env[name] : (process.env[name] = saved[at]))));
+  for (const name of names) delete process.env[name];
+  assert.throws(() => realModel(), /AI_ENDPOINT and AI_MODEL/);
+  Object.assign(process.env, { AI_ENDPOINT: "http://localhost:9/v1", AI_MODEL: "own-model", AI_KEY: "own-secret" });
+  assert.equal(realModel().name, "own-model at http://localhost:9/v1");
+  Object.assign(process.env, { GCP_AI_ENDPOINT: "https://gcp.invalid/v1", GCP_AI_KEY: "gcp-secret", GCP_AI_MODEL: "team-model" });
+  assert.equal(realModel().name, "own-model at http://localhost:9/v1");
+  delete process.env.AI_ENDPOINT;
+  assert.equal(realModel().name, "team-model at https://gcp.invalid/v1");
 });

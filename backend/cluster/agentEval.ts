@@ -13,7 +13,7 @@ import type { Run, Task, Turn, Verdict } from "./agentEvalTasks.ts";
 import { createWorld } from "./agentEvalWorld.ts";
 import type { World } from "./agentEvalWorld.ts";
 import { runTool, specsFor, TOOLS } from "./agentTools.ts";
-import { complete, jsonIn } from "./llm.ts";
+import { complete, configuredModel, jsonIn } from "./llm.ts";
 import type { Message } from "./llm.ts";
 import type { Json } from "./plan.ts";
 import { createQueue } from "./queue.ts";
@@ -28,7 +28,7 @@ import type { AgentServices } from "./worker.ts";
 // tools/*.ts, against the made-up workspace in agentEvalWorld.ts. Only the model is chosen:
 //
 //   node agentEval.ts --model scripted                 each task's own correct policy (CI runs this)
-//   node agentEval.ts --model real --repeat 3          the team's model on GCP, as the gateway calls it
+//   node agentEval.ts --model real --repeat 3          the model the gateway calls, as it calls it
 //   node agentEval.ts --model endpoint --endpoint http://localhost:8080/v1   any OpenAI-compatible server
 //
 // The cluster's clock is the harness's own: it starts at the task's askedAt and moves one millisecond
@@ -65,11 +65,12 @@ function stepOf(messages: Message[]): string {
   return view.goal === null ? "Work it out" : `Part: ${view.goal.slice(0, 40)}`;
 }
 
-// The team's model, the way a board's gateway calls it.
-function realModel(): { model: Model; name: string } {
-  const { GCP_AI_ENDPOINT: endpoint, GCP_AI_KEY: key, GCP_AI_MODEL: name } = process.env;
-  if (!endpoint || !key || !name) throw new Error("--model real needs GCP_AI_ENDPOINT, GCP_AI_KEY and GCP_AI_MODEL set (see backend/.env.example), for example with node --env-file=../.env agentEval.ts --model real.");
-  return { model: (messages, signal) => complete(messages, 2500, undefined, signal), name: `${name} on GCP (${endpoint})${process.env.GCP_AI_ARMOR ? ", through Model Armor" : ""}` };
+// The model a board's gateway calls, the way it calls it, and named as llm.ts picks it: your own server
+// when AI_ENDPOINT and AI_MODEL are set, or else the team's on GCP.
+export function realModel(): { model: Model; name: string } {
+  const setup = configuredModel();
+  if (!setup) throw new Error("--model real needs AI_ENDPOINT and AI_MODEL, or GCP_AI_ENDPOINT, GCP_AI_KEY and GCP_AI_MODEL, set (see backend/.env.example), for example with node --env-file=../.env agentEval.ts --model real.");
+  return { model: (messages, signal) => complete(messages, 2500, undefined, signal), name: `${setup.model} at ${setup.endpoint}${process.env.GCP_AI_ARMOR ? ", through Model Armor" : ""}` };
 }
 
 type Endpoint = { url: string; apiKey?: string; name: string; timeoutMs: number; maxTokens: number };

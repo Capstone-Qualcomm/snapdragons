@@ -153,7 +153,7 @@ The workspace is one person's week: a dozen Jira issues of theirs (three blocked
 ```
 cd backend/cluster
 node agentEval.ts --model scripted                                    # each task's own correct policy; CI runs this through agentEval.test.ts
-node --env-file=../.env agentEval.ts --model real --repeat 3          # the team's model, with GCP_AI_ENDPOINT, GCP_AI_KEY and GCP_AI_MODEL
+node --env-file=../.env agentEval.ts --model real --repeat 3          # the gateway's model: AI_ENDPOINT and AI_MODEL if set, else GCP_AI_ENDPOINT, GCP_AI_KEY and GCP_AI_MODEL
 node agentEval.ts --model endpoint --endpoint http://localhost:8080/v1 --model-name <name> [--api-key <key>]
 ```
 
