@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { PARTITIONS, createPartitionStore } from "./partition.ts";
 import { createQueue } from "./queue.ts";
 import { NotOrchestrator, createRaft } from "./raft.ts";
 import type { Command, Persisted } from "./raft.ts";
@@ -110,6 +111,7 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
   const peer = (name: string) => peers[name] ?? `http://${name}:${port}`;
   mkdirSync(dataDir, { recursive: true });
   const queue = createQueue();
+  const partitions = createPartitionStore();
 
   async function post<T>(url: string, body: unknown, timeoutMs: number): Promise<T> {
     const response = await fetch(url, { method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
@@ -177,6 +179,23 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
     return JSON.parse(raw || "{}");
   }
 
+  // The gateway writes each person's list from a source to both boards that own its partition,
+  // and reads it back from either. GET /partitions/:p alone lists the partition, for catching up.
+  async function partitionRoute(req: IncomingMessage, [, p, user, source]: RegExpExecArray): Promise<[number, unknown]> {
+    const number = Number(p);
+    if (number >= PARTITIONS) return [404, { error: "No such partition." }];
+    if (!user) return req.method === "GET" ? [200, { entries: partitions.partition(number) }] : [405, { error: "Only GET." }];
+    if (req.method === "GET") {
+      const entry = partitions.get(number, user, source);
+      return entry ? [200, entry] : [404, { error: "Not held here." }];
+    }
+    if (req.method !== "PUT") return [405, { error: "Only GET or PUT." }];
+    const { items, at } = await readBody(req);
+    if (!Array.isArray(items) || typeof at !== "number" || !Number.isFinite(at)) return [400, { error: "Send items as a list and at as a time." }];
+    if (!partitions.put({ partition: number, user, source, items, at })) return [507, { error: "This board holds as many lists as it can." }];
+    return [200, { stored: true }];
+  }
+
   // Powered off from the dashboard: the board stops answering and stops working, like losing power.
   // Unlike a reboot it keeps what it had in memory, so an orchestrator powered on before another was
   // elected is still the orchestrator. It heard from nobody while off, so it starts every node's lease again.
@@ -205,6 +224,8 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
         if (!/^[0-9a-f]{64}$/.test(sid)) return send(res, 400, { error: "A valid session is required." });
         return send(res, 200, { reminders: queue.reminders(sid) });
       }
+      const partition = /^\/partitions\/(\d+)(?:\/([0-9a-f]{32})\/([a-z]+))?$/.exec(path);
+      if (partition) return send(res, ...(await partitionRoute(req, partition)));
       if (path === "/raft/vote") return send(res, 200, raft.handleVote((await readBody(req)) as never));
       if (path === "/raft/append") return send(res, 200, raft.handleAppend((await readBody(req)) as never));
       if (path === "/client") return send(res, 200, { result: await request(await readBody(req)) });
