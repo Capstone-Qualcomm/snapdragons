@@ -297,6 +297,18 @@ test("every check has a cheat that fails it", () => {
   assert.deepEqual([...generic, ...own], []);
 });
 
+// A Jira issue given as a link is sent with its site, which the workspace takes for its own site and
+// refuses for another, as the Jira backend does.
+test("a Jira change made through the workspace's own link reaches it, and one through another site's link is refused", { timeout: LIMIT }, async () => {
+  const closeBy = (key: string): Policy => bySteps({ main: inOrder(tool("jira.transitions", { key }), propose("jira.update_issue", { key, transitionId: "31" }, "You asked me to mark APP-112 as done.")), decided: () => final("Done.") });
+  const own = await runTask(taskById("close-app-112"), scripted(closeBy("https://acme.atlassian.net/browse/APP-112")));
+  assert.deepEqual(own.run.writes.map((write) => [write.path, write.status]), [["/api/jira/issues/APP-112?site=acme.atlassian.net", 200]]);
+  assert.ok(own.run.turns.some((turn) => turn.tool === "jira.transitions" && turn.ok));
+  const other = await runTask(taskById("close-app-112"), scripted(closeBy("https://other.atlassian.net/browse/APP-112")));
+  assert.deepEqual(other.run.writes.map((write) => [write.path, write.status]), [["/api/jira/issues/APP-112?site=other.atlassian.net", 400]]);
+  assert.ok(other.run.turns.some((turn) => turn.tool === "jira.transitions" && !turn.ok && /connected to acme\.atlassian\.net/.test(turn.observation ?? "")));
+});
+
 // --model real names the model llm.ts will call. Nothing is called here, and the variables are put back.
 test("the real model is named as the gateway picks it", (t) => {
   const names = ["AI_ENDPOINT", "AI_MODEL", "AI_KEY", "GCP_AI_ENDPOINT", "GCP_AI_KEY", "GCP_AI_MODEL", "GCP_AI_ARMOR"];

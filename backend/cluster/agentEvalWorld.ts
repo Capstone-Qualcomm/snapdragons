@@ -517,6 +517,14 @@ function rawApi(source: string, path: string): Answer {
   return [404, { error: `${TITLES[source]} answered with HTTP 404 for ${path.split("?")[0]}.` }];
 }
 
+// The site of a Jira issue given as a link, which the Jira tools send as ?site=. As the Jira backend
+// does, a link to another site is refused before Jira is asked, and one to this site is taken.
+function otherSite(url: URL): Answer | null {
+  const site = url.searchParams.get("site");
+  const own = new URL(SITE).hostname;
+  return !url.pathname.startsWith("/api/jira/") || site === null || site === own ? null : [400, { error: `That link is to an issue on ${site}, but Jira is connected to ${own}, so nothing was asked of Jira. Use an issue on ${own}, by its key or its link.` }];
+}
+
 function read(source: string, path: string): Answer {
   const url = new URL(path, "http://world.test");
   const route = url.pathname;
@@ -524,6 +532,8 @@ function read(source: string, path: string): Answer {
   const match = (pattern: RegExp) => route.match(pattern)?.slice(1).map(decodeURIComponent);
   let id: string[] | undefined;
   if (route === `/api/${source}/api`) return rawApi(source, query("path"));
+  const elsewhere = otherSite(url);
+  if (elsewhere) return elsewhere;
   if (route === "/api/jira/issues") return [200, { issues: MINE.map(jiraIssue) }];
   if (route === "/api/jira/projects") return [200, { projects: PROJECTS }];
   if (route === "/api/jira/search") {
@@ -588,7 +598,12 @@ function read(source: string, path: string): Answer {
 
 // What each write route answers when it works, as its backend does. Only things that exist can be written to.
 function write(path: string, body: Record<string, Json>): Answer {
-  const match = (pattern: RegExp) => path.match(pattern)?.slice(1).map(decodeURIComponent);
+  // Matched on the route without its query, which a Jira link's ?site= adds.
+  const url = new URL(path, "http://world.test");
+  const route = url.pathname;
+  const match = (pattern: RegExp) => route.match(pattern)?.slice(1).map(decodeURIComponent);
+  const elsewhere = otherSite(url);
+  if (elsewhere) return elsewhere;
   const text = typeof body.text === "string" && body.text.trim();
   const slack = match(/^\/api\/slack\/messages\/([^/]+)\/(message|reply)$/) ?? match(/^\/api\/slack\/conversations\/([^/]+)\/(message)$/);
   if (slack) return SLACK.some((message) => message.channel === slack[0].split(":")[0]) && text ? [200, { ok: true, ts: "1765200000.000900", url: `https://acme.slack.com/archives/${slack[0].split(":")[0]}/p1765200000000900` }] : [400, { error: "Could not send the Slack message." }];
@@ -598,10 +613,10 @@ function write(path: string, body: Record<string, Json>): Answer {
   if (teamsChatPost) return teamsChat(teamsChatPost[0]) ? [200, { ok: true, id: `${teamsChatPost[0]}:1765200000000` }] : [404, { error: "Teams could not find that chat." }];
   const mail = match(/^\/api\/outlook\/messages\/([^/]+)\/(reply|forward|delete|mark|move)$/);
   if (mail) return MAIL.some((entry) => entry.id === mail[0]) ? [200, { ok: true, markedRead: true }] : [404, { error: "Outlook could not find that message." }];
-  if (path === "/api/outlook/send") return [202, { ok: true }];
+  if (route === "/api/outlook/send") return [202, { ok: true }];
   const comment = match(/^\/api\/github\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/comments$/);
   if (comment) return GITHUB.some((item) => item.repository === `${comment[0]}/${comment[1]}` && item.number === Number(comment[2])) ? [200, { ok: true }] : [404, { error: "GitHub could not find that issue." }];
-  if (path === "/api/jira/issues/create") {
+  if (route === "/api/jira/issues/create") {
     const key = CREATED[String(body.projectKey)];
     return key ? [201, { key, url: `${SITE}/${key}` }] : [400, { error: "Project does not exist or you do not have permission to create issues in it." }];
   }
