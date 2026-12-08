@@ -6,7 +6,7 @@ address. The boards run the node code the gateway serves (`/api/cluster/code.tgz
 and the gateway runs in boards mode on the orsat stand-in, as on orsat.
 
 ```
-node lab/mesh/lab.mjs relay   tcp443     all     # WebSocket relay through orsat (relay.mjs)
+node lab/mesh/lab.mjs relay   tcp443     all     # WebSocket relay through orsat (backend/cluster/relay.ts)
 node lab/mesh/lab.mjs nebula  symmetric  all     # Nebula, lighthouse and relay on orsat
 node lab/mesh/lab.mjs netbird tcp443     all     # NetBird, self-hosted server on the lab's backbone
 node lab/mesh/lab.mjs <overlay> <campus> down    # remove the lab
@@ -47,12 +47,13 @@ protocol; the counts show whether board traffic went direct or through orsat.
   times the recovery, then runs a job.
 - `today`: adds the router latency above, measures again, watches 60 s for elections, runs a job.
 
-## relay.mjs
+## The relay (backend/cluster/relay.ts)
 
-`node relay.mjs agent` runs next to node.ts on a board. It keeps one outbound WebSocket to the hub
+The lab runs the relay the boards run (it was lab/mesh/relay.mjs until it moved into the node's code).
+`node relay.ts agent` runs next to node.ts on a board. It keeps one outbound WebSocket to the hub
 (`RELAY_URL`, through Cloudflare on 443 in production) and listens on 127.0.0.1:4180 as an HTTP CONNECT
 proxy. node.ts runs unchanged with `NODE_USE_ENV_PROXY=1 HTTP_PROXY=http://127.0.0.1:4180` and
-`NODE_HOST=127.0.0.1`, so the node listens on loopback only. `node relay.mjs hub` runs on orsat: it routes
+`NODE_HOST=127.0.0.1`, so the node listens on loopback only. `node relay.ts hub` runs on orsat: it routes
 streams by node id, connects streams for `q-orsat` to its own loopback (so the services check passes
 unchanged), and serves the gateway the same CONNECT proxy. `RELAY_KEY` is the shared secret checked when a
 WebSocket opens. Lab code: no TLS of its own, no per-stream flow control.

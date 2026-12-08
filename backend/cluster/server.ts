@@ -27,7 +27,7 @@ import type { Reminder } from "./queue.ts";
 // app's requests on to the cluster.
 //
 // With CLUSTER_BOARDS set it runs the real Uno Q boards instead: it starts nothing,
-// finds the boards by name on their tailnet, powers them off and on rather than
+// reaches the boards by name through the relay (relay.ts), powers them off and on rather than
 // killing processes, and hands out the join script.
 //
 // Either way it serves the boards what they query besides each other (services.ts):
@@ -215,7 +215,7 @@ export function createClusterServer(options: ServerOptions = {}) {
   // Every board name seen so far: the ones given, then each member any board reports.
   const known = new Set(boards ?? NODE_IDS);
   const ids = () => [...known];
-  // A board answers from across the internet through a Tailscale relay (the gateway may be an ocean away), so it gets longer.
+  // A board answers from across the internet through the relay (the gateway may be an ocean away), so it gets longer.
   const statusMs = boards ? 2500 : 400;
   const address = (id: string) => (boards ? `http://${id}:${nodePort}` : `http://127.0.0.1:${nodePort + NODE_IDS.indexOf(id)}`);
   const peers = NODE_IDS.map((id) => `${id}=${address(id)}`).join(",");
@@ -762,8 +762,8 @@ export function createClusterServer(options: ServerOptions = {}) {
   // A board's power, from the dashboard: off is a board losing power mid-step, on is it booting back.
   const power = (id: string, on: boolean) => nodeJson(id, "/power", { on }, 3000);
 
-  // What a new board runs, once, to join: it sets up its own tailnet container and node container.
-  const joinCommand = `curl -fsSL ${appUrl}/api/cluster/join.sh | sh -s -- <your name> <tailnet auth key>`;
+  // What a new board runs, once, to join: it sets up its relay container and node container.
+  const joinCommand = `curl -fsSL ${appUrl}/api/cluster/join.sh | sh -s -- <your name> <cluster key>`;
   const joinScript = () => readFileSync(new URL("./join.sh", import.meta.url), "utf8").replaceAll("__APP_URL__", appUrl);
   // The node's code for a board: this folder without tests or dependencies, which a node does not need.
   // The demo data stays here: boards query it from the services instead.
@@ -1157,11 +1157,12 @@ export function createClusterServer(options: ServerOptions = {}) {
   });
 
   // What every node can query: the model (boards have no key) and the demo company's systems.
-  // On real boards it listens on the tailnet only; on one laptop, on loopback.
+  // Boards reach it through the relay's hub on this machine, so their requests arrive on loopback.
   const servicesServer = createServer(async (req, res) => {
     try {
-      // Only the boards (tailnet addresses, 100.64.0.0/10) and nodes on this machine may ask:
-      // other containers on the same Docker network could otherwise spend the model key.
+      // Only nodes on this machine and the boards (through the relay's hub on this machine, or from a
+      // 100.64.0.0/10 overlay address) may ask: other containers on the same Docker network could
+      // otherwise spend the model key.
       const from = (req.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
       const [a, b] = from.split(".").map(Number);
       if (!(from === "127.0.0.1" || from === "::1" || (a === 100 && b >= 64 && b <= 127))) return send(res, 403, { error: "Only the boards can use this." });
@@ -1222,7 +1223,7 @@ export function createClusterServer(options: ServerOptions = {}) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   // Real boards start with auto refresh off, so they are not busy all night; the page can turn it on.
   const { server, servicesServer, port, startCluster, stopNodes } = createClusterServer({ auto: process.env.CLUSTER_AUTO === "1" && !process.env.CLUSTER_BOARDS });
-  // Real boards reach the services on this gateway's tailnet address; the nodes it starts itself, on loopback.
+  // Real boards reach the services through the relay's hub on this machine; the nodes it starts itself, on loopback.
   const servicesPort = Number(process.env.CLUSTER_SERVICES_PORT ?? 4100);
   // A busy port (a second gateway on one machine) leaves this one without services rather than down.
   servicesServer.on("error", (cause) => console.error(`Services not started on port ${servicesPort}: ${cause.message}`));

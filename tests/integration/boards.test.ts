@@ -1,11 +1,14 @@
-// The refresh on boards as they really run. Each board is the container join.sh starts on an Uno Q:
-// its image, command, restart policy and every setting are read from join.sh itself, and it runs the
-// code the gateway hands boards at /api/cluster/code.tgz. The gateway runs in boards mode
-// (CLUSTER_BOARDS) and finds them by name. Tailscale is the one stand-in: a network with tailnet
-// addresses (100.64.0.0/10, which the services check) and about 200 ms a round trip. Pulling a
-// board's power is docker kill. Needs Docker; run on its own: node --test tests/integration/boards.test.ts
+// The refresh on boards as they really run. Each board is the two containers join.sh starts on an Uno Q,
+// the relay and the node: their images, commands, restart policies and every setting are read from
+// join.sh itself, and they run the code the gateway hands boards at /api/cluster/code.tgz. The gateway
+// runs in boards mode (CLUSTER_BOARDS) with the relay's hub next to it, as deploy/start.sh runs them, and
+// the boards reach it, and each other, only through the hub. The internet is the one stand-in: a network
+// outside 100.64.0.0/10 (so a board that reached the services directly would be refused) with about
+// 200 ms a round trip. Pulling a board's power is docker kill. Needs Docker; run on its own:
+// node --test tests/integration/boards.test.ts
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -23,18 +26,26 @@ const work = mkdtempSync(join(tmpdir(), "boards-test-"));
 const composeFile = join(work, "compose.yaml");
 // This machine's own architecture. An Uno Q is arm64; the code is plain JavaScript, so x86 runs it the same.
 const platform = `linux/${process.arch === "arm64" ? "arm64" : "amd64"}`;
+// The cluster key the board's owner passes to join.sh, made up for this run.
+const KEY = randomBytes(16).toString("hex");
 
-// The node service join.sh writes on a board, with $ID and $APP as it fills them in.
-function boardService(id: string) {
+// A service join.sh writes on a board ("relay" or "node"), with $ID, $APP and $RELAY as it fills them in:
+// the app's address ($APP) is the gateway's Caddy, http://gateway:8080.
+function boardService(id: string, name: "relay" | "node") {
   const script = readFileSync(join(ROOT, "backend/cluster/join.sh"), "utf8").replaceAll("\r\n", "\n");
-  const node = script.split("cat > compose.yaml <<EOF")[1].split("\nEOF")[0].split("\n  node:\n")[1].split("\nvolumes:")[0];
-  const field = (name: string) => node.match(new RegExp(`^ {4}${name}: (.+)$`, "m"))![1];
-  const environment = Object.fromEntries([...node.matchAll(/^ {6}([A-Z_]+): "?([^"\n]*?)"?$/gm)].map(([, key, value]) => [key, value]));
-  // The board's tailnet names the gateway's machine; here the gateway is "gateway", and the app's
-  // address ($APP) is its Caddy.
-  environment.NODE_ID = id;
-  environment.CLUSTER_JOIN_URL = environment.CLUSTER_JOIN_URL.replace("$APP", "http://gateway:8080");
-  environment.SERVICES_URL = environment.SERVICES_URL.replace(/\/\/[^:]+:/, "//gateway:");
+  const services = script.split("cat > compose.yaml <<EOF")[1].split("\nEOF")[0].split("\nvolumes:")[0];
+  const service = services.split(`\n  ${name}:\n`)[1].split(/\n {2}[a-z]+:\n/)[0];
+  const field = (key: string) => service.match(new RegExp(`^ {4}${key}: (.+)$`, "m"))![1];
+  const environment: Record<string, string> = Object.fromEntries(
+    [...service.matchAll(/^ {6}([A-Z_]+): "?([^"\n]*?)"?$/gm)].map(([, key, value]) => [
+      key,
+      value.replace("$ID", id).replace("$APP", "http://gateway:8080").replace("$RELAY", "ws://gateway:8080/snapdragons/relay"),
+    ]),
+  );
+  // join.sh keeps the key in relay.env (env_file).
+  if (service.includes("env_file: relay.env")) environment.RELAY_KEY = KEY;
+  // The real app address is https, which HTTP_PROXY leaves alone; here it is plain http, so it is named.
+  if (environment.NO_PROXY) environment.NO_PROXY += ",gateway";
   return { image: field("image"), platform, command: field("command"), working_dir: field("working_dir"), restart: field("restart"), environment };
 }
 
@@ -43,6 +54,7 @@ function boardService(id: string) {
 // lose power mid-fetch.
 const sources = `
 import { createServer, request } from "node:http";
+import { connect } from "node:net";
 const lists = {
   3001: ["/api/jira/issues", "issues", [{ key: "QT1S-46" }, { key: "QT1S-10" }, { key: "QT1S-53" }]],
   3002: ["/api/slack/messages", "messages", [{ text: "Can you review my PR?" }, { text: "Demo is at 2" }]],
@@ -62,14 +74,28 @@ for (const [port, [path, key, list]] of Object.entries(lists)) {
   }).listen(Number(port), "127.0.0.1");
 }
 createServer((_req, res) => res.end(JSON.stringify(asked))).listen(3099, "0.0.0.0");
-// Caddy, as deploy/Caddyfile has it: the gateway listens on loopback and the browser reaches it through this.
-createServer((req, res) => req.pipe(request({ host: "127.0.0.1", port: 3003, path: req.url, method: req.method, headers: req.headers }, (answer) => {
+// Caddy, as deploy/Caddyfile has it: the gateway listens on loopback and the browser reaches it through
+// this, and the boards' relay connections (/snapdragons/relay) go to the hub on 127.0.0.1:4199.
+const caddy = createServer((req, res) => req.pipe(request({ host: "127.0.0.1", port: 3003, path: req.url, method: req.method, headers: req.headers }, (answer) => {
   res.writeHead(answer.statusCode, answer.headers);
   answer.pipe(res);
-}).on("error", () => res.writeHead(502).end()))).listen(8080, "0.0.0.0");
+}).on("error", () => res.writeHead(502).end())));
+caddy.on("upgrade", (req, socket, head) => {
+  if (new URL(req.url, "http://caddy").pathname !== "/snapdragons/relay") return void socket.end("HTTP/1.1 404 Not Found\\r\\n\\r\\n");
+  const hub = connect(4199, "127.0.0.1", () => {
+    const lines = [req.method + " " + req.url + " HTTP/1.1"];
+    for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(req.rawHeaders[i] + ": " + req.rawHeaders[i + 1]);
+    hub.write(lines.join("\\r\\n") + "\\r\\n\\r\\n");
+    if (head.length) hub.write(head);
+    socket.pipe(hub).pipe(socket);
+  });
+  hub.on("error", () => socket.destroy());
+  socket.on("error", () => hub.destroy());
+});
+caddy.listen(8080, "0.0.0.0");
 `;
 
-// About 100 ms each way on every machine's tailnet link.
+// About 100 ms each way on every machine's link to the internet.
 const latency = (of: string) => ({
   build: { context: ".", dockerfile_inline: "FROM alpine:3.20\nRUN apk add --no-cache iproute2-tc" },
   network_mode: `service:${of}`,
@@ -84,21 +110,26 @@ function compose() {
       platform,
       working_dir: "/repo/backend/cluster",
       command: "node server.ts",
-      environment: { CLUSTER_BOARDS: BOARDS.join(","), APP_URL: APP, CLUSTER_DATA: "/data" },
+      // As deploy/start.sh runs it when RELAY_KEY is set: the gateway reaches the boards through the hub's proxy.
+      environment: { CLUSTER_BOARDS: BOARDS.join(","), APP_URL: APP, CLUSTER_DATA: "/data", NODE_USE_ENV_PROXY: "1", HTTP_PROXY: "http://127.0.0.1:4180", NO_PROXY: "127.0.0.1,localhost" },
       volumes: [`${ROOT}:/repo:ro`],
       ports: ["127.0.0.1:13003:8080", "127.0.0.1:13099:3099"],
-      networks: { tailnet: { ipv4_address: "100.64.0.10" } },
+      networks: { internet: { ipv4_address: "172.29.0.10" } },
     },
+    hub: { image: "node:24-slim", platform, working_dir: "/repo/backend/cluster", command: "node relay.ts hub", environment: { RELAY_KEY: KEY }, volumes: [`${ROOT}:/repo:ro`], network_mode: "service:gateway" },
     sources: { image: "node:24-slim", platform, command: "node /work/sources.mjs", volumes: [`${work}:/work:ro`], network_mode: "service:gateway" },
     "gateway-link": latency("gateway"),
   };
+  const code = `${join(work, "code")}:/code:ro`;
   for (const id of BOARDS) {
-    services[id] = { ...boardService(id), volumes: [`${join(work, "code")}:/code:ro`, `${id}-data:/data`], networks: ["tailnet"] };
+    // The relay owns the board's network and the node shares it (network_mode: service:relay in join.sh).
+    services[id] = { ...boardService(id, "relay"), volumes: [code], networks: ["internet"] };
+    services[`${id}-node`] = { ...boardService(id, "node"), volumes: [code, `${id}-data:/data`], network_mode: `service:${id}` };
     services[`${id}-link`] = latency(id);
   }
   return {
     services,
-    networks: { tailnet: { ipam: { config: [{ subnet: "100.64.0.0/24" }] } } },
+    networks: { internet: { ipam: { config: [{ subnet: "172.29.0.0/24" }] } } },
     volumes: Object.fromEntries(BOARDS.map((id) => [`${id}-data`, {}])),
   };
 }
@@ -135,7 +166,7 @@ before(async () => {
   writeFileSync(join(work, "sources.mjs"), sources);
   writeFileSync(composeFile, JSON.stringify(compose(), null, 2));
   docker("down", "-v", "--remove-orphans");
-  docker("up", "-d", "--build", "gateway", "sources", "gateway-link");
+  docker("up", "-d", "--build", "gateway", "hub", "sources", "gateway-link");
   // A board downloads its code from the gateway, so these boards run what that download holds.
   for (let attempt = 0; ; attempt++) {
     const response = await fetch(`${GATEWAY}/api/cluster/code.tgz`).catch(() => null);
@@ -149,7 +180,7 @@ before(async () => {
   mkdirSync(join(work, "code"));
   execFileSync("tar", ["-xzf", "code.tgz", "-C", "code"], { cwd: work });
   // All three switched on at once: the gateway names one the founder and the others join it.
-  docker("up", "-d", ...BOARDS, ...BOARDS.map((id) => `${id}-link`));
+  docker("up", "-d", ...BOARDS.flatMap((id) => [id, `${id}-node`, `${id}-link`]));
   await until(allUp, "the three boards join and elect an orchestrator", 180);
 });
 
@@ -199,7 +230,7 @@ test("a board that loses power mid-fetch: another board fetches the source again
     await sleep(200);
   }
   const board = busy.tasks.find((task) => task.job === job && task.source === "slack")!.worker!;
-  execFileSync("docker", ["kill", `${PROJECT}-${board}-1`], { stdio: "ignore" });
+  execFileSync("docker", ["kill", `${PROJECT}-${board}-node-1`, `${PROJECT}-${board}-1`], { stdio: "ignore" });
 
   const done = await until((current) => current.jobs.some((entry) => entry.id === job && entry.doneAt !== null), "the refresh is done without the dead board", 180);
   const step = done.tasks.find((task) => task.job === job && task.source === "slack")!;
@@ -214,6 +245,6 @@ test("a board that loses power mid-fetch: another board fetches the source again
 
   // Power back on: the board comes back from its saved log and rejoins.
   docker("up", "-d", board);
-  docker("up", "-d", "--force-recreate", `${board}-link`);
+  docker("up", "-d", "--force-recreate", `${board}-node`, `${board}-link`);
   await until(allUp, `${board} rejoins`, 180);
 });

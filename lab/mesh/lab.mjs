@@ -14,7 +14,7 @@
 // 80 ms +/- 40 on every router, so board to board direct is about 160 ms and board to orsat about 220 ms.
 //
 // Overlays:
-//   relay   lab/mesh/relay.mjs: an agent next to each node dials one WebSocket to the hub on orsat (through
+//   relay   backend/cluster/relay.ts: an agent next to each node dials one WebSocket to the hub on orsat (through
 //           the front door on :443, standing in for Cloudflare and Caddy); node.ts and the gateway reach
 //           peers through it as an HTTP CONNECT proxy (NODE_USE_ENV_PROXY). node.ts is unchanged.
 //   nebula  nebulaoss/nebula: lighthouse and relay on orsat (UDP 4242), one host per board, names from
@@ -156,7 +156,7 @@ function compose(key) {
   };
   services.front = { image: "node:24-slim", platform, network_mode: "service:orsat", command: "node /lab/front.mjs", environment: { LAB_SID: SID }, volumes: [`${LAB}:/lab:ro`] };
   if (overlay === "relay") {
-    services.hub = { image: "node:24-slim", platform, network_mode: "service:orsat", command: "node /lab/relay.mjs hub", environment: { RELAY_KEY: key, RELAY_PORT: "8443", RELAY_ID: "q-orsat" }, volumes: [`${LAB}:/lab:ro`] };
+    services.hub = { image: "node:24-slim", platform, network_mode: "service:orsat", command: "node /relay/relay.ts hub", environment: { RELAY_KEY: key, RELAY_PORT: "8443", RELAY_ID: "q-orsat" }, volumes: [`${join(ROOT, "backend/cluster")}:/relay:ro`] };
   } else if (overlay === "nebula") {
     services["orsat-nebula"] = nebulaService("orsat", "q-orsat");
   } else {
@@ -187,6 +187,11 @@ function compose(key) {
       CLUSTER_JOIN_URL: node.environment.CLUSTER_JOIN_URL.replace("$APP", `http://${ORSAT}:443`),
     };
     if (overlay === "relay") Object.assign(environment, { NODE_HOST: "127.0.0.1", NODE_USE_ENV_PROXY: "1", HTTP_PROXY: "http://127.0.0.1:4180", NO_PROXY: `${ORSAT},127.0.0.1,localhost` });
+    else {
+      // join.sh now sets the node up for the relay; an overlay network instead listens on it and needs no proxy.
+      environment.NODE_HOST = "0.0.0.0";
+      for (const name of ["NODE_USE_ENV_PROXY", "HTTP_PROXY", "NO_PROXY"]) delete environment[name];
+    }
     services[`${board.id}-node`] = {
       image: node.image, platform, working_dir: node.working_dir, command: node.command, restart: node.restart,
       network_mode: `service:${board.id}`, environment,
@@ -195,9 +200,9 @@ function compose(key) {
     if (overlay === "relay") {
       services[`${board.id}-agent`] = {
         image: "node:24-slim", platform, network_mode: `service:${board.id}`, restart: "unless-stopped",
-        command: "node /lab/relay.mjs agent",
+        command: "node /relay/relay.ts agent",
         environment: { NODE_ID: board.id, RELAY_URL: `ws://${ORSAT}:443/snapdragons/relay`, RELAY_KEY: key },
-        volumes: [`${LAB}:/lab:ro`],
+        volumes: [`${join(ROOT, "backend/cluster")}:/relay:ro`],
       };
     } else if (overlay === "nebula") {
       services[`${board.id}-nebula`] = nebulaService(board.id, board.id);

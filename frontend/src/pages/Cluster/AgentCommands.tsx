@@ -110,7 +110,7 @@ export function AgentCommands({ cluster, run }: { cluster: ClusterState | null; 
           </div>
           {joining && cluster?.join && (
             <div className="command-row join-board">
-              <p>On the Uno Q, in a terminal or over SSH, run this once with your name and the tailnet key. The board sets itself up and joins in about a minute.</p>
+              <p>On the Uno Q, in a terminal or over SSH, run this once with your name and the cluster key. The board sets itself up and joins in about a minute.</p>
               <code>{cluster.join}</code>
               <button className="button small" type="button" onClick={() => navigator.clipboard?.writeText(cluster.join!)}>
                 Copy
