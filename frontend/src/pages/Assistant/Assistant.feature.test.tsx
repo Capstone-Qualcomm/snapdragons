@@ -984,6 +984,7 @@ describe("Assistant: agent jobs", () => {
     ["a single line, already shown below", "Done. I commented on team/app#15 with your words.", null],
     ["a numbered first line in stars", "**1.** Two things block you. Both are reviews.\n\nMore below.", "Two things block you."],
     ["a bullet with a bold word", "- **APP-12** waits on Sam, and nothing else moves today.\n- PR #15 waits too.", "APP-12 waits on Sam, and nothing else moves today."],
+    ["a sentence starting and ending in bold", "**APP-12** is blocked by **OPS-88**\n\nNothing else blocks it.", "APP-12 is blocked by OPS-88"],
   ])("leads an answer that opens with %s with a plain headline, or none", async (_, result, headline) => {
     state = agentCluster([agentJob()], [agentStep("T-1")]);
     open();

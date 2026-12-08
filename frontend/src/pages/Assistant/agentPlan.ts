@@ -38,11 +38,11 @@ function leadOf(line: string): string {
 }
 
 // The answer's first sentence leads, the way a plan's headline does; the whole answer follows it.
-// There is none when the answer opens with a heading (a bold line, or one ending in ":"), which is a
+// There is none when the answer opens with a heading (a line that is all one bold span, or one ending in ":"), which is a
 // section's title rather than a summary, or when it would be the whole answer, shown right below.
 function headlineOf(text: string): string {
   const first = text.trim().split("\n")[0].trim();
-  if (/^\*\*.+\*\*:?$/.test(first) || first.endsWith(":")) return "";
+  if (/^\*\*(?:(?!\*\*).)+\*\*:?$/.test(first) || first.endsWith(":")) return "";
   const lead = leadOf(plainLine(first));
   return lead === plainLine(text.trim()) ? "" : lead.slice(0, 200);
 }
