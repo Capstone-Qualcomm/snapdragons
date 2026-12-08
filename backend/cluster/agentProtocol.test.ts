@@ -82,6 +82,8 @@ test("a step whose tools come from several apps first sees a line for each app, 
   );
   assert.match(brief, /\n- "apps": .*this replaces the apps you had open\. It takes a turn, like a read\.\n {2}Example: \{"thought":"[^"]+","action":\{"type":"apps","apps":\["jira"\]\}\}/);
   assert.match(brief, /\n- Use only the tools named below, with only the arguments listed for them\.\n/);
+  // A split is told that a part given one app's tools need not spend a turn opening it.
+  assert.match(brief, /\n- "spawn": .*\(all read tools if you leave it out; a part given one app's tools starts with them in front of it\)\./);
   // With nothing open, every example still names a tool the step may use.
   assert.deepEqual(named(brief), ["jira.my_issues", "jira.my_issues", "slack.thread", "slack.send"]);
 
@@ -98,7 +100,7 @@ test("a step whose tools come from several apps first sees a line for each app, 
 
 test("a step whose tools all come from one app sees them in full and is not offered apps", () => {
   const brief = buildMessages(context({ tools: ["slack.thread", "slack.send"] }), [], MANIFEST, { lastTurn: false })[1].content;
-  assert.ok(!brief.includes('"type":"apps"') && !brief.includes("Your tools come from these apps"));
+  assert.ok(!brief.includes('"type":"apps"') && !brief.includes("Your tools come from these apps") && !brief.includes("starts with them in front of it"));
   assert.match(toolsSection(brief), /^## Tools\nRead tools, used with "tool":\n- slack\.thread: /);
   assert.equal(error(parse({ type: "apps", apps: ["slack"] }, { tools: ["slack.thread", "slack.send"] })), 'You cannot use "apps" in this step. Use one of: tool, spawn, propose, final.');
   // A part given one app's tools, out of a job with several, is the same.
