@@ -66,7 +66,7 @@ const FAULTS = {
 type Fault = keyof typeof FAULTS;
 
 // The model: mostly well-formed replies, with these rates of sloppiness and failure.
-const MODEL = { transient: 0.03, fatal: 0.003, empty: 0.03, garbage: 0.04, fence: 0.1, prose: 0.08, sloppy: 0.1, spawn: 0.12, propose: 0.15 };
+const MODEL = { transient: 0.03, fatal: 0.003, empty: 0.03, garbage: 0.04, fence: 0.1, prose: 0.08, sloppy: 0.1, apps: 0.1, spawn: 0.12, propose: 0.15 };
 // What a person does with a proposal, and what the gateway that runs an approved one does.
 const PERSON = { approve: 0.6, reject: 0.25 }; // otherwise never answers
 // unknown: the app took the write and no clear answer came back, so the gateway ends it with ok null.
@@ -122,6 +122,12 @@ function toolAction(r: Rng, reads: ToolSpec[]) {
   return { type: "tool", tool: tool.name, args: argsFor(r, tool) };
 }
 
+function appsAction(r: Rng, reads: ToolSpec[], writes: ToolSpec[]) {
+  const apps = [...new Set([...reads, ...writes].map((tool) => tool.source))];
+  if (!apps.length || r.chance(MODEL.sloppy)) return r.pick([{ type: "apps", apps: [] }, { type: "apps", apps: ["web"] }, { type: "apps", apps: "mail" }]);
+  return { type: "apps", apps: [r.pick(apps)] };
+}
+
 function spawnAction(r: Rng, reads: ToolSpec[]) {
   const tasks = Array.from({ length: 1 + r.int(7) }, (_, i) => ({ label: `Part ${i + 1}`, goal: `Find part ${i + 1} of it.`, ...(r.chance(0.5) && reads.length && { tools: [r.pick(reads).name] }) }));
   if (r.chance(MODEL.sloppy)) tasks[0] = r.pick([{ label: "", goal: "x" }, { label: r.text(60), goal: "x" }, { label: "Write", goal: "x", tools: ["mail.send"] }]);
@@ -148,7 +154,7 @@ function modelReply(r: Rng, ctx: AgentContext, turnsInStep: number, lastTurn: bo
   const reads = MANIFEST.filter((tool) => !tool.write && ctx.tools.includes(tool.name));
   const writes = MANIFEST.filter((tool) => tool.write && ctx.tools.includes(tool.name));
   const pFinal = lastTurn ? 0.9 : ctx.children || ctx.decision ? 0.6 : Math.min(0.8, 0.1 + 0.08 * turnsInStep);
-  const action = r.chance(pFinal) ? finalAction(r) : r.chance(MODEL.spawn) ? spawnAction(r, reads) : writes.length && r.chance(MODEL.propose) ? proposeAction(r, writes, reads) : toolAction(r, reads);
+  const action = r.chance(pFinal) ? finalAction(r) : r.chance(MODEL.apps) ? appsAction(r, reads, ctx.child ? [] : writes) : r.chance(MODEL.spawn) ? spawnAction(r, reads) : writes.length && r.chance(MODEL.propose) ? proposeAction(r, writes, reads) : toolAction(r, reads);
   const json = JSON.stringify({ thought: "Next.", action });
   return r.chance(MODEL.fence) ? `\`\`\`json\n${json}\n\`\`\`` : r.chance(MODEL.prose) ? `Here is my next action:\n${json}\nThanks.` : json;
 }

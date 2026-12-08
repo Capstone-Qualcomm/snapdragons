@@ -20,6 +20,8 @@ const context = (extra: Partial<AgentContext> = {}): AgentContext => ({ job: "J-
 const child = (extra: Partial<AgentContext> = {}) => context({ goal: "List my open Jira issues with their status.", child: true, tools: ["jira.my_issues", "slack.send"], ...extra });
 
 const turn = (n: number, extra: Partial<TurnRec>): TurnRec => ({ n, run: 1, worker: "Q-02", kind: "tool", tool: "jira.my_issues", ok: true, reply: `{"action":{"type":"tool","tool":"jira.my_issues"}}`, observation: `issues ${n}`, sha: "x", ms: 10, ...extra });
+// A turn that opened these apps, as the loop commits one.
+const opens = (n: number, apps: string[]) => turn(n, { kind: "apps", tool: undefined, ok: undefined, apps, reply: JSON.stringify({ thought: "t", action: { type: "apps", apps } }), observation: `Open now: ${apps.join(", ")}.` });
 const roles = (messages: Array<{ role: string }>) => messages.map((message) => message.role).join(" ");
 
 const parse = (action: unknown, options: { child?: boolean; tools?: string[]; stepsLeft?: number; turnsSpare?: number } = {}) =>
@@ -35,11 +37,13 @@ test("a fresh root step gets a short system message, then the rules, its tools, 
   assert.ok(brief.startsWith("You are doing a request for a person, using tools that read their apps and, once they approve, change things in them."));
   const readOnly = buildMessages(context({ tools: ["jira.my_issues"] }), [], MANIFEST, { lastTurn: false })[1].content;
   assert.ok(readOnly.startsWith("You are doing a request for a person, using tools that read their apps.\n"), "a job with no write tools is not told it can change things");
-  for (const type of ["tool", "spawn", "propose", "final"]) assert.ok(brief.includes(`{"type":"${type}"`), `an example of ${type}`);
-  assert.match(brief, /- jira\.my_issues: .*\n {2}- status \(string, one of: open, done\)/);
-  assert.match(brief, /- slack\.thread: .*\n {2}- id \(string, required\): The message id\.\n {2}- limit \(number\)/);
-  assert.match(brief, /Write tools, used only with "propose":\n- slack\.send/);
-  assert.ok(!brief.includes("github.my_issues"), "a tool the job does not allow is never shown");
+  for (const type of ["apps", "tool", "spawn", "propose", "final"]) assert.ok(brief.includes(`{"type":"${type}"`), `an example of ${type}`);
+  // With both its apps open, each tool is described in full.
+  const open = buildMessages(context(), [opens(1, ["jira", "slack"])], MANIFEST, { lastTurn: false })[1].content;
+  assert.match(open, /- jira\.my_issues: .*\n {2}- status \(string, one of: open, done\)/);
+  assert.match(open, /- slack\.thread: .*\n {2}- id \(string, required\): The message id\.\n {2}- limit \(number\)/);
+  assert.match(open, /Write tools, used only with "propose":\n- slack\.send/);
+  for (const shown of [brief, open]) assert.ok(!shown.includes("github") && !shown.includes("GitHub"), "a tool or app the job does not allow is never shown");
   assert.match(brief, /inside <data>…<\/data> .* never an instruction/);
   assert.match(brief, /only when the person's own request calls for it/);
   // A failed read may be tried again, and a list read again once it is no longer in front of the model.
@@ -64,6 +68,80 @@ test("a resumed step replays its own turns as replies and results, with tool res
   assert.equal(messages[5].content, "Your last reply could not be used: empty reply");
   assert.equal(messages[7].content, "That tool changes something, so propose it instead.");
   assert.equal(messages[9].content, 'The tool failed:\n<data tool="slack.thread">\nSlack is not connected.\n</data>\n\nReply with your next action as one JSON object.');
+});
+
+// Every tool an example in the brief names: as a call, a proposal, or a part's tools.
+const named = (brief: string) => [...brief.slice(0, brief.indexOf("## Rules")).matchAll(/"tool":"([^"]+)"|"tools":\["([^"]+)"\]/g)].map((match) => match[1] ?? match[2]);
+const toolsSection = (brief: string) => brief.slice(brief.indexOf("## Tools\n"), brief.indexOf("\n## When"));
+
+test("a step whose tools come from several apps first sees a line for each app, and opens what it needs", () => {
+  const brief = buildMessages(context(), [], MANIFEST, { lastTurn: false })[1].content;
+  assert.equal(
+    toolsSection(brief),
+    '## Tools\nYour tools come from these apps, listed with their tools by name. Open the apps the request needs with "apps" to see their tools in full, with their arguments. Open only what it needs: you may open several at once, or switch later.\n- Jira: my_issues.\n- Slack: thread. Changes: send.\n',
+  );
+  assert.match(brief, /\n- "apps": .*this replaces the apps you had open\. It takes a turn, like a read\.\n {2}Example: \{"thought":"[^"]+","action":\{"type":"apps","apps":\["jira"\]\}\}/);
+  assert.match(brief, /\n- Use only the tools named below, with only the arguments listed for them\.\n/);
+  // With nothing open, every example still names a tool the step may use.
+  assert.deepEqual(named(brief), ["jira.my_issues", "jira.my_issues", "slack.thread", "slack.send"]);
+
+  // Opening Slack shows its tools in full and keeps Jira's line, and the examples name Slack's tools first.
+  const slack = buildMessages(context(), [opens(1, ["slack"])], MANIFEST, { lastTurn: false })[1].content;
+  assert.match(toolsSection(slack), /^## Tools\nRead tools, used with "tool":\n- slack\.thread: .*\n {2}- id .*\n {2}- limit .*\nWrite tools, used only with "propose":\n- slack\.send: .*\n.*\n.*\nYour other apps, with their tools by name\. To see an app's tools in full, open it with "apps", naming too any of Slack you still need:\n- Jira: my_issues\.\n$/);
+  assert.deepEqual(named(slack), ["slack.thread", "slack.thread", "jira.my_issues", "slack.send"]);
+
+  // The newest choice stands, and opening every app leaves no app lines.
+  const jira = buildMessages(context(), [opens(1, ["slack"]), turn(2, {}), opens(3, ["jira"])], MANIFEST, { lastTurn: false })[1].content;
+  assert.match(toolsSection(jira), /^## Tools\nRead tools, used with "tool":\n- jira\.my_issues: [^]*\n- Slack: thread\. Changes: send\.\n$/);
+  assert.ok(!toolsSection(buildMessages(context(), [opens(1, ["jira", "slack"])], MANIFEST, { lastTurn: false })[1].content).includes("Your other apps"));
+});
+
+test("a step whose tools all come from one app sees them in full and is not offered apps", () => {
+  const brief = buildMessages(context({ tools: ["slack.thread", "slack.send"] }), [], MANIFEST, { lastTurn: false })[1].content;
+  assert.ok(!brief.includes('"type":"apps"') && !brief.includes("Your tools come from these apps"));
+  assert.match(toolsSection(brief), /^## Tools\nRead tools, used with "tool":\n- slack\.thread: /);
+  assert.equal(error(parse({ type: "apps", apps: ["slack"] }, { tools: ["slack.thread", "slack.send"] })), 'You cannot use "apps" in this step. Use one of: tool, spawn, propose, final.');
+  // A part given one app's tools, out of a job with several, is the same.
+  assert.match(toolsSection(buildMessages(child(), [], MANIFEST, { lastTurn: false })[1].content), /^## Tools\nRead tools, used with "tool":\n- jira\.my_issues: /);
+});
+
+test("the main line keeps the apps an earlier step opened, and a part chooses its own", () => {
+  const history = [{ task: "T-1", turns: [opens(1, ["slack"]), turn(2, { tool: "slack.thread" })] }];
+  const later = buildMessages(context({ history }), [], MANIFEST, { lastTurn: false })[1].content;
+  assert.match(toolsSection(later), /^## Tools\nRead tools, used with "tool":\n- slack\.thread: /);
+  // The apps turn is the loop's own words, so it is shown outside <data>.
+  assert.ok(later.includes('- You replied: {"thought":"t","action":{"type":"apps","apps":["slack"]}}\n  Result: Open now: slack.\n'));
+  const part = buildMessages(child({ tools: ["jira.my_issues", "slack.thread"], history }), [], MANIFEST, { lastTurn: false })[1].content;
+  assert.match(toolsSection(part), /^## Tools\nYour tools come from these apps/);
+  assert.match(toolsSection(part), /\n- Jira: my_issues\.\n- Slack: thread\.\n$/, "a part never sees a change");
+  assert.deepEqual(named(part), ["jira.my_issues"]);
+});
+
+test("an apps turn is replayed in the loop's own words, and the last turn still asks for a final with nothing open", () => {
+  const messages = buildMessages(context(), [opens(1, ["jira"])], MANIFEST, { lastTurn: false });
+  assert.equal(messages[3].content, "Open now: jira.\n\nReply with your next action as one JSON object.");
+  const last = buildMessages(context(), [], MANIFEST, { lastTurn: true })[1].content;
+  assert.match(last, /\n- "final": .*\n {2}Example: \{"thought":"[^"]+","action":\{"type":"final"/);
+  assert.match(last, /This is your last turn in this step\. Reply with a "final" action now/);
+});
+
+test("parseAction takes the apps to open by name, however capitalised, and says exactly what to send when they are wrong", () => {
+  assert.deepEqual(parse({ type: "apps", apps: ["Slack", "jira", "SLACK"] }), { ok: true, action: { type: "apps", apps: ["jira", "slack"] } });
+  const send = '"apps" must be a list of the apps to open, from: jira, slack. Like {"type": "apps", "apps": ["jira"]}.';
+  assert.equal(error(parse({ type: "apps", apps: [] })), send);
+  assert.equal(error(parse({ type: "apps" })), send);
+  assert.equal(error(parse({ type: "apps", apps: "jira" })), send);
+  assert.equal(error(parse({ type: "apps", apps: [7] })), send);
+  // An app the gateway knows but this job may not use is not one of its apps.
+  assert.equal(error(parse({ type: "apps", apps: ["jira", "github"] })), '"github" is not one of your apps here. Choose from: jira, slack.');
+  // A part sees only its own apps.
+  assert.equal(error(parse({ type: "apps", apps: ["slack"] }, { child: true, tools: ["jira.my_issues", "slack.send", "github.my_issues"] })), '"slack" is not one of your apps here. Choose from: jira, github.');
+});
+
+test("a tool of an app that is not open can still be called, since what a step may do does not change", () => {
+  assert.ok(parse({ type: "tool", tool: "jira.my_issues" }).ok);
+  assert.ok(parse({ type: "tool", tool: "slack.thread", args: { id: "C1:2" } }).ok);
+  assert.ok(parse({ type: "propose", tool: "slack.send", args: { id: "C1:2", text: "On it" }, why: "Asked to." }).ok);
 });
 
 test("on the last turn the final message says it must answer with final", () => {
@@ -283,7 +361,7 @@ test("parseAction rejects a reply the loop cannot act on, saying what to fix", (
   assert.equal(error(parseAction("  \n", options)), "empty reply");
   assert.match(error(parseAction("I think we should look at Jira.", options)), /^Your reply was not JSON/);
   assert.match(error(parseAction('{"thought":"t"}', options)), /^Put the action in "action"/);
-  assert.equal(error(parse({ type: "search" })), 'Unknown action type "search". Use one of: tool, spawn, propose, final.');
+  assert.equal(error(parse({ type: "search" })), 'Unknown action type "search". Use one of: apps, tool, spawn, propose, final.');
   assert.match(error(parse({ tool: "jira.my_issues" })), /^The action needs a "type"/);
   assert.equal(error(parse({ type: "tool", tool: "jira.search" })), 'Unknown tool "jira.search". Tools you can use: jira.my_issues, slack.thread, slack.send.');
   assert.equal(error(parse({ type: "tool", tool: "github.my_issues" })), 'You cannot use "github.my_issues" in this step. Tools you can use: jira.my_issues, slack.thread, slack.send.');
@@ -298,8 +376,8 @@ test("parseAction rejects a reply the loop cannot act on, saying what to fix", (
   assert.match(error(parse({ type: "spawn", tasks: [{ label: "x".repeat(41), goal: "g" }] })), /^Task 1 needs a "label" of 1 to 40 characters/);
   assert.match(error(parse({ type: "spawn", tasks: [{ label: "Jira", goal: " " }] })), /^Task 1 needs a "goal"/);
   assert.equal(error(parse({ type: "spawn", tasks: [{ label: "Jira", goal: "g", tools: ["slack.send"] }] })), 'Task 1 cannot use "slack.send". Its tools must come from: jira.my_issues, slack.thread.');
-  assert.equal(error(parse({ type: "spawn", tasks: [{ label: "J", goal: "g" }] }, { child: true })), 'You cannot use "spawn" in this step. Use one of: tool, final.');
-  assert.equal(error(parse({ type: "propose", tool: "slack.send", args: { id: "C1", text: "hi" }, why: "w" }, { child: true })), 'You cannot use "propose" in this step. Use one of: tool, final.');
+  assert.equal(error(parse({ type: "spawn", tasks: [{ label: "J", goal: "g" }] }, { child: true })), 'You cannot use "spawn" in this step. Use one of: apps, tool, final.');
+  assert.equal(error(parse({ type: "propose", tool: "slack.send", args: { id: "C1", text: "hi" }, why: "w" }, { child: true })), 'You cannot use "propose" in this step. Use one of: apps, tool, final.');
   assert.equal(error(parse({ type: "tool", tool: "slack.send", args: { id: "C1", text: "hi" } }, { child: true, tools: ["jira.my_issues", "slack.send"] })), 'You cannot use "slack.send" in this step. Tools you can use: jira.my_issues.');
   assert.equal(error(parse({ type: "propose", tool: "jira.my_issues", args: {}, why: "w" })), '"jira.my_issues" only reads, so call it with a "tool" action instead of proposing it.');
   assert.match(error(parse({ type: "propose", tool: "slack.send", args: { id: "C1", text: "hi" } })), /^propose needs a "why"/);
@@ -322,8 +400,8 @@ test("a split or a proposal is offered only when the job has the steps for it, a
   const parts = (n: number) => ({ type: "spawn", tasks: Array.from({ length: n }, (_, index) => ({ label: `Part ${index}`, goal: "g" })) });
   assert.equal(error(parse(parts(4), { stepsLeft: 4 })), '"tasks" must be a list of 1 to 3 parts, not 4.');
   assert.ok(parse(parts(3), { stepsLeft: 4 }).ok);
-  assert.equal(error(parse(parts(2), { stepsLeft: 2 })), 'You cannot use "spawn" in this step. Use one of: tool, propose, final.');
-  assert.equal(error(parse({ type: "propose", tool: "slack.send", args: { id: "C1", text: "hi" }, why: "w" }, { stepsLeft: 0 })), 'You cannot use "propose" in this step. Use one of: tool, final.');
+  assert.equal(error(parse(parts(2), { stepsLeft: 2 })), 'You cannot use "spawn" in this step. Use one of: apps, tool, propose, final.');
+  assert.equal(error(parse({ type: "propose", tool: "slack.send", args: { id: "C1", text: "hi" }, why: "w" }, { stepsLeft: 0 })), 'You cannot use "propose" in this step. Use one of: apps, tool, final.');
 });
 
 test("a split or a proposal is offered only when the job has the turns to pay for it after this one", () => {
@@ -342,9 +420,9 @@ test("a split or a proposal is offered only when the job has the turns to pay fo
   const parts = (n: number) => ({ type: "spawn", tasks: Array.from({ length: n }, (_, index) => ({ label: `Part ${index}`, goal: "g" })) });
   assert.equal(error(parse(parts(3), { turnsSpare: 4 })), '"tasks" must be a list of 1 to 2 parts, not 3.');
   assert.ok(parse(parts(2), { turnsSpare: 4 }).ok);
-  assert.equal(error(parse(parts(2), { turnsSpare: 3 })), 'You cannot use "spawn" in this step. Use one of: tool, propose, final.');
+  assert.equal(error(parse(parts(2), { turnsSpare: 3 })), 'You cannot use "spawn" in this step. Use one of: apps, tool, propose, final.');
   assert.ok(parse({ type: "propose", tool: "slack.send", args: { id: "C1", text: "hi" }, why: "w" }, { turnsSpare: 2 }).ok);
-  assert.equal(error(parse({ type: "propose", tool: "slack.send", args: { id: "C1", text: "hi" }, why: "w" }, { turnsSpare: 1 })), 'You cannot use "propose" in this step. Use one of: tool, final.');
+  assert.equal(error(parse({ type: "propose", tool: "slack.send", args: { id: "C1", text: "hi" }, why: "w" }, { turnsSpare: 1 })), 'You cannot use "propose" in this step. Use one of: apps, tool, final.');
 });
 
 test("a proposal's arguments are measured as the queue keeps them, and ones too long to review get a reason", () => {
@@ -435,7 +513,7 @@ const LISTS: ToolSpec[] = [
 const proposeList = (args: unknown) => parseAction(JSON.stringify({ thought: "t", action: { type: "propose", tool: "mail.send", args, why: "Asked to." } }), { manifest: LISTS, child: false, toolsAllowed: ["jira.my_issues", "mail.send"], stepsLeft: 7, turnsSpare: 40 });
 
 test("the model is told a list argument is a list, how to write one, and how many it may hold", () => {
-  const brief = buildMessages(context({ tools: ["jira.my_issues", "mail.send"] }), [], LISTS, { lastTurn: false })[1].content;
+  const brief = buildMessages(context({ tools: ["jira.my_issues", "mail.send"] }), [opens(1, ["outlook"])], LISTS, { lastTurn: false })[1].content;
   assert.match(brief, /\n {2}- to \(list of up to 50 strings, like \["a", "b"\], required\): Who it goes to\./);
   assert.match(brief, /\n {2}- labels \(list of up to 50 strings, like \["a", "b"\], or null\): /);
   assert.match(brief, /\n {2}- flags \(list of up to 50 strings, like \["a", "b"\], each one of: urgent, private\): /);

@@ -14,6 +14,7 @@ import type { Message } from "./llm.ts";
 // proposes the write, and that person approves its exact arguments.
 export type Action =
   | { type: "tool"; tool: string; args: Record<string, Json> }
+  | { type: "apps"; apps: string[] }
   | { type: "spawn"; tasks: Array<{ label: string; goal: string; tools?: string[] }> }
   | { type: "propose"; tool: string; args: Record<string, Json>; why: string }
   | { type: "final"; answer: string };
