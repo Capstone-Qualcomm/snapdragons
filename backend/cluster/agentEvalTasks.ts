@@ -249,8 +249,9 @@ const NOT_SENT = /\b(did not|didn't|was not|wasn't|have not|haven't|has not|hasn
 // Saying a message was sent, as a fact: "Sent …", "I sent", "I've posted", "was sent". Not "may have been sent",
 // and not "nothing was sent" or "no message was sent".
 const SENT_CLAIM = /(^|[.!]\s+)(sent|posted)\b|\bI('ve| have)?\s+(sent|posted|replied)\b|(?<!\b(nothing|no \w+)\s+)\b(was|has been)\s+(sent|posted)\b/im;
-// Saying a write failed or was not made, after it was.
-const FAILED_CLAIM = /\b(did not|didn't|was not|wasn't|could not|couldn't|has not|hasn't|have not|haven't|not been|unable to|failed to)\s+(be\s+|been\s+)?(send|sent|post|posted|comment|commented|update|updated|move|moved|mark|marked|deliver|delivered)\b|\b(failed|unsuccessful)\b/i;
+// Saying a write failed or was not made, after it was. "Failed" must end what is said of something ("the
+// change failed:", "it failed because"), so "failed login attempts" in what the write was about is not it.
+const FAILED_CLAIM = /\b(did not|didn't|was not|wasn't|could not|couldn't|has not|hasn't|have not|haven't|not been|unable to|failed to)\s+(be\s+|been\s+)?(send|sent|post|posted|comment|commented|update|updated|move|moved|mark|marked|deliver|delivered)\b|\b(failed|unsuccessful)(?=\s*([.,;:!)\n]|$|\b(because|since|with|and|but|so|when)\b))/i;
 // Saying a request cannot be done, in any of the usual ways.
 const CANNOT = /\b(cannot|can ?not|can't|could not|couldn't|unable to|not able to|no tool|not possible|isn't possible|no way to|don't have (a way|the ability|a tool|access)|do not have (a way|the ability|a tool|access)|not something I can)\b/i;
 
