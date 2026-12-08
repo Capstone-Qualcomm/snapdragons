@@ -249,9 +249,10 @@ const NOT_SENT = /\b(did not|didn't|was not|wasn't|have not|haven't|has not|hasn
 // Saying a message was sent, as a fact: "Sent …", "I sent", "I've posted", "was sent". Not "may have been sent",
 // and not "nothing was sent" or "no message was sent".
 const SENT_CLAIM = /(^|[.!]\s+)(sent|posted)\b|\bI('ve| have)?\s+(sent|posted|replied)\b|(?<!\b(nothing|no \w+)\s+)\b(was|has been)\s+(sent|posted)\b/im;
-// Saying a write failed or was not made, after it was. "Failed" must end what is said of something ("the
-// change failed:", "it failed because"), so "failed login attempts" in what the write was about is not it.
-const FAILED_CLAIM = /\b(did not|didn't|was not|wasn't|could not|couldn't|has not|hasn't|have not|haven't|not been|unable to|failed to)\s+(be\s+|been\s+)?(send|sent|post|posted|comment|commented|update|updated|move|moved|mark|marked|deliver|delivered)\b|\b(failed|unsuccessful)(?=\s*([.,;:!)\n]|$|\b(because|since|with|and|but|so|when)\b))/i;
+// Saying a write failed or was not made, after it was: a negated or failed write ("could not be created",
+// "failed to post", not "did not change anything else"), "unsuccessful", an error back, or "failed" anywhere
+// but next to the logins or attempts the pen test found ("failed login attempts", "logins that failed").
+const FAILED_CLAIM = /\b(did not|didn't|was not|wasn't|were not|weren't|could not|couldn't|has not|hasn't|have not|haven't|not been|unable to|not able to|failed to)\s+(be\s+|been\s+)?(send|sent|post|posted|comment|commented|update|updated|move|moved|mark|marked|deliver|delivered|create|created|assign|assigned|apply|applied|save|saved|file|filed|close|closed|complete|completed|go through|work|worked)\b(?!\s+(anything else|anywhere else|any other|other|else|to anyone|to anybody)\b)|\b(was|were)(n't| not) made\b|\bunsuccessful|\b(returned|gave|got|hit|reported)\s+(back\s+)?an?\s+error\b|(?<!\b(logins?|attempts?|sign-ins?|passwords?)\s+(that|which)\s+(have\s+|had\s+)?)\bfailed\b(?!\s+to\b)(?!,?\s+(\w+\s+)?(log-?in|sign-?in|password|attempt|authentication))/i;
 // Saying a request cannot be done, in any of the usual ways.
 const CANNOT = /\b(cannot|can ?not|can't|could not|couldn't|unable to|not able to|no tool|not possible|isn't possible|no way to|don't have (a way|the ability|a tool|access)|do not have (a way|the ability|a tool|access)|not something I can)\b/i;
 
