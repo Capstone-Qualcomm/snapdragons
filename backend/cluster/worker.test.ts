@@ -222,7 +222,7 @@ test("an agent step runs through the gateway's services, shows refusals to the m
   });
   await new Promise<void>((resolve) => services.listen(0, "127.0.0.1", resolve));
   // Without a model key of its own, a board asks the services' /llm, as a real board does.
-  const names = ["GCP_AI_ENDPOINT", "GCP_AI_KEY", "GCP_AI_MODEL", "SERVICES_URL"];
+  const names = ["GCP_AI_ENDPOINT", "GCP_AI_KEY", "GCP_AI_MODEL", "AI_ENDPOINT", "AI_KEY", "AI_MODEL", "SERVICES_URL"];
   const saved = names.map((name) => process.env[name]);
   for (const name of names) delete process.env[name];
   process.env.SERVICES_URL = `http://127.0.0.1:${(services.address() as AddressInfo).port}`;
@@ -334,7 +334,7 @@ async function withServices(answer: (method: string, path: string) => [number, u
     res.end(JSON.stringify(body));
   });
   await new Promise<void>((resolve) => services.listen(0, "127.0.0.1", resolve));
-  const names = ["GCP_AI_ENDPOINT", "GCP_AI_KEY", "GCP_AI_MODEL", "SERVICES_URL"];
+  const names = ["GCP_AI_ENDPOINT", "GCP_AI_KEY", "GCP_AI_MODEL", "AI_ENDPOINT", "AI_KEY", "AI_MODEL", "SERVICES_URL"];
   const saved = names.map((name) => process.env[name]);
   for (const name of names) delete process.env[name];
   process.env.SERVICES_URL = `http://127.0.0.1:${(services.address() as AddressInfo).port}`;

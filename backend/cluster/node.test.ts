@@ -233,7 +233,7 @@ test("the orchestrator sweeps an agent job past its deadline while its board is 
   });
   await new Promise<void>((resolve) => services.listen(0, "127.0.0.1", resolve));
   const port = await unusedPort();
-  const node = runNode(port, mkdtempSync(join(tmpdir(), "node-test-")), { SERVICES_URL: `http://127.0.0.1:${(services.address() as { port: number }).port}`, GCP_AI_ENDPOINT: "" });
+  const node = runNode(port, mkdtempSync(join(tmpdir(), "node-test-")), { SERVICES_URL: `http://127.0.0.1:${(services.address() as { port: number }).port}`, GCP_AI_ENDPOINT: "", AI_ENDPOINT: "" });
   const client = async (body: unknown) => (await (await fetch(`http://127.0.0.1:${port}/client`, { method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(2000) })).json()).result;
   const state = async () => (await fetch(`http://127.0.0.1:${port}/state`, { signal: AbortSignal.timeout(1000) })).json();
   try {
@@ -258,7 +258,7 @@ test("a node gives an agent job's whole run at /agent/<job>, which /state leaves
   });
   await new Promise<void>((resolve) => services.listen(0, "127.0.0.1", resolve));
   const port = await unusedPort();
-  const node = runNode(port, mkdtempSync(join(tmpdir(), "node-test-")), { SERVICES_URL: `http://127.0.0.1:${(services.address() as { port: number }).port}`, GCP_AI_ENDPOINT: "" });
+  const node = runNode(port, mkdtempSync(join(tmpdir(), "node-test-")), { SERVICES_URL: `http://127.0.0.1:${(services.address() as { port: number }).port}`, GCP_AI_ENDPOINT: "", AI_ENDPOINT: "" });
   const client = async (body: unknown) => (await (await fetch(`http://127.0.0.1:${port}/client`, { method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(2000) })).json()).result;
   const get = (path: string) => fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(1000) });
   try {

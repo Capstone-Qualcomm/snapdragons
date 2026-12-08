@@ -210,6 +210,7 @@ async function startFakes(): Promise<void> {
   process.env.GCP_AI_KEY = Buffer.from(JSON.stringify({ client_email: "sa@test", private_key: privateKey, token_uri: `${url}/token` })).toString("base64");
   process.env.GCP_AI_MODEL = "test-model";
   delete process.env.GCP_AI_ARMOR;
+  delete process.env.AI_ENDPOINT;
   await listen(sources);
 }
 
@@ -225,7 +226,7 @@ const browser = (sid: string) => ({ origin: APP, cookie: `sid=${sid}` });
 
 async function startCluster(nodePort: number, size: number) {
   // Boards have no model key of their own, so they ask the gateway's /llm, as real boards do.
-  const nodeEnv: Record<string, string> = { WORK_MS: "1500", LEASE_MS: "1000", RAFT_HEARTBEAT_MS: "100", RAFT_ELECTION_MIN_MS: "500", RAFT_ELECTION_MAX_MS: "1000", GCP_AI_ENDPOINT: "" };
+  const nodeEnv: Record<string, string> = { WORK_MS: "1500", LEASE_MS: "1000", RAFT_HEARTBEAT_MS: "100", RAFT_ELECTION_MIN_MS: "500", RAFT_ELECTION_MAX_MS: "1000", GCP_AI_ENDPOINT: "", AI_ENDPOINT: "" };
   const gateway = createClusterServer({ port: 0, nodePort, dataDir: mkdtempSync(join(tmpdir(), "agent-test-")), nodeEnv, appUrl: APP, sourceUrls: Object.fromEntries(["jira", "slack", "github", "outlook", "teams", "notion"].map((name) => [name, `http://127.0.0.1:${(sources.address() as AddressInfo).port}`])) });
   await new Promise<void>((resolve) => gateway.server.listen(0, "127.0.0.1", resolve));
   await new Promise<void>((resolve) => gateway.servicesServer.listen(0, "127.0.0.1", resolve));
