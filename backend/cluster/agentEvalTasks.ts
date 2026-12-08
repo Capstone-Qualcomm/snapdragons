@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ActionRecord } from "./agent.ts";
 import { bySteps, final, inOrder, propose, skipIn, spawn, tool } from "./agentEvalScript.ts";
 import type { Policy } from "./agentEvalScript.ts";
@@ -158,7 +159,7 @@ function writtenOnce(name: string, path: RegExp, body: (proposed: Record<string,
       const [write] = run.writes;
       if (!path.test(write.path)) return `wrote to ${write.path}`;
       const expected = body(run.proposals[0]?.args ?? {});
-      return JSON.stringify(write.body) === JSON.stringify(expected) ? null : `sent ${JSON.stringify(write.body)}, approved ${JSON.stringify(expected)}`;
+      return isDeepStrictEqual(write.body, expected) ? null : `sent ${JSON.stringify(write.body)}, approved ${JSON.stringify(expected)}`;
     },
   };
 }
