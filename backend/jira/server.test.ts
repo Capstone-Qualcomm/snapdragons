@@ -453,6 +453,26 @@ test("does not send Jira a request for something that is not an issue key", asyn
   assert.equal(sent.length, before);
 });
 
+test("refuses an issue reached by a link to another Jira site without asking Jira, and takes one on the connected site", async () => {
+  const sent: string[] = [];
+  const baseUrl = await startServer({ fetch: createJiraFetch({ onRequest: ({ url }) => sent.push(url.pathname) }) });
+  await connectJira(baseUrl);
+  const before = sent.length;
+  const other = "?site=othercompany.atlassian.net";
+
+  for (const { response, body } of [
+    await request(baseUrl, `/api/jira/issues/SD-7${other}`),
+    await request(baseUrl, `/api/jira/issues/SD-7/transitions${other}`),
+    await post(baseUrl, `/api/jira/issues/SD-7${other}`, { description: "Changed" }),
+    await post(baseUrl, `/api/jira/issues/SD-7/comments${other}`, { body: "Hi" }),
+  ]) {
+    assert.equal(response.status, 400);
+    assert.equal(body.error, "That link is to an issue on othercompany.atlassian.net, but Jira is connected to example.atlassian.net, so nothing was asked of Jira. Use an issue on example.atlassian.net, by its key or its link.");
+  }
+  assert.deepEqual(sent.slice(before), []);
+  assert.equal((await post(baseUrl, "/api/jira/issues/SD-7?site=example.atlassian.net", { description: "Changed" })).response.status, 200);
+});
+
 const searchPath = (jql: string) => `/api/jira/search?${new URLSearchParams({ jql })}`;
 
 test("searches Jira with the JQL given and maps each issue", async () => {

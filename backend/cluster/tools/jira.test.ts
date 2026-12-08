@@ -102,9 +102,26 @@ test("jira.issue says when it shows only the newest comments, and when there is 
   assert.match(text, /\nDescription:\n\(none\)\n\nNo subtasks\.\nNo linked issues\.\nNo attachments\.\n\nThe newest 2 of 140 comments, oldest first:\nRiley/);
 });
 
-test("jira.issue takes the issue's link as well as its key", async () => {
+test("jira.issue takes the issue's link as well as its key, and sends the link's site along", async () => {
   for (const link of ["https://x.atlassian.net/browse/APP-12", "https://x.atlassian.net/jira/software/projects/APP/boards/3?selectedIssue=APP-12"]) {
-    assert.deepEqual((await run("jira.issue", { key: link }, 200, { issue: DETAIL })).asked, [{ path: "/api/jira/issues/APP-12" }], link);
+    assert.deepEqual((await run("jira.issue", { key: link }, 200, { issue: DETAIL })).asked, [{ path: "/api/jira/issues/APP-12?site=x.atlassian.net" }], link);
+  }
+});
+
+// What the Jira backend answers a link to a site it is not connected to.
+const OTHER_SITE = "That link is to an issue on othercompany.atlassian.net, but Jira is connected to x.atlassian.net, so nothing was asked of Jira. Use an issue on x.atlassian.net, by its key or its link.";
+
+test("a link to another Jira site goes with its site, so the backend can refuse it instead of using its key here", async () => {
+  const link = "https://othercompany.atlassian.net/browse/APP-12";
+  const cases: Array<[string, Record<string, Json>, string, string]> = [
+    ["jira.issue", { key: link }, "/api/jira/issues/APP-12?site=othercompany.atlassian.net", OTHER_SITE],
+    ["jira.transitions", { key: link }, "/api/jira/issues/APP-12/transitions?site=othercompany.atlassian.net", OTHER_SITE],
+    ["jira.update_issue", { key: link, priority: "High" }, "/api/jira/issues/APP-12?site=othercompany.atlassian.net", `Nothing changed on APP-12: ${OTHER_SITE}`],
+    ["jira.comment", { key: link, body: "Hi" }, "/api/jira/issues/APP-12/comments?site=othercompany.atlassian.net", OTHER_SITE],
+  ];
+  for (const [name, args, path, text] of cases) {
+    const result = await run(name, args, 400, { error: OTHER_SITE });
+    assert.deepEqual({ ok: result.ok, text: result.text, paths: result.asked.map((asked) => asked.path) }, { ok: false, text, paths: [path] }, name);
   }
 });
 
@@ -141,7 +158,7 @@ test("jira.people without a name says only who you are, and says when no one mat
 test("jira.update_issue sends each new field as the issue route takes it, and names every change", async () => {
   const args = { key: "https://x.atlassian.net/browse/APP-12", summary: "Fix the login redirect", assignee: "712020:abc", priority: "High", labels: ["auth", "urgent"], dueDate: "2026-12-20" };
   const result = await run("jira.update_issue", args, 200, { ok: true });
-  assert.deepEqual(result.asked, [{ path: "/api/jira/issues/APP-12", body: { summary: "Fix the login redirect", assignee: "712020:abc", priority: "High", labels: ["auth", "urgent"], dueDate: "2026-12-20" } }]);
+  assert.deepEqual(result.asked, [{ path: "/api/jira/issues/APP-12?site=x.atlassian.net", body: { summary: "Fix the login redirect", assignee: "712020:abc", priority: "High", labels: ["auth", "urgent"], dueDate: "2026-12-20" } }]);
   assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: 'Updated APP-12 (renamed it to "Fix the login redirect", assigned it to accountId 712020:abc, set the priority to High, set the labels to auth, urgent, set the due date to 2026-12-20).' });
 });
 
@@ -209,7 +226,7 @@ test("a description is said to be sent as plain text, and an update to lose the 
 
 test("jira.comment posts the text on the issue and gives the comment's link", async () => {
   const result = await run("jira.comment", { key: "https://x.atlassian.net/browse/APP-12", body: "Fixed in #41." }, 201, { id: "10500", url: "https://x.atlassian.net/browse/APP-12?focusedCommentId=10500" });
-  assert.deepEqual(result.asked, [{ path: "/api/jira/issues/APP-12/comments", body: { body: "Fixed in #41." } }]);
+  assert.deepEqual(result.asked, [{ path: "/api/jira/issues/APP-12/comments?site=x.atlassian.net", body: { body: "Fixed in #41." } }]);
   assert.deepEqual({ ok: result.ok, text: result.text }, { ok: true, text: "Commented on APP-12: https://x.atlassian.net/browse/APP-12?focusedCommentId=10500" });
 });
 

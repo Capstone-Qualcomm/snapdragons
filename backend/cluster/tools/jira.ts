@@ -66,11 +66,12 @@ function fieldsProblem(args: Record<string, Json>): string | null {
 
 // The key in an issue's link (…/browse/APP-12, or a board's …?selectedIssue=APP-12), or the value
 // as given; either way checked as a key before it goes into a path. A key has nothing encoding
-// changes, so what is returned is also the key to show.
-function issueKey(value: Json): string {
+// changes, so what is returned is also the key to show. site is the query that sends a link's site
+// along, so the backend refuses a link to another Jira site instead of using its key on this one.
+function issueKey(value: Json): { key: string; site: string } {
   const link = linkIn(value, JIRA_HOSTS);
   const key = link ? link.searchParams.get("selectedIssue") ?? link.pathname.match(/\/browse\/([^/]+)\/?$/)?.[1] ?? "" : value;
-  return pathId(key, ISSUE_KEY, "key must be a Jira issue key like APP-12, or an issue's link.");
+  return { key: pathId(key, ISSUE_KEY, "key must be a Jira issue key like APP-12, or an issue's link."), site: link ? `?${new URLSearchParams({ site: link.hostname })}` : "" };
 }
 
 const person = (who: Person) => `${who.displayName} (accountId ${who.accountId})`;
@@ -151,8 +152,8 @@ export const JIRA_TOOLS: Tool[] = [
     params: { key: { type: "string", description: KEY_OR_URL } },
     required: ["key"],
     async run(args, ctx) {
-      const key = issueKey(args.key);
-      const transitions = listIn<{ id: string; name: string; status: string }>(await call(ctx, "jira", `/api/jira/issues/${key}/transitions`), "transitions", "jira");
+      const { key, site } = issueKey(args.key);
+      const transitions = listIn<{ id: string; name: string; status: string }>(await call(ctx, "jira", `/api/jira/issues/${key}/transitions${site}`), "transitions", "jira");
       return entries(transitions, (transition) => `transitionId ${transition.id}: "${snip(transition.name, 80)}" moves it to ${snip(transition.status, 80)}`, `status changes for ${key}`, args.skip);
     },
   }),
@@ -178,7 +179,8 @@ export const JIRA_TOOLS: Tool[] = [
     params: { key: { type: "string", description: KEY_OR_URL } },
     required: ["key"],
     async run(args, ctx) {
-      const { issue } = await call(ctx, "jira", `/api/jira/issues/${issueKey(args.key)}`) as { issue?: JiraIssueDetail };
+      const { key, site } = issueKey(args.key);
+      const { issue } = await call(ctx, "jira", `/api/jira/issues/${key}${site}`) as { issue?: JiraIssueDetail };
       if (!issue) throw new SourceError("Jira answered without the issue.", 502);
       return part(issueText(issue), args.skip);
     },
@@ -227,7 +229,7 @@ export const JIRA_TOOLS: Tool[] = [
     required: ["key"],
     check: (args) => textWithin("description", { blank: true })(args) ?? fieldsProblem(args),
     async run(args, ctx) {
-      const key = issueKey(args.key);
+      const { key, site } = issueKey(args.key);
       if (args.transitionId !== undefined && !/^\d{1,10}$/.test(String(args.transitionId))) throw new Error("transitionId must be a transition id from jira.transitions.");
       // Only the changes given, as the issue editor sends them: an absent field is left as it is.
       const fields = given(args, FIELDS);
@@ -238,7 +240,7 @@ export const JIRA_TOOLS: Tool[] = [
       // that may have been made stops there: the status is not sent after fields that may not have changed.
       const update = async (body: Record<string, Json>, before: string, unsure: string) => {
         try {
-          await send(ctx, "jira", `/api/jira/issues/${key}`, body, unsure);
+          await send(ctx, "jira", `/api/jira/issues/${key}${site}`, body, unsure);
         } catch (cause) {
           if (cause instanceof SourceError && cause.unknown) throw cause;
           throw new Error(`${before}: ${(cause as Error).message}`);
@@ -294,8 +296,8 @@ export const JIRA_TOOLS: Tool[] = [
     required: ["key", "body"],
     check: textWithin("body"),
     async run(args, ctx) {
-      const key = issueKey(args.key);
-      const posted = await send(ctx, "jira", `/api/jira/issues/${key}/comments`, { body: args.body }, `Whether the comment was posted on ${key} is unknown`);
+      const { key, site } = issueKey(args.key);
+      const posted = await send(ctx, "jira", `/api/jira/issues/${key}/comments${site}`, { body: args.body }, `Whether the comment was posted on ${key} is unknown`);
       return outcome(`Commented on ${key}`, posted.url);
     },
   },

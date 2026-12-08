@@ -62,6 +62,8 @@ The Assistant's agent also uses these routes, with the same permissions and scop
 - `POST /api/jira/issues/{key}` changes an issue: any of `transitionId`, `summary`, `assignee` (`null` unassigns), `priority`, `labels`, `dueDate` (`null` clears it), `storyPointEstimate` (`null` removes it) and `description`.
 - `POST /api/jira/issues/{key}/comments` adds a comment (`{ "body": "..." }`) and returns its link.
 
+The routes under `/api/jira/issues/{key}` also take `?site=`, the site of the link the agent was given: a link to a site other than the connected one is refused with a 400 before Jira is asked.
+
 For a deployed setup, set `APP_URL` to the app's public address (for the live site, `https://qualcomm.sanyamgarg.com/snapdragons`) and `ATLASSIAN_REDIRECT_URI` to the backend's public HTTPS callback URL. Register that same HTTPS callback in the Atlassian app's **Authorization** settings. Keep `PORT` aligned with the backend hosting configuration. Never use the local callback URL for a deployed backend.
 
 ## 3. Start the app

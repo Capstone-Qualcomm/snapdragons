@@ -44,6 +44,16 @@ async function respond(res: ServerResponse, work: () => Promise<Failure | object
   }
 }
 
+// An agent tool given an issue's link sends the link's site as ?site=. Jira is asked by key on the
+// connected site only, so a link to another site would reach a different issue: it is refused first.
+function checkSite(url: URL, connection: JiraConnection): void {
+  const site = url.searchParams.get("site");
+  if (site === null || !connection.cloudId) return;
+  const address = connection.sites.find(({ id }) => id === connection.cloudId)?.url;
+  const connected = address && URL.canParse(address) ? new URL(address).hostname : null;
+  if (site !== connected) throw new InputError(`That link is to an issue on ${site}, but Jira is connected to ${connected ?? "another site"}, so nothing was asked of Jira. Use an issue on ${connected ?? "the connected site"}, by its key or its link.`);
+}
+
 export function createJiraServer(options: ServerOptions = {}) {
   const port = Number(options.port ?? process.env.PORT ?? 3001);
   const clientId = options.clientId ?? process.env.ATLASSIAN_CLIENT_ID;
@@ -78,7 +88,7 @@ export function createJiraServer(options: ServerOptions = {}) {
     }),
     items: "issues",
     loadItems: ({ jiraApi }) => jiraApi.getAssignedIssues(),
-    async routes(req, res, url, { auth, jiraApi }) {
+    async routes(req, res, url, { auth, jiraApi, connection }) {
       if (req.method === "GET" && url.pathname === "/auth/jira/start") {
         auth.start(res);
         return true;
@@ -116,25 +126,37 @@ export function createJiraServer(options: ServerOptions = {}) {
 
       const issuePath = req.method === "GET" && url.pathname.match(/^\/api\/jira\/issues\/([^/]+)$/);
       if (issuePath) {
-        await respond(res, () => jiraApi.getIssue(decodeURIComponent(issuePath[1])));
+        await respond(res, async () => {
+          checkSite(url, connection);
+          return jiraApi.getIssue(decodeURIComponent(issuePath[1]));
+        });
         return true;
       }
 
       const transitionsPath = req.method === "GET" && url.pathname.match(/^\/api\/jira\/issues\/([^/]+)\/transitions$/);
       if (transitionsPath) {
-        await respond(res, () => jiraApi.getTransitions(decodeURIComponent(transitionsPath[1])));
+        await respond(res, async () => {
+          checkSite(url, connection);
+          return jiraApi.getTransitions(decodeURIComponent(transitionsPath[1]));
+        });
         return true;
       }
 
       const commentPath = req.method === "POST" && url.pathname.match(/^\/api\/jira\/issues\/([^/]+)\/comments$/);
       if (commentPath) {
-        await respond(res, async () => jiraApi.addComment(decodeURIComponent(commentPath[1]), (await readBody(req)).body), 201);
+        await respond(res, async () => {
+          checkSite(url, connection);
+          return jiraApi.addComment(decodeURIComponent(commentPath[1]), (await readBody(req)).body);
+        }, 201);
         return true;
       }
 
       const issueEditPath =req.method === "POST" && url.pathname.match(/^\/api\/jira\/issues\/(?!create$)([^/]+)$/);
       if (issueEditPath) {
-        await respond(res, async () => jiraApi.updateIssue(decodeURIComponent(issueEditPath[1]), await readBody(req)));
+        await respond(res, async () => {
+          checkSite(url, connection);
+          return jiraApi.updateIssue(decodeURIComponent(issueEditPath[1]), await readBody(req));
+        });
         return true;
       }
 

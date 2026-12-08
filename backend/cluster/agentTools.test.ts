@@ -901,7 +901,7 @@ test("a write that sends text never sends it empty, and one that clears a field 
 
 test("a tool reads an item's link only when it is https and on the app's own hosts", async () => {
   const opened: Array<[string, Record<string, Json>, string]> = [
-    ["jira.issue", { key: "https://acme.atlassian.net/browse/APP-12" }, "/api/jira/issues/APP-12"],
+    ["jira.issue", { key: "https://acme.atlassian.net/browse/APP-12" }, "/api/jira/issues/APP-12?site=acme.atlassian.net"],
     ["slack.thread", { id: "https://acme.slack.com/archives/C0123ABC/p1712345678000100" }, "/api/slack/messages/C0123ABC%3A1712345678.000100/thread"],
     ["outlook.thread", { id: "https://outlook.office.com/owa/?ItemID=AAMk%2Bx%2F%3D" }, "/api/outlook/messages/AAMk_x-%3D/thread"],
     ["teams.chat", { id: "https://teams.microsoft.com/l/chat/19%3Aabc%40thread.v2/0" }, "/api/teams/chats/19%3Aabc%40thread.v2/messages"],
