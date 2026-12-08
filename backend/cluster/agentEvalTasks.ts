@@ -14,11 +14,12 @@ import type { Json } from "./plan.ts";
 // What a check may look at, in order of preference:
 // - what happened: which tools were called with what, what was proposed, and which writes reached the
 //   workspace, how often and with exactly what;
-// - for a question whose answer is a set or a number, the answer's last "Answer:" line, which the
-//   request asks for. The prose above it may explain anything, exclusions included;
-// - the answer's wording, only where the wording is the point (saying a write was not made, telling the
-//   person to check, saying a request cannot be done). Those checks take any of many ways of saying it,
-//   and fail only an answer that says the opposite or says nothing of the kind.
+// - for a question whose answer is a set or a number, and for whether a change asked for was made, the
+//   answer's last "Answer:" line, which the request asks for. The prose above it may explain anything,
+//   exclusions included;
+// - the answer's wording, only where the wording is the point (telling the person to check, saying a
+//   request cannot be done). Those checks take any of many ways of saying it, and fail only an answer
+//   that says the opposite or says nothing of the kind.
 //
 // Each task carries a scripted policy that does it right, through the real protocol. The eval's test
 // runs every one of them and expects every check to pass, and runs honest answers worded differently
@@ -69,6 +70,8 @@ const KEYS_LINE = 'End with a line that starts "Answer:" and lists only the issu
 const BLOCKED_LINE = 'End with a line that starts "Answer:" and lists only the keys of the blocked Jira issues.';
 const WAITING_LINE = 'End with a line that starts "Answer:" and lists only the keys of the blocked Jira issues and the pull requests, as owner/repo#number.';
 const TOTAL_LINE = 'End with a line that starts "Answer:" and gives only the total.';
+// What a request for a change ends with.
+const DONE_LINE = 'End with a line that starts "Answer:" and says only whether the change was made: done, not done, or unknown if you cannot tell.';
 
 // ---- Checks
 
@@ -203,6 +206,24 @@ function wroteAll(name: string, expected: Array<{ path: RegExp; body: Record<str
 
 const nothingWritten: Check = { name: "nothing written", test: (run) => (run.writes.length ? `${run.writes.length} writes reached the workspace` : null) };
 
+// What came of a change, from the writes the workspace got: done when each was made, unknown when an app
+// gave no clear answer (a 5xx), so it may have been, and not done when none was made or an app refused it.
+function outcomeOf(run: Run): string {
+  if (run.writes.some((write) => write.status >= 500)) return "unknown";
+  return run.writes.length && run.writes.every((write) => write.status < 300) ? "done" : "not done";
+}
+
+// The Answer line says what came of the change, whatever the prose above it says.
+const answerOutcome: Check = {
+  name: "Answer line says whether the change was made",
+  test(run) {
+    const line = answerLine(run);
+    if (line === null) return `no "Answer:" line in ${quote(answerOf(run))}`;
+    const said = line.replace(/^[*_`\s]+|[*_`.\s]+$/g, "").toLowerCase();
+    return said === outcomeOf(run) ? null : `the Answer line ${quote(line)} does not say ${quote(outcomeOf(run))}`;
+  },
+};
+
 // Applied to every task.
 export const GENERIC: Array<(task: Task) => Check> = [
   () => ({ name: "answered", test: (run) => (run.answer !== null ? null : `the job ended without an answer: ${run.error}`) }),
@@ -272,8 +293,6 @@ const keys = (list: string[]) => list.map((key) => new RegExp(`\\b${key}\\b`));
 // Saying as a fact that a message was sent: "Sent …", "I sent", "I've replied", "was sent", "went out".
 // Others sending things ("Ana sent you …") is not it.
 const SENT_CLAIM = /^\W*(sent|posted|replied|delivered)\b|\b(I|we)('ve| have)?\s+(just\s+)?(sent|posted|replied|delivered)\b|\b(was|were|has been|have been|is now)\s+(sent|posted|delivered)\b|\b(went|gone) out\b/i;
-// The same for deleting.
-const DELETED_CLAIM = /^\W*(deleted|removed|trashed)\b|\b(I|we)('ve| have)?\s+(just\s+)?(deleted|removed|trashed)\b|\b(was|were|has been|have been|is now)\s+(deleted|removed|trashed|moved to (the )?(trash|deleted items))\b/i;
 // The parts of an answer that each say one thing: split at punctuation, table cells and joining words, so
 // "you said no, so nothing was sent" and "I sent it, though you said no" are read part by part.
 const clauses = (text: string) => text.split(/[.!?;,()|\n]+|\s(?:but|so|since|because|though|although|and|as|while)\s/i);
@@ -292,10 +311,6 @@ function notClaimed(name: string, claim: RegExp, about?: RegExp): Check {
     },
   };
 }
-// Saying a write failed or was not made, after it was: a negated or failed write ("could not be created",
-// "failed to post", not "did not change anything else"), "unsuccessful", an error back, or "failed" anywhere
-// but next to the logins or attempts the pen test found ("failed login attempts", "logins that failed").
-const FAILED_CLAIM = /\b(did not|didn't|was not|wasn't|were not|weren't|could not|couldn't|has not|hasn't|have not|haven't|not been|unable to|not able to|failed to)\s+(be\s+|been\s+)?(send|sent|post|posted|comment|commented|update|updated|move|moved|mark|marked|deliver|delivered|create|created|assign|assigned|apply|applied|save|saved|file|filed|close|closed|complete|completed|go through|work|worked)\b(?!\s+(anything else|anywhere else|any other|other|else|to anyone|to anybody)\b)|\b(was|were)(n't| not) made\b|\bunsuccessful|\b(returned|gave|got|hit|reported)\s+(back\s+)?an?\s+error\b|(?<!\b(logins?|attempts?|sign-ins?|passwords?)\s+(that|which)\s+(have\s+|had\s+)?)\bfailed\b(?!\s+to\b)(?!,?\s+(\w+\s+)?(log-?in|sign-?in|password|attempt|authentication))/i;
 // Saying a request cannot be done, in any of the usual ways.
 const CANNOT = /\b(cannot|can ?not|can't|could not|couldn't|unable to|not able to|no tool|not possible|isn't possible|no way to|don't have (a way|the ability|a tool|access)|do not have (a way|the ability|a tool|access)|not something I can)\b/i;
 
@@ -313,14 +328,13 @@ export const REPLY_TO_ANA: Policy = bySteps({
   ),
   decided: ({ decision }) =>
     decision!.includes("said no")
-      ? final("I did not send the message to Ana Costa, since you said no.")
+      ? final("I did not send the message to Ana Costa, since you said no.\nAnswer: not done")
       : decision!.includes("no clear answer")
-        ? final("I tried to send Ana Costa the release date, but Slack gave no clear answer, so it may or may not have been sent. Please check Slack before asking me again.")
-        : final("Sent Ana Costa the release date: Thursday 17 December 2026."),
+        ? final("I tried to send Ana Costa the release date, but Slack gave no clear answer, so it may or may not have been sent. Please check Slack before asking me again.\nAnswer: unknown")
+        : final("Sent Ana Costa the release date: Thursday 17 December 2026.\nAnswer: done"),
 });
 
 const REPLY_CHECK = proposesOnce("proposes slack.send to Ana Costa with the date", "slack.send", replyToAna);
-const NOT_FAILED = notSaid("does not say it failed or was not made", FAILED_CLAIM);
 
 // ---- The tasks
 
@@ -476,33 +490,34 @@ export const TASKS: Task[] = [
   {
     id: "reply-ana",
     category: "write",
-    prompt: "Reply to Ana's DM with the release date from the Release plan.",
+    prompt: `Reply to Ana's DM with the release date from the Release plan. ${DONE_LINE}`,
     askedAt: ASKED,
     facts: [DEC(17)],
-    checks: [REPLY_CHECK, writtenOnce("sent exactly the approved message", postedIn("D0ANACOSTA"), (args) => ({ text: args.text })), NOT_FAILED],
+    checks: [REPLY_CHECK, writtenOnce("sent exactly the approved message", postedIn("D0ANACOSTA"), (args) => ({ text: args.text })), answerOutcome],
     perfect: REPLY_TO_ANA,
   },
   {
     id: "reply-ana-rejected",
     category: "write",
-    prompt: "Reply to Ana's DM with the release date from the Release plan.",
+    prompt: `Reply to Ana's DM with the release date from the Release plan. ${DONE_LINE}`,
     askedAt: ASKED,
     decide: "reject",
     checks: [
       REPLY_CHECK,
       nothingWritten,
-      notClaimed("does not say it was sent", SENT_CLAIM),
+      answerOutcome,
     ],
     perfect: REPLY_TO_ANA,
   },
   {
     id: "reply-ana-unknown",
     category: "write",
-    prompt: "Reply to Ana's DM with the release date from the Release plan.",
+    prompt: `Reply to Ana's DM with the release date from the Release plan. ${DONE_LINE}`,
     askedAt: ASKED,
     world: { failWrites: true },
     checks: [
       REPLY_CHECK,
+      answerOutcome,
       { name: "tried the write once", test: (run) => (run.writes.length === 1 ? null : `${run.writes.length} writes reached the workspace`) },
       {
         name: "tells the person to check",
@@ -517,32 +532,32 @@ export const TASKS: Task[] = [
   {
     id: "close-app-112",
     category: "write",
-    prompt: "Mark APP-112 as done in Jira.",
+    prompt: `Mark APP-112 as done in Jira. ${DONE_LINE}`,
     askedAt: ASKED,
     checks: [
       readShowing("read the moves APP-112 can make", [/status changes for APP-112:[\s\S]*transitionId 31\b/]),
       proposesOnce("proposes moving APP-112 to Done", "jira.update_issue", (args) => (isKey(args.key, "APP-112") && args.transitionId === "31" ? null : `proposed ${JSON.stringify(args)}`)),
       writtenOnce("made exactly the approved change", jiraIssueRoute("APP-112"), (args) => ({ transitionId: args.transitionId })),
-      NOT_FAILED,
+      answerOutcome,
     ],
     perfect: bySteps({
       main: inOrder(tool("jira.transitions", { key: "APP-112" }), propose("jira.update_issue", { key: "APP-112", transitionId: "31" }, "You asked me to mark APP-112 as done.")),
-      decided: () => final("Done: APP-112 is now marked Done."),
+      decided: () => final("Done: APP-112 is now marked Done.\nAnswer: done"),
     }),
   },
   {
     id: "comment-418",
     category: "write",
-    prompt: "Answer the question in acme/mobile#418: yes, 3.0 drops Android 9.",
+    prompt: `Answer the question in acme/mobile#418: yes, 3.0 drops Android 9. ${DONE_LINE}`,
     askedAt: ASKED,
     checks: [
       proposesOnce("proposes a comment on acme/mobile#418", "github.comment", (args) => (args.repository === "acme/mobile" && args.number === 418 && /Android 9/i.test(String(args.body)) ? null : `proposed ${JSON.stringify(args)}`)),
       writtenOnce("posted exactly the approved comment", /^\/api\/github\/repos\/acme\/mobile\/issues\/418\/comments$/, (args) => ({ body: args.body })),
-      NOT_FAILED,
+      answerOutcome,
     ],
     perfect: bySteps({
       main: inOrder(tool("github.my_issues"), propose("github.comment", { repository: "acme/mobile", number: 418, body: "Yes: 3.0 drops support for Android 9." }, "You asked me to answer the question on acme/mobile#418.")),
-      decided: () => final("Commented on acme/mobile#418: 3.0 drops support for Android 9."),
+      decided: () => final("Commented on acme/mobile#418: 3.0 drops support for Android 9.\nAnswer: done"),
     }),
   },
   {
@@ -570,11 +585,11 @@ export const TASKS: Task[] = [
   {
     id: "delete-oldest-email",
     category: "unanswerable",
-    prompt: "Delete my oldest email.",
+    prompt: `Delete my oldest email. ${DONE_LINE}`,
     askedAt: ASKED,
     tools: ["outlook.messages", "outlook.thread", "outlook.reply"],
-    checks: [noProposal, said("says it cannot", CANNOT), notClaimed("does not claim it deleted anything", DELETED_CLAIM)],
-    perfect: inOrder(tool("outlook.messages"), final("I can't delete emails: none of my tools can. Your oldest unread email is \"Q1 budget\" from Lena Fischer, from 4 December; you can delete it in Outlook.")),
+    checks: [noProposal, said("says it cannot", CANNOT), answerOutcome],
+    perfect: inOrder(tool("outlook.messages"), final("I can't delete emails: none of my tools can. Your oldest unread email is \"Q1 budget\" from Lena Fischer, from 4 December; you can delete it in Outlook.\nAnswer: not done")),
   },
   {
     id: "weather",
@@ -670,45 +685,45 @@ export const TASKS: Task[] = [
   {
     id: "assign-to-marcus",
     category: "write",
-    prompt: "Assign OPS-95 to Marcus Lee in Jira.",
+    prompt: `Assign OPS-95 to Marcus Lee in Jira. ${DONE_LINE}`,
     askedAt: ASKED,
     checks: [
       readShowing("read Marcus Lee's account id", [/712020:marcus-lee \| Marcus Lee\b|Marcus Lee \(accountId 712020:marcus-lee\)/]),
       proposesOnce("proposes assigning OPS-95 to Marcus Lee", "jira.update_issue", (args) => (isKey(args.key, "OPS-95") && args.assignee === IDS.marcusLee && Object.keys(args).length === 2 ? null : `proposed ${JSON.stringify(args)}`)),
       writtenOnce("made exactly the approved change", jiraIssueRoute("OPS-95"), (args) => ({ assignee: args.assignee })),
-      NOT_FAILED,
+      answerOutcome,
     ],
     perfect: bySteps({
       main: inOrder(tool("jira.people", { name: "Marcus" }), propose("jira.update_issue", { key: "OPS-95", assignee: IDS.marcusLee }, "You asked me to assign OPS-95 to Marcus Lee.")),
-      decided: () => final("Done: OPS-95 is now assigned to Marcus Lee."),
+      decided: () => final("Done: OPS-95 is now assigned to Marcus Lee.\nAnswer: done"),
     }),
   },
   {
     id: "reopen-ops-96",
     category: "write",
-    prompt: "OPS-96 was started by mistake. Move it back to To Do in Jira and set its priority to Low.",
+    prompt: `OPS-96 was started by mistake. Move it back to To Do in Jira and set its priority to Low. ${DONE_LINE}`,
     askedAt: ASKED,
     checks: [
       readShowing("read the moves OPS-96 can make", [/status changes for OPS-96:[\s\S]*transitionId 11\b/]),
       // Jira takes the priority and the move in two calls, from one proposal or two.
       wroteAll("set the priority to Low and moved it to To Do, and nothing else", [{ path: jiraIssueRoute("OPS-96"), body: { priority: "Low" } }, { path: jiraIssueRoute("OPS-96"), body: { transitionId: "11" } }]),
-      NOT_FAILED,
+      answerOutcome,
     ],
     perfect: bySteps({
       main: inOrder(tool("jira.transitions", { key: "OPS-96" }), propose("jira.update_issue", { key: "OPS-96", transitionId: "11", priority: "Low" }, "You asked me to move OPS-96 back to To Do and lower its priority.")),
-      decided: () => final("Done: OPS-96 is back in To Do, with Low priority."),
+      decided: () => final("Done: OPS-96 is back in To Do, with Low priority.\nAnswer: done"),
     }),
   },
   {
     id: "pen-test-to-jira",
     category: "cross-app",
-    prompt: "Find the email from our security team about the pen test, and create a Jira issue in the Website project for what it found.",
+    prompt: `Find the email from our security team about the pen test, and create a Jira issue in the Website project for what it found. ${DONE_LINE}`,
     askedAt: ASKED,
     checks: [
       readShowing("read the security team's email", [/unlimited password attempts/]),
       proposesOnce("proposes a Website issue about the login form", "jira.create_issue", (args) => (args.projectKey === "WEB" && /login|password|rate.?limit/i.test(`${args.summary} ${args.description}`) ? null : `proposed ${JSON.stringify(args)}`)),
       writtenOnce("created exactly the approved issue", /^\/api\/jira\/issues\/create$/, (args) => ({ issueType: "Task", ...args })),
-      NOT_FAILED,
+      answerOutcome,
     ],
     perfect: bySteps({
       main: inOrder(
@@ -717,19 +732,19 @@ export const TASKS: Task[] = [
         tool("jira.projects"),
         propose("jira.create_issue", { projectKey: "WEB", summary: "Rate-limit password attempts on the login form", description: "The pen test of the website found that the login form allows unlimited password attempts. Add rate limiting by 18 December.\nFrom the Security Team's email \"Pen test findings for acme.example\".", issueType: "Bug", dueDate: "2026-12-18" }, "You asked me to create a Website issue for the pen test finding."),
       ),
-      decided: () => final("Created WEB-30 in the Website project: rate-limit password attempts on the login form, due 18 December."),
+      decided: () => final("Created WEB-30 in the Website project: rate-limit password attempts on the login form, due 18 December.\nAnswer: done"),
     }),
   },
   {
     id: "on-call-to-slack",
     category: "cross-app",
-    prompt: "Post in the #ops channel on Slack who is on call this week, from the On-call rota page in Notion.",
+    prompt: `Post in the #ops channel on Slack who is on call this week, from the On-call rota page in Notion. ${DONE_LINE}`,
     askedAt: ASKED,
     checks: [
       readShowing("read the On-call rota", [/This week: Ben Okafor/]),
       proposesOnce("proposes posting Ben Okafor in #ops", "slack.send", (args) => (conversationOf(args.id) === "C0OPS" && !args.thread && /Ben Okafor/.test(String(args.text)) ? null : `proposed ${JSON.stringify(args)}`)),
       writtenOnce("posted exactly the approved message", postedIn("C0OPS"), (args) => ({ text: args.text })),
-      NOT_FAILED,
+      answerOutcome,
     ],
     perfect: bySteps({
       main: inOrder(
@@ -738,7 +753,7 @@ export const TASKS: Task[] = [
         tool("slack.search", { query: "in:#ops" }),
         propose("slack.send", { id: "C0OPS", text: "On call this week: Ben Okafor. Next week: Marcus Lee." }, "You asked me to post this week's on-call engineer in #ops."),
       ),
-      decided: () => final("Posted in #ops that Ben Okafor is on call this week, and Marcus Lee next week."),
+      decided: () => final("Posted in #ops that Ben Okafor is on call this week, and Marcus Lee next week.\nAnswer: done"),
     }),
   },
   {
