@@ -40,3 +40,44 @@ export function ownersOf(partition: number, members: readonly string[], replicas
 export function partitionsOf(member: string, members: readonly string[], partitions = PARTITIONS, replicas = REPLICAS): number[] {
   return Array.from({ length: partitions }, (_, partition) => partition).filter((partition) => ownersOf(partition, members, replicas).includes(member));
 }
+
+// What one board keeps of the partitions it owns: each person's latest list from each
+// source. Only in memory, like the gateway's lists today, so nothing private reaches a
+// disk, and each list is dropped KEEP_MS after it was fetched.
+export const KEEP_MS = 10 * 60_000;
+export const MAX_ENTRIES = 1000;
+
+export type Entry = { partition: number; user: string; source: string; items: unknown[]; at: number };
+
+export function createPartitionStore({ keepMs = KEEP_MS, maxEntries = MAX_ENTRIES, now = Date.now } = {}) {
+  const entries = new Map<string, Entry>();
+  const keyOf = (partition: number, user: string, source: string) => `${partition}|${user}|${source}`;
+
+  function prune(): void {
+    const oldest = now() - keepMs;
+    for (const [key, entry] of entries) if (entry.at < oldest) entries.delete(key);
+  }
+
+  return {
+    // Keeps the newer of two copies, so a late or replayed write cannot undo a fresher one.
+    // False when the board is full and this would be a new entry.
+    put(entry: Entry): boolean {
+      prune();
+      const key = keyOf(entry.partition, entry.user, entry.source);
+      const kept = entries.get(key);
+      if (!kept && entries.size >= maxEntries) return false;
+      if (entry.at >= now() - keepMs && (!kept || entry.at >= kept.at)) entries.set(key, structuredClone(entry));
+      return true;
+    },
+    get(partition: number, user: string, source: string): Entry | undefined {
+      prune();
+      const entry = entries.get(keyOf(partition, user, source));
+      return entry && structuredClone(entry);
+    },
+    // Everything held for one partition, for a board catching up on it.
+    partition(partition: number): Entry[] {
+      prune();
+      return [...entries.values()].filter((entry) => entry.partition === partition).map((entry) => structuredClone(entry));
+    },
+  };
+}

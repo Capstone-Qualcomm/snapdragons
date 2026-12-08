@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ownersOf, partitionOf, partitionsOf, PARTITIONS, REPLICAS, userKey } from "./partition.ts";
+import { createPartitionStore, ownersOf, partitionOf, partitionsOf, PARTITIONS, REPLICAS, userKey } from "./partition.ts";
 
 const four = ["Q-01", "Q-02", "Q-03", "Q-04"];
 const sources = ["jira", "slack", "github", "outlook", "teams"];
@@ -56,4 +56,47 @@ test("a user key is stable for a sid and secret, and does not contain the sid", 
   assert.equal(userKey(sid, "secret"), userKey(sid, "secret"));
   assert.notEqual(userKey(sid, "secret"), userKey(sid, "other"));
   assert.ok(!userKey(sid, "secret").includes(sid.slice(0, 8)));
+});
+
+const user = "b".repeat(32);
+const entry = (at: number, items: unknown[] = ["JIRA-1"]) => ({ partition: 4, user, source: "jira", items, at });
+
+test("a store gives back what was put, and lists it under its partition", () => {
+  const store = createPartitionStore({ now: () => 1000 });
+  assert.equal(store.put(entry(1000)), true);
+  assert.deepEqual(store.get(4, user, "jira"), entry(1000));
+  assert.equal(store.get(4, user, "slack"), undefined);
+  assert.deepEqual(store.partition(4), [entry(1000)]);
+  assert.deepEqual(store.partition(5), []);
+});
+
+test("a store keeps the newer copy when an older one arrives late", () => {
+  const store = createPartitionStore({ now: () => 2000 });
+  store.put(entry(2000, ["new"]));
+  store.put(entry(1500, ["old"]));
+  assert.deepEqual(store.get(4, user, "jira")?.items, ["new"]);
+});
+
+test("a store drops a list once it is older than keepMs", () => {
+  let now = 0;
+  const store = createPartitionStore({ keepMs: 100, now: () => now });
+  store.put(entry(0));
+  now = 101;
+  assert.equal(store.get(4, user, "jira"), undefined);
+  assert.deepEqual(store.partition(4), []);
+});
+
+test("a full store refuses a new list but still takes a newer copy of one it holds", () => {
+  const store = createPartitionStore({ maxEntries: 1, now: () => 10 });
+  assert.equal(store.put(entry(5)), true);
+  assert.equal(store.put({ ...entry(5), source: "slack" }), false);
+  assert.equal(store.put(entry(10, ["fresh"])), true);
+  assert.deepEqual(store.get(4, user, "jira")?.items, ["fresh"]);
+});
+
+test("changing what a store returned does not change what it holds", () => {
+  const store = createPartitionStore({ now: () => 0 });
+  store.put(entry(0));
+  store.get(4, user, "jira")!.items.push("changed");
+  assert.deepEqual(store.get(4, user, "jira")?.items, ["JIRA-1"]);
 });
