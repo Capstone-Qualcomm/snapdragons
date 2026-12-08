@@ -142,10 +142,11 @@ test("jira.issue gives a long issue a part at a time, and passes on Jira's 404",
 
 const YOU = { accountId: "acc-me", displayName: "Alex Kim" };
 
-test("jira.people gives each match's account id, and says who you are", async () => {
-  const result = await run("jira.people", { name: "Sanyam" }, 200, { you: YOU, people: [{ accountId: "acc-s", displayName: "Sanyam Garg", active: true }, { accountId: "acc-o", displayName: "Sanyam O", active: false }] });
+test("jira.people gives each match's account id, and email when Jira shows it, and says who you are", async () => {
+  const people = [{ accountId: "acc-s", displayName: "Sanyam Garg", email: "sanyam@x.test", active: true }, { accountId: "acc-s2", displayName: "Sanyam Garg", active: true }, { accountId: "acc-o", displayName: "Sanyam O", active: false }];
+  const result = await run("jira.people", { name: "Sanyam" }, 200, { you: YOU, people });
   assert.deepEqual(result.asked, [{ path: "/api/jira/people?query=Sanyam" }]);
-  assert.equal(result.text, 'You are Alex Kim (accountId acc-me).\n2 Jira people matching "Sanyam":\nacc-s | Sanyam Garg\nacc-o | Sanyam O (inactive)');
+  assert.equal(result.text, 'You are Alex Kim (accountId acc-me).\n3 Jira people matching "Sanyam":\nacc-s | Sanyam Garg | sanyam@x.test\nacc-s2 | Sanyam Garg\nacc-o | Sanyam O (inactive)');
 });
 
 test("jira.people without a name says only who you are, and says when no one matches", async () => {

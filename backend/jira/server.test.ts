@@ -642,7 +642,7 @@ function peopleAnswer(seen: URL[] = []) {
     if (url.pathname.endsWith("/rest/api/3/user/search")) {
       seen.push(url);
       return Response.json([
-        { accountId: "acc-sanyam", displayName: "Sanyam", active: true, accountType: "atlassian" },
+        { accountId: "acc-sanyam", displayName: "Sanyam", emailAddress: "sanyam@example.com", active: true, accountType: "atlassian" },
         { accountId: "acc-old", displayName: "Sanyam (old)", active: false, accountType: "atlassian" },
         { accountId: "acc-bot", displayName: "Sanyam Bot", active: true, accountType: "app" },
       ]);
@@ -651,7 +651,7 @@ function peopleAnswer(seen: URL[] = []) {
   };
 }
 
-test("finds Jira people by name and says who you are", async () => {
+test("finds Jira people by name, with their email when Jira gives it, and says who you are", async () => {
   const seen: URL[] = [];
   const baseUrl = await startServer({ fetch: createJiraFetch({ answer: peopleAnswer(seen) }) });
   await connectJira(baseUrl);
@@ -664,7 +664,7 @@ test("finds Jira people by name and says who you are", async () => {
   assert.deepEqual(body, {
     you: { accountId: "acc-me", displayName: "Alex" },
     people: [
-      { accountId: "acc-sanyam", displayName: "Sanyam", active: true },
+      { accountId: "acc-sanyam", displayName: "Sanyam", email: "sanyam@example.com", active: true },
       { accountId: "acc-old", displayName: "Sanyam (old)", active: false },
     ],
   });

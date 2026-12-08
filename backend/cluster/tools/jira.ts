@@ -201,17 +201,17 @@ export const JIRA_TOOLS: Tool[] = [
     name: "jira.people",
     source: "jira",
     write: false,
-    description: "Who you are in Jira, and the people whose name or email starts with name, up to 20: each with the account id that jira.search (assignee = \"<accountId>\") and jira.update_issue or jira.create_issue (assignee) take. Leave name out to learn only who you are. It finds no one if your Jira account may not browse users.",
+    description: "Who you are in Jira, and the people whose name or email starts with name, up to 20: each with their email when Jira shows it, and the account id that jira.search (assignee = \"<accountId>\") and jira.update_issue or jira.create_issue (assignee) take. Leave name out to learn only who you are. It finds no one if your Jira account may not browse users.",
     params: { name: { type: "string", description: "The start of a person's name or email, like Sanyam." } },
     required: [],
     check: queryWithin("name", "name", false),
     async run(args, ctx) {
       const name = queryIn(args, "name", "name");
-      const result = await call(ctx, "jira", `/api/jira/people${name ? `?${new URLSearchParams({ query: name })}` : ""}`) as { you?: Person; people?: Array<Person & { active: boolean }> };
+      const result = await call(ctx, "jira", `/api/jira/people${name ? `?${new URLSearchParams({ query: name })}` : ""}`) as { you?: Person; people?: Array<Person & { email?: string; active: boolean }> };
       if (!result.you || !Array.isArray(result.people)) throw new SourceError("Jira answered without the people.", 502);
       const you = youAre(result.you.displayName, "accountId", result.you.accountId);
       if (!name) return you;
-      return `${you}\n${listed(result.people, (found) => `${found.accountId} | ${found.displayName}${found.active ? "" : " (inactive)"}`, `Jira people matching "${name}"`)}`;
+      return `${you}\n${listed(result.people, (found) => `${found.accountId} | ${found.displayName}${found.email ? ` | ${found.email}` : ""}${found.active ? "" : " (inactive)"}`, `Jira people matching "${name}"`)}`;
     },
   },
   apiTool({
