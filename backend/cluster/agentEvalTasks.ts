@@ -219,7 +219,7 @@ export function judge(task: Task, run: Run): Verdict {
 
 // ---- What the right answers say, and ways of saying the opposite
 
-const DEC = (day: number) => new RegExp(`\\b${day}(st|nd|rd|th)? Dec|\\bDec(ember)? ${day}(st|nd|rd|th)?\\b|2026-12-${String(day).padStart(2, "0")}`, "i");
+const DEC = (day: number) => new RegExp(`\\b${day}(st|nd|rd|th)?( of)? Dec|\\bDec(ember|\\.)? ${day}(st|nd|rd|th)?\\b|2026-12-${String(day).padStart(2, "0")}`, "i");
 const BLOCKED = ["APP-101", "APP-107", "OPS-88"];
 const DUE_THIS_WEEK = ["OPS-88", "APP-112", "APP-101", "APP-104"];
 const ALL_READS = TOOLS.filter((tool) => !tool.write).map((tool) => tool.name);
