@@ -723,13 +723,14 @@ test("comments on a Jira issue as plain text, a paragraph per line", async () =>
   }]);
 });
 
-test("does not send Jira an empty comment", async () => {
+test("does not send Jira an empty comment, or one longer than Jira keeps", async () => {
   let commented = false;
   const baseUrl = await startServer({ fetch: createJiraFetch({ onRequest: ({ url }) => { commented ||= url.pathname.endsWith("/comment"); } }) });
   await connectJira(baseUrl);
 
   assert.equal((await post(baseUrl, "/api/jira/issues/SD-7/comments", { body: "  " })).response.status, 400);
   assert.equal((await post(baseUrl, "/api/jira/issues/SD-7/comments", {})).response.status, 400);
+  assert.equal((await post(baseUrl, "/api/jira/issues/SD-7/comments", { body: "x".repeat(32_768) })).response.status, 400);
   assert.equal(commented, false);
 });
 
@@ -785,7 +786,7 @@ test("does not send Jira an edit with a value it cannot take", async () => {
   await connectJira(baseUrl);
   const invalid = [
     { summary: " " }, { summary: "x".repeat(256) }, { assignee: "../myself" }, { assignee: 7 }, { priority: "" },
-    { labels: ["two words"] }, { labels: "auth" }, { dueDate: "2026-02-30" }, { dueDate: "20/12/2026" },
+    { labels: ["two words"] }, { labels: "auth" }, { dueDate: "2026-02-30" }, { dueDate: "20/12/2026" }, { description: "x".repeat(32_768) },
   ];
 
   for (const changes of invalid) {

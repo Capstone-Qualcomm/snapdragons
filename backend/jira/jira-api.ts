@@ -23,6 +23,8 @@ const readable: ApiRule = (path, query) => {
 };
 
 const ISSUE_KEY = /^[A-Za-z][A-Za-z0-9_]{1,19}-\d{1,9}$/;
+// The most text Jira Cloud keeps in a description or a comment.
+const TEXT_MAX = 32_767;
 
 // The path of one issue, or of something under it. The key is checked first, so nothing a caller
 // passes can point the request at a different path.
@@ -425,7 +427,7 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
     if (Object.hasOwn(changes, "labels")) fields.labels = labelsField(changes.labels);
     if (Object.hasOwn(changes, "dueDate")) fields.duedate = changes.dueDate === null ? null : dueDateField(changes.dueDate);
     if (Object.hasOwn(changes, "description")) {
-      if (typeof changes.description !== "string") throw new InputError("Description must be text.");
+      if (typeof changes.description !== "string" || changes.description.length > TEXT_MAX) throw new InputError("Description must be text of 32,767 characters or fewer.");
       fields.description = descriptionDocument(changes.description);
     }
     if (Object.hasOwn(changes, "storyPointEstimate")) Object.assign(fields, await storyPointsField(changes.storyPointEstimate));
@@ -455,6 +457,7 @@ export function createJiraApi({ jiraConnection, fetchImpl, getAccessToken }: Jir
   async function addComment(issueKey: string, body: unknown): Promise<Failure | { id: string; url: string }> {
     const path = issuePath(issueKey, "/comment");
     if (typeof body !== "string" || !body.trim()) throw new InputError("A comment needs some text.");
+    if (body.length > TEXT_MAX) throw new InputError("A comment must be 32,767 characters or fewer.");
     const response = await jiraRequest(path, { method: "POST", body: JSON.stringify({ body: descriptionDocument(body) }) });
     if (!response.ok) return failure(response);
     const result = await response.json() as { id?: unknown };

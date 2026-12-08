@@ -35,6 +35,8 @@ type JiraIssueDetail = JiraIssue & {
 };
 
 const KEY_OR_URL = "An issue key like APP-12, or the issue's link.";
+// The most text Jira Cloud keeps in a description or a comment; anything longer it refuses.
+const JIRA_TEXT = 32_767;
 
 // The fields jira.update_issue sets in one call, in the order its outcome names them.
 const FIELDS = ["summary", "assignee", "priority", "labels", "dueDate", "description", "storyPointEstimate"];
@@ -223,11 +225,11 @@ export const JIRA_TOOLS: Tool[] = [
       priority: { type: "string", description: "A priority by name, as the site names them, like High or Low." },
       labels: { type: "strings", description: "The labels, each one word with no spaces. They replace all the issue's labels; an empty list removes them all." },
       dueDate: { type: "string", description: "The due date as YYYY-MM-DD, or null to remove it.", nullable: true },
-      description: { type: "string", description: "The new description as plain text, a paragraph per line. It replaces the whole old one, whose mentions and formatting are lost; links stay only as URLs written out." },
+      description: { type: "string", description: "The new description as plain text, a paragraph per line, up to 32,767 characters. It replaces the whole old one, whose mentions and formatting are lost; links stay only as URLs written out." },
       storyPointEstimate: { type: "number", description: "Story points, or null to remove the estimate.", enum: STORY_POINTS.map(String), nullable: true },
     },
     required: ["key"],
-    check: (args) => textWithin("description", { blank: true })(args) ?? fieldsProblem(args),
+    check: (args) => textWithin("description", { max: JIRA_TEXT, blank: true })(args) ?? fieldsProblem(args),
     async run(args, ctx) {
       const { key, site } = issueKey(args.key);
       if (args.transitionId !== undefined && !/^\d{1,10}$/.test(String(args.transitionId))) throw new Error("transitionId must be a transition id from jira.transitions.");
@@ -291,10 +293,10 @@ export const JIRA_TOOLS: Tool[] = [
     description: "Comment on a Jira issue, as plain text; each line becomes a paragraph.",
     params: {
       key: { type: "string", description: KEY_OR_URL },
-      body: { type: "string", description: "The comment, as plain text." },
+      body: { type: "string", description: "The comment, as plain text, up to 32,767 characters." },
     },
     required: ["key", "body"],
-    check: textWithin("body"),
+    check: textWithin("body", { max: JIRA_TEXT }),
     async run(args, ctx) {
       const { key, site } = issueKey(args.key);
       const posted = await send(ctx, "jira", `/api/jira/issues/${key}/comments${site}`, { body: args.body }, `Whether the comment was posted on ${key} is unknown`);

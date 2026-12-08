@@ -788,7 +788,8 @@ test("a write whose values Jira or the source would refuse, as the Assistant's p
   const cases: Array<[string, Record<string, Json>, RegExp]> = [
     ["jira.update_issue", { key: "APP-12", storyPointEstimate: 4 }, /storyPointEstimate must be one of: 1, 2, 3, 5, 8, 13, 21/],
     ["jira.update_issue", { key: "APP-12", storyPointEstimate: 0 }, /storyPointEstimate must be one of/],
-    ["jira.update_issue", { key: "APP-12", description: long(65_537) }, /description must be at most 65,536 characters/],
+    ["jira.update_issue", { key: "APP-12", description: long(32_768) }, /description must be at most 32,767 characters/],
+    ["jira.comment", { key: "APP-12", body: long(32_768) }, /body must be at most 32,767 characters/],
     ["jira.create_issue", { ...ticket, projectKey: "1APP" }, /projectKey must be a Jira project key/],
     ["jira.create_issue", { ...ticket, projectKey: "A" }, /projectKey must be a Jira project key/],
     ["jira.create_issue", { ...ticket, summary: "   " }, /summary must be 1 to 255 characters/],
@@ -808,10 +809,10 @@ test("a write whose values Jira or the source would refuse, as the Assistant's p
   }
   assert.deepEqual(source.seen, []);
   // At the limits, each is sent.
-  for (const [name, args] of [["jira.update_issue", { key: "APP-12", storyPointEstimate: 21 }], ["jira.create_issue", { ...ticket, summary: long(255), description: long(20_000), issueType: long(50) }]] as const) {
+  for (const [name, args] of [["jira.update_issue", { key: "APP-12", storyPointEstimate: 21 }], ["jira.create_issue", { ...ticket, summary: long(255), description: long(20_000), issueType: long(50) }], ["jira.update_issue", { key: "APP-12", description: long(32_767) }], ["jira.comment", { key: "APP-12", body: long(32_767) }]] as const) {
     assert.equal((await runTool(name, args, source.ctx)).ok, true, name);
   }
-  assert.equal(source.seen.length, 2);
+  assert.equal(source.seen.length, 4);
 });
 
 test("a board refuses story points off Jira's scale before proposing them, from the tool's own declaration", () => {
