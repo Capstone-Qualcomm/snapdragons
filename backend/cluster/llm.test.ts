@@ -6,7 +6,7 @@ import type { IncomingHttpHeaders, Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, test } from "node:test";
+import { afterEach, beforeEach, test } from "node:test";
 import { complete } from "./llm.ts";
 import { createClusterServer } from "./server.ts";
 
@@ -58,10 +58,17 @@ async function gcp({ expiresIn = 3599, tokenStatus = 200, reply = "hello" } = {}
   return { calls, key, tokenUri };
 }
 
+const MODEL_SETTINGS = ["GCP_AI_ENDPOINT", "GCP_AI_KEY", "GCP_AI_MODEL", "GCP_AI_ARMOR", "AI_ENDPOINT", "AI_KEY", "AI_MODEL", "SERVICES_URL"];
+
+// Each test starts with no model set, whatever the developer's shell exports, and sets what it needs.
+beforeEach(() => {
+  for (const name of MODEL_SETTINGS) delete process.env[name];
+});
+
 afterEach(() => {
   for (const server of servers) server.close();
   servers.clear();
-  for (const name of ["GCP_AI_ENDPOINT", "GCP_AI_KEY", "GCP_AI_MODEL", "GCP_AI_ARMOR", "AI_ENDPOINT", "AI_KEY", "AI_MODEL"]) {
+  for (const name of MODEL_SETTINGS) {
     if (saved[name] === undefined) delete process.env[name];
     else process.env[name] = saved[name];
   }
