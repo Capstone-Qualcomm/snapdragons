@@ -101,7 +101,7 @@ The gateway can call any server that speaks OpenAI's chat completions (`POST <en
 - `AI_MODEL`: the model name the server expects.
 - `AI_KEY`: optional, sent as `Authorization: Bearer <key>`. Leave it out for a server with no key.
 
-When `AI_ENDPOINT` and `AI_MODEL` are set they win over the `GCP_AI_*` model, so you don't have to delete the team's settings to try yours. Boards need nothing new: they still ask the gateway's `/llm`.
+When `AI_ENDPOINT` and `AI_MODEL` are set they win over the `GCP_AI_*` model, so you don't have to delete the team's settings to try yours. `AI_ENDPOINT` without `AI_MODEL` fails every model call with a message saying so, rather than quietly using GCP; `AI_MODEL` alone changes nothing. Boards need nothing new: they still ask the gateway's `/llm`.
 
 Model Armor still applies if `GCP_AI_ARMOR` is set. It only accepts a Google token, so it is called with the service account in `GCP_AI_KEY`; with `GCP_AI_ARMOR` set and no `GCP_AI_KEY`, every model call fails rather than going out unchecked. Leave `GCP_AI_ARMOR` unset to run your own model without the checks.
 

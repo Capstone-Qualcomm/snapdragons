@@ -232,6 +232,28 @@ test("your own model wins over the GCP settings, which are then never asked for 
   assert.deepEqual([google.calls.tokens, google.calls.models.length], [0, 0]);
 });
 
+test("AI_ENDPOINT without AI_MODEL fails and says so, rather than sending the prompt to GCP", async () => {
+  const google = await gcp();
+  const calls = await openai();
+  delete process.env.AI_MODEL;
+  const reason = "AI_ENDPOINT is set, but AI_MODEL is not. Set AI_MODEL to the name your server expects, or remove AI_ENDPOINT to use the GCP_AI_* model.";
+  await assert.rejects(ask(), (error: Error) => error.message === reason);
+
+  // A board asking the gateway gets the same reason.
+  const { server, servicesServer } = createClusterServer({ port: 0 });
+  servers.add(server);
+  const response = await fetch(`${await listen(servicesServer)}/llm`, { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) });
+  assert.deepEqual(await response.json(), { error: reason });
+  assert.deepEqual([google.calls.tokens, google.calls.models.length, calls.length], [0, 0, 0]);
+});
+
+test("AI_MODEL without AI_ENDPOINT points nowhere new, so the GCP model answers", async () => {
+  const google = await gcp();
+  process.env.AI_MODEL = "small-open-model";
+  assert.equal(await ask(), "hello");
+  assert.equal(google.calls.models[0].model, "test-model");
+});
+
 test("Model Armor still checks the prompt and reply for your own model, signed with GCP_AI_KEY's token rather than your key", async () => {
   await gcp();
   const checks = await armor();

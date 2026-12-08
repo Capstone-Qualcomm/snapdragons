@@ -82,9 +82,11 @@ async function screen(kind: "UserPrompt" | "ModelResponse", text: string, signal
 // The model this process calls itself, or null if it has none. Any server that speaks OpenAI's chat completions
 // (AI_ENDPOINT and AI_MODEL, with AI_KEY sent as a Bearer token if the server wants one) wins over the team's
 // model on GCP (GCP_AI_ENDPOINT, GCP_AI_KEY and GCP_AI_MODEL) when both are set, so trying your own model
-// doesn't mean deleting the team's settings.
+// doesn't mean deleting the team's settings. AI_ENDPOINT without AI_MODEL is an error, not GCP, so prompts meant
+// for your own server never go to GCP unnoticed; AI_MODEL alone points nowhere, so GCP is still used.
 export function configuredModel(): { endpoint: string; model: string; authorization: () => Promise<string | undefined> } | null {
   const env = process.env;
+  if (env.AI_ENDPOINT && !env.AI_MODEL) throw new Error("AI_ENDPOINT is set, but AI_MODEL is not. Set AI_MODEL to the name your server expects, or remove AI_ENDPOINT to use the GCP_AI_* model.");
   if (env.AI_ENDPOINT && env.AI_MODEL) return { endpoint: env.AI_ENDPOINT, model: env.AI_MODEL, authorization: async () => env.AI_KEY && `Bearer ${env.AI_KEY}` };
   if (env.GCP_AI_ENDPOINT && env.GCP_AI_KEY && env.GCP_AI_MODEL) {
     const key = env.GCP_AI_KEY;
