@@ -92,12 +92,13 @@ const denied = {
 };
 
 // ownWords: Graph's refusal of a read is passed on in Graph's own words, not as a missing message or
-// a missing mail permission, for a path the agent named.
-type RequestOptions = { method?: string; json?: unknown; prefer?: string; ownWords?: boolean };
+// a missing mail permission, for a path the agent named. missing: what a 404 says, when it is not
+// the message that is missing.
+type RequestOptions = { method?: string; json?: unknown; prefer?: string; ownWords?: boolean; missing?: string };
 
 export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fetch, getAccessToken }: OutlookApiOptions) {
   // Every call to Graph. what finishes "Outlook could not …" when it fails.
-  async function graph(target: string | URL, what: string, access: keyof typeof denied, { method = "GET", json, prefer, ownWords = false }: RequestOptions = {}): Promise<Response> {
+  async function graph(target: string | URL, what: string, access: keyof typeof denied, { method = "GET", json, prefer, ownWords = false, missing = "This Outlook message could not be found. Refresh the list and try again." }: RequestOptions = {}): Promise<Response> {
     if (!outlookConnection.connected) throw new OutlookError("Outlook is not connected. Connect Outlook.", 401);
     if (!outlookConnection.enabled) throw new OutlookError("Outlook is turned off. Turn it on.", 403);
     const url = new URL(target, graphOrigin);
@@ -120,7 +121,7 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     if (response.ok) return response;
     if (response.status === 401) throw new OutlookError("Outlook authorization expired. Reconnect Outlook.", 401);
     if (response.status === 403 && !ownWords) throw new OutlookError(denied[access], 403);
-    if (response.status === 404 && !ownWords) throw new OutlookError("This Outlook message could not be found. Refresh the list and try again.", 404);
+    if (response.status === 404 && !ownWords) throw new OutlookError(missing, 404);
     if (response.status < 500) {
       const said = await graphError(response);
       throw new OutlookError(said ? `Outlook refused to ${what}: ${said}` : `Outlook refused to ${what} (HTTP ${response.status}).`, response.status);
@@ -129,8 +130,8 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
   }
 
   // One page of messages, and whether Graph has more after it.
-  async function page(url: string, what: string, prefer?: string): Promise<{ items: GraphMessage[]; next: string | null }> {
-    const result = await (await graph(url, what, "read", { prefer })).json() as { value?: unknown; "@odata.nextLink"?: unknown };
+  async function page(url: string, what: string, { prefer, missing }: { prefer?: string; missing?: string } = {}): Promise<{ items: GraphMessage[]; next: string | null }> {
+    const result = await (await graph(url, what, "read", { prefer, missing })).json() as { value?: unknown; "@odata.nextLink"?: unknown };
     if (!Array.isArray(result.value)) throw new OutlookError("Microsoft Graph returned an unexpected message list.", 502);
     return { items: result.value.filter(isMessage), next: typeof result["@odata.nextLink"] === "string" ? result["@odata.nextLink"] : null };
   }
@@ -140,7 +141,7 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     const items: GraphMessage[] = [];
     let next: string | null = first.toString();
     while (next) {
-      const found = await page(next, what, prefer);
+      const found = await page(next, what, { prefer });
       items.push(...found.items);
       next = found.next;
     }
@@ -148,8 +149,8 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
   }
 
   // The first page only, and whether there were more: Graph gives a next link when there are.
-  async function firstPage(first: URL, what: string): Promise<{ messages: OutlookMessage[]; more: boolean }> {
-    const found = await page(first.toString(), what);
+  async function firstPage(first: URL, what: string, missing?: string): Promise<{ messages: OutlookMessage[]; more: boolean }> {
+    const found = await page(first.toString(), what, { missing });
     return { messages: found.items.map(toMessage), more: found.next !== null };
   }
 
@@ -182,7 +183,7 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     first.searchParams.set("$select", summaryFields);
     first.searchParams.set("$orderby", "receivedDateTime desc");
     first.searchParams.set("$top", String(pageSize));
-    return firstPage(first, "list this folder");
+    return firstPage(first, "list this folder", "This Outlook folder could not be found in this mailbox.");
   }
 
   async function getConversation(messageId: string): Promise<OutlookThreadMessage[]> {
@@ -247,7 +248,11 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
 
   // A moved message gets a new id in its new folder, so the new id and link are returned, with its subject.
   async function moveMessage(messageId: string, folder: MoveFolder): Promise<{ id: string; url: string; subject: string }> {
-    const response = await graph(`/v1.0/me/messages/${messagePath(messageId)}/move`, "move this message", "change", { method: "POST", json: { destinationId: folder } });
+    const response = await graph(`/v1.0/me/messages/${messagePath(messageId)}/move`, "move this message", "change", {
+      method: "POST",
+      json: { destinationId: folder },
+      missing: "This Outlook message, or the folder to move it to, could not be found. Refresh the list and try again.",
+    });
     const moved = await response.json().catch(() => null) as GraphMessage | null;
     return {
       id: typeof moved?.id === "string" ? moved.id : "",

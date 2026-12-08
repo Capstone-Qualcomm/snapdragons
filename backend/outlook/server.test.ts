@@ -305,6 +305,17 @@ test("refuses a folder it does not list and a date it cannot read", async () => 
   assert.equal(calls.length, before);
 });
 
+test("says a missing folder is missing, not the message", async () => {
+  const { fetchImpl } = fakeMicrosoft((call) => call.path === "/v1.0/me/mailFolders/archive/messages" || call.path === "/v1.0/me/messages/m1/move" ? new Response(null, { status: 404 }) : undefined);
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+
+  const list = await fetch(base + "/api/outlook/folders/archive/messages");
+  assert.deepEqual([list.status, (await list.json()).error], [404, "This Outlook folder could not be found in this mailbox."]);
+  const move = await post(base, "/api/outlook/messages/m1/move", { folder: "archive" });
+  assert.deepEqual([move.status, (await move.json()).error], [404, "This Outlook message, or the folder to move it to, could not be found. Refresh the list and try again."]);
+});
+
 test("reads a conversation with its recipients and attachment names, oldest first", async () => {
   const { fetchImpl, calls } = fakeMicrosoft((call) => {
     if (call.path === "/v1.0/me/messages/m2") return Response.json({ conversationId: "c'1" });
