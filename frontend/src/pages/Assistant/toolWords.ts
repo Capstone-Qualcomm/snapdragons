@@ -122,6 +122,16 @@ export const CLEARED: Record<string, Record<string, string>> = {
   "jira.update_issue": { assignee: "Nobody: it will be unassigned", dueDate: "The due date will be removed", storyPointEstimate: "The estimate will be removed" },
 };
 
+// Empty text is sent on purpose to empty a field, so the card says what that does rather than showing
+// nothing. These are every argument a change lets be blank.
+export const EMPTIED: Record<string, Record<string, string>> = {
+  "jira.update_issue": { description: "The description will be removed" },
+  "github.update_issue": { body: "The description will be removed" },
+  "github.create_issue": { body: "None: the issue will have no description" },
+  "outlook.forward": { comment: "None: nothing goes above the forwarded email" },
+  "notion.create_page": { text: "None: the page will be empty" },
+};
+
 // What a value means for an argument where the value alone does not say it: a yes or no, a choice, or
 // an empty list. Keyed by the value as text: "true", "closed", "[]".
 const ALL_REMOVED = "None: all will be removed";
@@ -136,10 +146,11 @@ const MEANS: Record<string, Record<string, Record<string, string>>> = {
   "notion.create_page": { parentKind: { page: "Page", database: "Database, as a new row" } },
 };
 
-// An argument as the approval card shows it: text as written, null as what it removes, a value with a
-// meaning above as that meaning, a list one item per line, a yes or no in words, anything else as JSON.
+// An argument as the approval card shows it: text as written, null or empty text as what it removes, a
+// value with a meaning above as that meaning, a list one item per line, a yes or no in words, anything else as JSON.
 export function valueWords(tool: string, arg: string, value: Json): string {
   if (value === null) return CLEARED[tool]?.[arg] ?? "Nothing: it will be cleared";
+  if (typeof value === "string" && !value.trim()) return EMPTIED[tool]?.[arg] ?? "Nothing: it will be left empty";
   const meant = MEANS[tool]?.[arg]?.[typeof value === "string" ? value : JSON.stringify(value)];
   if (meant) return meant;
   if (typeof value === "string") return value;

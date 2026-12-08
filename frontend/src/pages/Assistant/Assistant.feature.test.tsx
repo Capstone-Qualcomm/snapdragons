@@ -776,6 +776,18 @@ describe("Assistant: agent jobs", () => {
     expect(within(card).queryByText("null")).toBeNull();
   });
 
+  it.each([
+    ["jira.update_issue", "Change a Jira issue", { key: "APP-12", description: "" }, "The description will be removed"],
+    ["github.update_issue", "Change a GitHub issue or pull request", { repository: "https://github.com/team/app/issues/15", body: "" }, "The description will be removed"],
+  ])("says what emptying text in %s removes rather than showing nothing", async (tool, title, args, words) => {
+    state = waitingState();
+    detail = waitingDetail(proposal({ tool, args }));
+    open();
+    const card = await screen.findByRole("region", { name: title });
+    const fields = within(card).getByLabelText("What will be sent");
+    expect([...fields.querySelectorAll("dd")].map((dd) => dd.textContent)[1]).toBe(words);
+  });
+
   it("rejects a proposal", async () => {
     state = waitingState();
     detail = waitingDetail();

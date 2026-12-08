@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TOOLS } from "../backend/cluster/agentTools.ts";
-import { ARG_WORDS, CLEARED, TOOL_WORDS } from "../frontend/src/pages/Assistant/toolWords.ts";
+import { ARG_WORDS, CLEARED, EMPTIED, TOOL_WORDS } from "../frontend/src/pages/Assistant/toolWords.ts";
 
 // The Assistant page shows the agent's tools in words. A tool added to the backend without words here
 // would show its raw name to the person, so these fail and say what to add to toolWords.ts.
@@ -27,4 +27,9 @@ test("every argument of every change has a label on the approval card", () => {
 test("every argument that takes null says what null removes", () => {
   const without = TOOLS.flatMap((tool) => Object.entries(tool.params).filter(([arg, param]) => param.nullable && !CLEARED[tool.name]?.[arg]).map(([arg]) => `${tool.name} ${arg}`));
   assert.deepEqual(without, [], missing("Say what null means for these arguments in CLEARED", without));
+});
+
+test("the words for emptied text are for arguments a change still takes", () => {
+  const stale = Object.entries(EMPTIED).flatMap(([name, args]) => Object.keys(args).filter((arg) => !TOOLS.find((tool) => tool.name === name && tool.write)?.params[arg]).map((arg) => `${name} ${arg}`));
+  assert.deepEqual(stale, [], missing("Remove these arguments from EMPTIED", stale));
 });
