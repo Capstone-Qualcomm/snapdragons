@@ -235,9 +235,9 @@ const ANA_RUIZ_ASKED = /Ana Ruiz[^\n]*review the new onboarding screens/;
 
 // Whether a tool's key argument names this issue, as its key or its link.
 const isKey = (value: Json | undefined, key: string) => value === key || String(value).endsWith(`/browse/${key}`);
-// The Slack conversation an id or link names: a conversation, or the conversation of a message.
 // The Launch checklist's rows and their status.
 const CHECKLIST = [["Write the release notes", "In progress"], ["Update the App Store screenshots", "Not started"], ["Run the regression suite", "Done"], ["Translate the store listing", "Not started"], ["Mark the release as done in Jira", "Not started"], ["Book the launch retro", "Done"]];
+// The Slack conversation an id or link names: a conversation, or the conversation of a message.
 const conversationOf = (value: Json | undefined) => String(value).match(/\/archives\/([A-Z0-9]+)/)?.[1] ?? String(value).split(":")[0];
 // The routes slack.send posts to in one conversation, whichever id it was given: the conversation's,
 // a message's in it, or a link to either.

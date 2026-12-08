@@ -632,7 +632,7 @@ export function createWorld({ notConnected = [], disconnected = [], failWrites =
   };
   // Each app as the gateway's connection check finds it when the job starts.
   const about: AppState[] = SOURCES.map((source) => (notConnected.includes(source) ? { app: TITLES[source], state: "not connected" } : { app: TITLES[source], state: "on", as: WHO[source] }));
-  return { fetchSource, calls, about, connected: (source: string) => !notConnected.includes(source), writes: () => calls.filter((call) => call.method === "POST") };
+  return { fetchSource, about, connected: (source: string) => !notConnected.includes(source), writes: () => calls.filter((call) => call.method === "POST") };
 }
 
 export type World = ReturnType<typeof createWorld>;
@@ -667,7 +667,6 @@ export const KNOWN_IDS: ReadonlySet<string> = new Set([
 export const IDS = {
   anaDm: slackId("D0ANACOSTA", "2026-12-08T08:10:00Z"),
   anaRuiz: slackId("C0DESIGN", "2026-12-07T15:00:00Z"),
-  benOps: slackId("C0BACKEND", "2026-12-07T11:00:00Z"),
   general: slackId("C0GENERAL", "2026-12-07T09:00:00Z"),
   opsMention: slackId("C0OPS", "2026-12-05T09:05:00Z"),
   releasePlan: PAGES[0].id,
@@ -679,7 +678,6 @@ export const IDS = {
   digestMail: "AAMkINJ1=",
   penTestMail: "AAMkPEN1=",
   samChat: "19:dm-sam@thread.v2",
-  me: ME.accountId,
   marcusLee: personNamed("Marcus Lee").accountId,
   marcusLindqvist: personNamed("Marcus Lindqvist").accountId,
 };
