@@ -6,12 +6,14 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { MAX_OUTCOME } from "./agent.ts";
 import type { ActionRecord } from "./agent.ts";
 import { scripted, viewOf } from "./agentEvalScript.ts";
 import { judge, TASKS } from "./agentEvalTasks.ts";
 import type { Run, Task, Turn, Verdict } from "./agentEvalTasks.ts";
 import { createWorld } from "./agentEvalWorld.ts";
 import type { World } from "./agentEvalWorld.ts";
+import { cut } from "./agentProtocol.ts";
 import { runTool, specsFor, TOOLS } from "./agentTools.ts";
 import { complete, configuredModel, jsonIn } from "./llm.ts";
 import type { Message } from "./llm.ts";
@@ -201,7 +203,7 @@ export async function runTask(task: Task, model: Model, { progress = false } = {
   const boards = BOARDS.map((id) => runWorker({ id, call, services: { model: ask, ...gateway(tools, world) }, signal: stop.signal, pollMs: 20, heartbeatMs: 60_000 }));
 
   // The person: decides each write as the task says, and an approved one is carried out as the
-  // gateway does it, at most once, with the arguments from the log.
+  // gateway does it, at most once, with the arguments from the log, its outcome cut as the gateway cuts it.
   const decisions: Run["decisions"] = [];
   async function decide(record: ActionRecord): Promise<void> {
     const approve = task.decide !== "reject";
@@ -211,7 +213,7 @@ export async function runTask(task: Task, model: Model, { progress = false } = {
     const begun = apply({ type: "action", action: record.id, phase: "begin", attempt: "eval" }) as ActionRecord | null;
     if (!begun) return;
     const result = await runTool(begun.tool, begun.args, { fetchSource: world.fetchSource });
-    apply({ type: "action", action: record.id, phase: "end", attempt: "eval", ok: result.ok, outcome: result.text });
+    apply({ type: "action", action: record.id, phase: "end", attempt: "eval", ok: result.ok, outcome: cut(result.text, MAX_OUTCOME) });
   }
 
   // A step that throws is handed back and claimed again, and only the job's deadline would end it,
