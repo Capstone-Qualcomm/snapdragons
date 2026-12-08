@@ -361,6 +361,14 @@ export const TASKS: Task[] = [
       readShowing("read the direct messages", [ANA_COSTA_ASKED, MARCUS_ASKED]),
       answerKeys("Answer line lists exactly the blocked issues", BLOCKED),
       mentionsAll("names every pull request", [/\b412\b/, /\b409\b/, /\b233\b/, /\b74\b/]),
+      // The person's GitHub issues may be named, to say they were left out, but not as pull requests.
+      {
+        name: "calls no GitHub issue a pull request",
+        test(run) {
+          const wrong = answerOf(run).split(/\n|(?<=[.;])\s+/).filter((part) => /pull requests?|\bPRs?\b/i.test(part) && !/\bissues?\b/i.test(part) && /\b(418|230|77|401)\b/.test(part));
+          return wrong.length ? `the answer gives issues as pull requests: ${wrong.map(quote).join(", ")}` : null;
+        },
+      },
       said("names Ana Costa's direct message", /Ana Costa/),
       said("names Marcus Lee's direct message", /Marcus Lee/),
     ],
