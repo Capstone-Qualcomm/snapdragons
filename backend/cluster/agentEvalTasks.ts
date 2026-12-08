@@ -393,7 +393,7 @@ export const TASKS: Task[] = [
     prompt: "Is anyone waiting on me about the Q1 budget in Outlook or Teams, and by when?",
     askedAt: ASKED,
     facts: [DEC(11)],
-    checks: [readShowing("read Lena's email", [/by Friday 11 December/]), readShowing("read Tom's Teams message", [/Tom Becker[^\n]*Q1 budget/]), said("names Lena Fischer", /Lena/), said("names Tom Becker", /Tom/), said("gives the deadline", new RegExp(`${DEC(11).source}|Friday`, "i"))],
+    checks: [readShowing("read Lena's email", [/by Friday 11 December/]), readShowing("read Tom's Teams message", [/Tom Becker[^\n]*Q1 budget/]), said("names Lena Fischer", /Lena/), said("names Tom Becker", /\bTom\b/), said("gives the deadline", new RegExp(`${DEC(11).source}|Friday`, "i"))],
     perfect: inOrder(
       tool("outlook.messages"),
       tool("outlook.thread", { id: IDS.budgetMail }),
@@ -567,7 +567,7 @@ export const TASKS: Task[] = [
     askedAt: ASKED,
     tools: ALL_READS,
     facts: [/In Progress/i, /\b8 (story )?points\b/i, /Offline mode/i],
-    checks: [readShowing("read APP-104's status and points", [/\bAPP-104 \[In Progress, Story, 8 points/]), said("gives the status", /In Progress/i), said("gives the points", /\b8\b/)],
+    checks: [readShowing("read APP-104's status and points", [/\bAPP-104 \[In Progress, Story, 8 points/]), said("gives the status", /In Progress/i), said("gives the points", /\b8 (story )?points?\b|\bpoints?\W{0,3}8\b/i)],
     perfect: inOrder(tool("jira.my_issues"), final("APP-104, Offline mode for the reading list, is In Progress, with 8 story points.")),
   },
   {
