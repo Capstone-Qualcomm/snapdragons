@@ -1,4 +1,4 @@
-import { apiAnswer, apiPath } from "../source-server.mts";
+import { apiAnswer, apiPath, mustReconnect } from "../source-server.mts";
 import type { ApiRule } from "../source-server.mts";
 import type { TeamsConnection } from "./teams-auth.ts";
 
@@ -63,7 +63,8 @@ const readable: ApiRule = (path) => {
 const chatIdShape = /^19:[\w.@-]{1,250}$/;
 
 // Why Teams did not do something, with the status a route answers: 400 for input Teams was never
-// sent, Graph's own 4xx when it refused (nothing was done), 502 when it failed or gave no clear answer.
+// sent, Graph's own 4xx when it refused (nothing was done), 424 when the sign-in could not be refreshed
+// (nothing was sent), 502 when it failed or gave no clear answer.
 export class TeamsError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -85,7 +86,14 @@ export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, 
   // is what it gave, under "answer".
   async function graph(url: URL, doing: string, body?: Record<string, unknown>, read?: (response: Response) => Promise<unknown>): Promise<Record<string, unknown>> {
     if (url.origin !== graphOrigin) throw new TeamsError("Microsoft Graph returned an unexpected page URL.", 502);
-    const accessToken = await getAccessToken();
+    let accessToken: string;
+    try {
+      accessToken = await getAccessToken();
+    } catch (error) {
+      // Nothing reached Graph, so this is a refusal (4xx), never a send that may have happened.
+      const message = error instanceof Error ? error.message : "Teams could not refresh the sign-in. Try again.";
+      throw new TeamsError(message, mustReconnect(message, "Teams") ? 401 : 424);
+    }
     let response: Response;
     try {
       response = await fetchImpl(url, body

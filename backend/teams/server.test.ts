@@ -533,6 +533,27 @@ test("answers 401 with the reconnect words when Microsoft refuses to refresh the
   assert.deepEqual(sentToTeams, []);
 });
 
+test("a send whose sign-in could not be refreshed is refused, not reported as maybe sent", async () => {
+  const sentToTeams: string[] = [];
+  const fetchImpl: typeof fetch = async (input, init = {}) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/common/oauth2/v2.0/token") {
+      // Microsoft fails to refresh for a reason that does not mean signing in again.
+      if (new URLSearchParams(String(init.body ?? "")).get("grant_type") === "refresh_token") return Response.json({ error: "temporarily_unavailable" }, { status: 500 });
+      return Response.json({ access_token: "old", refresh_token: "r", expires_in: 0 });
+    }
+    if (url.pathname === "/v1.0/me") return Response.json({ id: "u1", displayName: "Sam Tester", mail: "sam@example.com" });
+    sentToTeams.push(url.pathname);
+    throw new Error(`Unexpected Microsoft request: ${url}`);
+  };
+  const base = await startServer(fetchImpl);
+  await connectTeams(base);
+
+  const write = await fetch(base + `/api/teams/chats/${encodeURIComponent("19:chat@thread.v2")}/messages`, { method: "POST", body: JSON.stringify({ text: "Hi" }) });
+  assert.deepEqual([write.status, (await write.json()).error], [424, "Teams could not refresh the sign-in. Try again."]);
+  assert.deepEqual(sentToTeams, []);
+});
+
 const apiRead = (path: string) => `/api/teams/api?${new URLSearchParams({ path })}`;
 
 test("reads a chat's members from Graph with a GET and passes Graph's JSON back", async () => {
