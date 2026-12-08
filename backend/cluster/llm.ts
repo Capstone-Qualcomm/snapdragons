@@ -1,8 +1,7 @@
 import { createSign } from "node:crypto";
 
-// One chat completion from the team's model on GCP (GCP_AI_MODEL). With GCP_AI_ENDPOINT, GCP_AI_KEY
-// and GCP_AI_MODEL set it calls GCP itself. A board has no key, so it asks the gateway's services
-// (SERVICES_URL), which call GCP for it.
+// One chat completion from the model this process is set up with (see configuredModel). A board has none, so
+// it asks the gateway's services (SERVICES_URL), which call the model for it.
 // With onText, the reply streams in and onText gets all of it so far after each piece.
 export type Message = { role: "system" | "user" | "assistant"; content: string };
 
@@ -60,10 +59,14 @@ function accessToken(key: string): Promise<string> {
 
 // GCP_AI_ARMOR names a Model Armor template, and each prompt and reply must pass it. If it can't answer, the call
 // fails, so a Model Armor outage stops model calls until it's back. Errors never quote the text being checked.
-async function screen(kind: "UserPrompt" | "ModelResponse", text: string, token: string, signal?: AbortSignal): Promise<void> {
+// It applies to whichever model is used. It only takes a Google token, so with your own model it still needs
+// GCP_AI_KEY, and without one every call fails rather than going out unchecked.
+async function screen(kind: "UserPrompt" | "ModelResponse", text: string, signal?: AbortSignal): Promise<void> {
   const armor = process.env.GCP_AI_ARMOR;
   if (!armor) return;
   const what = kind === "UserPrompt" ? "prompt" : "reply";
+  if (!process.env.GCP_AI_KEY) throw new Error(`Model Armor could not check the ${what}: GCP_AI_ARMOR is set, but GCP_AI_KEY is not.`);
+  const token = await accessToken(process.env.GCP_AI_KEY);
   const response = await fetch(`${armor.replace(/\/$/, "")}:sanitize${kind}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -76,12 +79,27 @@ async function screen(kind: "UserPrompt" | "ModelResponse", text: string, token:
   if (state !== "NO_MATCH_FOUND") throw new Error(`Model Armor could not check the ${what}.`);
 }
 
+// The model this process calls itself, or null if it has none. Any server that speaks OpenAI's chat completions
+// (AI_ENDPOINT and AI_MODEL, with AI_KEY sent as a Bearer token if the server wants one) wins over the team's
+// model on GCP (GCP_AI_ENDPOINT, GCP_AI_KEY and GCP_AI_MODEL) when both are set, so trying your own model
+// doesn't mean deleting the team's settings.
+export function configuredModel(): { endpoint: string; model: string; authorization: () => Promise<string | undefined> } | null {
+  const env = process.env;
+  if (env.AI_ENDPOINT && env.AI_MODEL) return { endpoint: env.AI_ENDPOINT, model: env.AI_MODEL, authorization: async () => env.AI_KEY && `Bearer ${env.AI_KEY}` };
+  if (env.GCP_AI_ENDPOINT && env.GCP_AI_KEY && env.GCP_AI_MODEL) {
+    const key = env.GCP_AI_KEY;
+    return { endpoint: env.GCP_AI_ENDPOINT, model: env.GCP_AI_MODEL, authorization: async () => `Bearer ${await accessToken(key)}` };
+  }
+  return null;
+}
+
 export async function complete(messages: Message[], maxTokens = 800, onText?: (text: string) => void, signal?: AbortSignal): Promise<string> {
-  const { GCP_AI_ENDPOINT: endpoint, GCP_AI_KEY: key, GCP_AI_MODEL: model, SERVICES_URL: services } = process.env;
+  const services = process.env.SERVICES_URL;
   const proxy = services && `${services.replace(/\/$/, "")}/llm`;
   const stream = Boolean(onText);
-  if (!(endpoint && key && model)) {
-    if (!proxy) throw new Error("The model is not configured. Set GCP_AI_ENDPOINT, GCP_AI_KEY and GCP_AI_MODEL, or SERVICES_URL on a board.");
+  const setup = configuredModel();
+  if (!setup) {
+    if (!proxy) throw new Error("The model is not configured. Set AI_ENDPOINT and AI_MODEL, or GCP_AI_ENDPOINT, GCP_AI_KEY and GCP_AI_MODEL, or SERVICES_URL on a board.");
     const response = await fetch(proxy, { method: "POST", body: JSON.stringify({ messages, maxTokens, stream }), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000) });
     if (!response.ok) throw new Error(((await response.json().catch(() => ({}))) as { error?: string }).error ?? `The model call failed (HTTP ${response.status}).`);
     if (!stream) return ((await response.json()) as { text?: string }).text ?? "";
@@ -94,20 +112,20 @@ export async function complete(messages: Message[], maxTokens = 800, onText?: (t
     }
     return text;
   }
-  const token = await accessToken(key);
+  const authorization = await setup.authorization();
   // Only what came from outside: the system prompts are ours.
-  await screen("UserPrompt", messages.filter((message) => message.role !== "system").map((message) => message.content).join("\n\n"), token, signal);
-  const response = await fetch(`${endpoint.replace(/\/$/, "")}/chat/completions`, {
+  await screen("UserPrompt", messages.filter((message) => message.role !== "system").map((message) => message.content).join("\n\n"), signal);
+  const response = await fetch(`${setup.endpoint.replace(/\/$/, "")}/chat/completions`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ model, messages, max_tokens: maxTokens, stream }),
+    headers: { ...(authorization && { Authorization: authorization }), "Content-Type": "application/json" },
+    body: JSON.stringify({ model: setup.model, messages, max_tokens: maxTokens, stream }),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
   });
   if (!response.ok) throw new Error(`The model call failed (HTTP ${response.status}).`);
   if (!stream) {
     const result = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
     const reply = result.choices?.[0]?.message?.content ?? "";
-    await screen("ModelResponse", reply, token, signal);
+    await screen("ModelResponse", reply, signal);
     return reply;
   }
   // Server-sent events: one "data: {json}" line per piece, then "data: [DONE]".
@@ -128,7 +146,7 @@ export async function complete(messages: Message[], maxTokens = 800, onText?: (t
     }
   }
   // shortcut: a streamed reply is checked once it has finished, so a blocked one has already been shown. Hold it back if a stream ever shows more than a demo invite.
-  await screen("ModelResponse", text, token, signal);
+  await screen("ModelResponse", text, signal);
   return text;
 }
 

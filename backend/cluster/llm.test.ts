@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import type { Server } from "node:http";
+import type { IncomingHttpHeaders, Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -61,7 +61,7 @@ async function gcp({ expiresIn = 3599, tokenStatus = 200, reply = "hello" } = {}
 afterEach(() => {
   for (const server of servers) server.close();
   servers.clear();
-  for (const name of ["GCP_AI_ENDPOINT", "GCP_AI_KEY", "GCP_AI_MODEL", "GCP_AI_ARMOR"]) {
+  for (const name of ["GCP_AI_ENDPOINT", "GCP_AI_KEY", "GCP_AI_MODEL", "GCP_AI_ARMOR", "AI_ENDPOINT", "AI_KEY", "AI_MODEL"]) {
     if (saved[name] === undefined) delete process.env[name];
     else process.env[name] = saved[name];
   }
@@ -180,6 +180,72 @@ test("a streamed reply flagged at the end fails, and the gateway cuts the board'
   const response = await fetch(`${gateway}/llm`, { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }], stream: true }) });
   assert.equal(response.status, 200);
   await assert.rejects(response.text());
+});
+
+// ---- Your own model: any server that speaks OpenAI's chat completions, like one serving a small open model at home.
+
+async function openai({ key, pieces = ["hel", "lo"] }: { key?: string; pieces?: string[] } = {}) {
+  const calls: Array<{ url?: string; headers: IncomingHttpHeaders; body: Record<string, unknown> }> = [];
+  const server = createServer(async (req, res) => {
+    const body = JSON.parse(await read(req));
+    calls.push({ url: req.url, headers: req.headers, body });
+    if (!body.stream) return void res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: pieces.join("") } }] }));
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    for (const piece of pieces) {
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: piece } }] })}\n\n`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  process.env.AI_ENDPOINT = `${await listen(server)}/v1/`;
+  process.env.AI_MODEL = "small-open-model";
+  if (key) process.env.AI_KEY = key;
+  else delete process.env.AI_KEY;
+  return calls;
+}
+
+test("your own model gets the messages, the model name and its key as a Bearer token, and its reply comes back", async () => {
+  const calls = await openai({ key: "sk-local" });
+  const messages = [{ role: "system" as const, content: "Answer in JSON." }, { role: "user" as const, content: "hi" }];
+  assert.equal(await complete(messages, 50), "hello");
+  assert.equal(calls[0].url, "/v1/chat/completions");
+  assert.equal(calls[0].headers.authorization, "Bearer sk-local");
+  assert.equal(calls[0].headers["content-type"], "application/json");
+  assert.deepEqual(calls[0].body, { model: "small-open-model", messages, max_tokens: 50, stream: false });
+});
+
+test("your own model without a key gets no authorization header, and its streamed reply is shown as it comes", async () => {
+  const calls = await openai();
+  const shown: string[] = [];
+  assert.equal(await complete([{ role: "user", content: "hi" }], 50, (text) => shown.push(text)), "hello");
+  assert.equal(calls[0].headers.authorization, undefined);
+  assert.equal(calls[0].body.stream, true);
+  assert.equal(shown.at(-1), "hello");
+  assert.ok(shown.every((text, index) => index === 0 || text.startsWith(shown[index - 1])), "each piece adds to what was shown");
+});
+
+test("your own model wins over the GCP settings, which are then never asked for a token", async () => {
+  const google = await gcp();
+  const calls = await openai({ key: "sk-local" });
+  assert.equal(await ask(), "hello");
+  assert.equal(calls.length, 1);
+  assert.deepEqual([google.calls.tokens, google.calls.models.length], [0, 0]);
+});
+
+test("Model Armor still checks the prompt and reply for your own model, signed with GCP_AI_KEY's token rather than your key", async () => {
+  await gcp();
+  const checks = await armor();
+  const calls = await openai({ key: "sk-local" });
+  assert.equal(await ask(), "hello");
+  assert.deepEqual(checks.map((check) => [check.url, check.authorization]), [["/v1/templates/test:sanitizeUserPrompt", "Bearer token-1"], ["/v1/templates/test:sanitizeModelResponse", "Bearer token-1"]]);
+  assert.equal(calls[0].headers.authorization, "Bearer sk-local");
+});
+
+test("with Model Armor set but no GCP_AI_KEY to call it with, your own model is not called", async () => {
+  const checks = await armor();
+  const calls = await openai();
+  await assert.rejects(ask(), (error: Error) => error.message === "Model Armor could not check the prompt: GCP_AI_ARMOR is set, but GCP_AI_KEY is not.");
+  assert.deepEqual([checks.length, calls.length], [0, 0]);
 });
 
 // ---- The gateway's routes that ask the model straight away, for a browser that has connected a source.
