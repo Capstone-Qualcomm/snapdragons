@@ -12,7 +12,7 @@ import { capRefOf, MAX_OUTCOME, MAX_TIME_ZONE } from "./agent.ts";
 import { cut } from "./agentProtocol.ts";
 import type { ActionRecord, AgentJob, AppState } from "./agent.ts";
 import { call, fetchAs, listIn, MAX_TEXT, runTool, SourceError, specsFor, STORY_POINTS, ticketProblem, TITLES, TOOLS } from "./agentTools.ts";
-import { complete, jsonFrom } from "./llm.ts";
+import { complete, configuredModel, jsonFrom } from "./llm.ts";
 import type { Message } from "./llm.ts";
 import { fileStorage } from "./node.ts";
 import type { Json } from "./plan.ts";
@@ -1179,8 +1179,8 @@ export function createClusterServer(options: ServerOptions = {}) {
         return send(res, status, body);
       }
       if (req.method !== "POST" || url.pathname !== "/llm") return send(res, 404, { error: "Not found." });
-      // Without a key of its own the gateway would forward the call to itself, over and over.
-      if (!process.env.GCP_AI_ENDPOINT || !process.env.GCP_AI_KEY || !process.env.GCP_AI_MODEL) return send(res, 503, { error: "The model is not configured on the gateway. Set GCP_AI_ENDPOINT, GCP_AI_KEY and GCP_AI_MODEL." });
+      // Without a model of its own the gateway would forward the call to itself, over and over.
+      if (!configuredModel()) return send(res, 503, { error: "The model is not configured on the gateway. Set AI_ENDPOINT and AI_MODEL, or GCP_AI_ENDPOINT, GCP_AI_KEY and GCP_AI_MODEL." });
       const { messages, maxTokens, stream } = (await readBody(req)) as { messages: Message[]; maxTokens?: number; stream?: boolean };
       const tokens = Math.min(Number(maxTokens) || 800, 3000);
       const controller = new AbortController();

@@ -248,6 +248,17 @@ test("with Model Armor set but no GCP_AI_KEY to call it with, your own model is 
   assert.deepEqual([checks.length, calls.length], [0, 0]);
 });
 
+test("a board's call through the gateway's /llm reaches your own model, whole or streamed", async () => {
+  const calls = await openai({ key: "sk-local" });
+  const { server, servicesServer } = createClusterServer({ port: 0 });
+  servers.add(server);
+  const gateway = await listen(servicesServer);
+  const llm = (stream: boolean) => fetch(`${gateway}/llm`, { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }], maxTokens: 40, stream }) });
+  assert.deepEqual(await (await llm(false)).json(), { text: "hello" });
+  assert.equal(await (await llm(true)).text(), "hello");
+  assert.deepEqual(calls.map((call) => [call.headers.authorization, call.body.max_tokens, call.body.stream]), [["Bearer sk-local", 40, false], ["Bearer sk-local", 40, true]]);
+});
+
 // ---- The gateway's routes that ask the model straight away, for a browser that has connected a source.
 
 const MINE = "ab".repeat(32);
