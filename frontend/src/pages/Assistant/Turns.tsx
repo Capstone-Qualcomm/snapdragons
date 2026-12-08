@@ -29,15 +29,20 @@ export function StepTurns({ steps }: { steps: AgentStep[] }) {
 export function TurnList({ turns, label }: { turns: Turn[]; label: string }) {
   return (
     <ol className="turns" aria-label={label}>
-      {turns.map((turn, index) => <TurnRow key={turn.n} turn={turn} tookOver={turn.run > 1 && turns[index - 1]?.run !== turn.run} />)}
+      {turns.map((turn, index) => {
+        // A run is a takeover only when another board had the step before; a board that restarts can be given its own step back.
+        const before = turns.slice(0, index).filter((earlier) => earlier.run !== turn.run).at(-1);
+        const takeover = before !== undefined && before.worker !== turn.worker;
+        return <TurnRow key={turn.n} turn={turn} takeover={takeover} first={turns[index - 1]?.run !== turn.run} />;
+      })}
     </ol>
   );
 }
 
 // One turn in a line, with the board that took it, opening to the model's exact reply and what it was
 // shown in return. Both are text from the model and the person's apps, so they are drawn as text, never
-// as markup or links. A turn from a later run of the step is marked, and the first says the board took over.
-function TurnRow({ turn, tookOver }: { turn: Turn; tookOver: boolean }) {
+// as markup or links. A turn from a run where another board took the step over is marked, and the first says so.
+function TurnRow({ turn, takeover, first }: { turn: Turn; takeover: boolean; first: boolean }) {
   const [open, setOpen] = useState(false);
   const detailId = useId();
   const source = turn.tool ? sourceOf(turn.tool) : null;
@@ -52,7 +57,7 @@ function TurnRow({ turn, tookOver }: { turn: Turn; tookOver: boolean }) {
           <span className="turn-did">{turnWords(turn)}</span>
           {thought && <span className="turn-thought">{thought}</span>}
         </span>
-        <span className={`turn-board${turn.run > 1 ? " is-takeover" : ""}`}>{boardName(turn.worker)}{tookOver && " took over"}</span>
+        <span className={`turn-board${takeover ? " is-takeover" : ""}`}>{boardName(turn.worker)}{takeover && first && " took over"}</span>
         {turn.ok !== undefined && !repair && <span className={`badge ${turn.ok ? "is-ok" : "is-bad"}`}>{turn.ok ? "OK" : "Failed"}</span>}
         <span className="turn-ms num">{duration(turn.ms)}</span>
         <Icon name="chevron" size={14} className={`turn-chevron${open ? " is-open" : ""}`} />

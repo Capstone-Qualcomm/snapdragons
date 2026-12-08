@@ -702,6 +702,17 @@ describe("Assistant: agent jobs", () => {
     expect(rows.map((row) => row.querySelector(".turn-board")?.classList.contains("is-takeover"))).toEqual([false, true, true]);
   });
 
+  it("does not say a board took over a step it picked up again itself", async () => {
+    const again = { turnCount: 3, runs: [run("Q-02", { start: now - 9000, end: now - 6000, outcome: "lost" }), run("Q-02", { start: now - 5000 })] };
+    state = agentCluster([agentJob({ turns: 3 })], [agentStep("T-1", again)]);
+    detail = { job: agentJob({ turns: 3 }), steps: [agentStep("T-1", { ...again, turns: [turn(1), turn(2, { run: 2 }), turn(3, { run: 2 })] })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Show turns (3)" }));
+    const rows = [...within(screen.getByRole("list", { name: "Turns of Work it out" })).getAllByRole("button")];
+    expect(rows.map((row) => row.querySelector(".turn-board")?.textContent)).toEqual(["Board 2", "Board 2", "Board 2"]);
+    expect(rows.map((row) => row.querySelector(".turn-board")?.classList.contains("is-takeover"))).toEqual([false, false, false]);
+  });
+
   it("shows every argument of a proposal as text, and approves it exactly once", async () => {
     state = waitingState();
     detail = waitingDetail();
