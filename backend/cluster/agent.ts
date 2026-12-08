@@ -59,7 +59,7 @@ export const partsPayable = (spare: number) => spare - 1;
 
 // How a step ends. It rides on the step's last turn, so the turn and what follows from it
 // commit together. A failed final is the loop's own word that the step could not do its work
-// (its access ran out, the model could not be reached, or it ran out of turns or of usable replies,
+// (its access ran out, a model call failed, or it ran out of turns or of usable replies,
 // even with something found so far): the job ends with it as its error, and a part's continuation
 // reads it as a part that could not finish.
 export type Yield =

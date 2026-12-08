@@ -180,7 +180,7 @@ function errorKind(error: string): string {
     [/^Ran out of turns/, "step ran out of turns"],
     [/valid next step[^]*\nSo far/, "bad replies, with findings"],
     [/valid next step/, "bad replies"],
-    [/model could not/, "model unreachable"],
+    [/answer from the model/, "model call failed"],
     [/can no longer use your apps/, "access gone"],
     [/could not be listed/, "manifest unreachable"],
     [/more than read and answer/, "rogue: child yield"],
