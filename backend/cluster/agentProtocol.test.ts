@@ -507,7 +507,8 @@ test("the parts' answers a step waited on count against the history budget, and 
   assert.deepEqual(runs(messages.slice(2).map((message) => message.content), "y"), [...Array(5).fill(OLD), ...Array(7).fill(MAX_OBSERVATION)]);
 });
 
-// A made-up write tool with list arguments: no real tool takes one yet.
+// A made-up write tool with every kind of list argument. Real Jira, GitHub and Outlook tools take lists,
+// but none a list that may be null or whose items must be one of a set, so this one has all three.
 const LISTS: ToolSpec[] = [
   { name: "jira.my_issues", source: "jira", write: false, description: "Jira issues.", params: {}, required: [] },
   {
