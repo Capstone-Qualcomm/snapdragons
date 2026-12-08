@@ -179,7 +179,7 @@ export async function runStep(task: ClaimedStep, context: AgentContext, deps: Lo
       const messages = buildMessages(step.context, turns, step.manifest, { lastTurn, about: listed.value.about });
       const asked = await patiently(() => deps.model(messages, signal), step);
       const reply = cut("value" in asked ? asked.value : "", MAX_REPLY);
-      const outcome = "error" in asked ? failed(`The model could not be reached: ${asked.error.message}`) : await outcomeOf(asked.value, step, turns, lastTurn, repairs);
+      const outcome = "error" in asked ? failed(`Could not get an answer from the model: ${asked.error.message}`) : await outcomeOf(asked.value, step, turns, lastTurn, repairs);
       if (!(await take(reply, outcome, startedAt)) || outcome.yield) return;
       repairs = outcome.kind === "repair" ? repairs + 1 : 0;
     }

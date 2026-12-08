@@ -180,13 +180,13 @@ test("a model call that fails for a passing reason is tried again, and one that 
   // 1 + 2 + 4 + 29 × 8 = 239 pauses of backoffMs: about a minute at the default 250 ms.
   assert.ok(Date.now() - startedAt >= 239, `gave up after ${Date.now() - startedAt} ms`);
   assert.deepEqual(lines(down.commits), ["1/1 final → final"]);
-  assert.equal(answerOf(down.commits), "The model could not be reached: The model call failed (HTTP 503).");
+  assert.equal(answerOf(down.commits), "Could not get an answer from the model: The model call failed (HTTP 503).");
   assert.equal(down.commits[0].rec.reply, "", "no reply was made up");
 
   const blocked = fakes([new Error("Model Armor blocked the prompt."), final("never asked")]);
   await runStep(step(), context(), blocked.deps, signal(), { backoffMs: 1 });
   assert.equal(blocked.prompts.length, 1, "a failure that would repeat is not tried again");
-  assert.equal(answerOf(blocked.commits), "The model could not be reached: Model Armor blocked the prompt.");
+  assert.equal(answerOf(blocked.commits), "Could not get an answer from the model: Model Armor blocked the prompt.");
 });
 
 test("a tool that cannot be reached is tried again, then fails that turn only, and the model tries another way", async () => {
@@ -413,7 +413,7 @@ test("only the answers the loop writes because the step failed are marked failed
     return last?.kind === "final" ? [last.answer.split(":")[0], last.failed ?? false] : assert.fail("no final");
   };
   assert.deepEqual(await ending([final("Two issues.")]), ["Two issues.", false]);
-  assert.deepEqual(await ending([new Error("Model Armor blocked the prompt.")]), ["The model could not be reached", true]);
+  assert.deepEqual(await ending([new Error("Model Armor blocked the prompt.")]), ["Could not get an answer from the model", true]);
   assert.deepEqual(await ending(["nope", "nope", "nope"]), ["I could not work out a valid next step", true]);
   assert.deepEqual(await ending([tool("jira.my_issues")], { turnsLeft: 1 }), ["Ran out of turns before finding anything.", true]);
   // What it found still goes to the person, but it is not an answer.

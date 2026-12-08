@@ -984,7 +984,10 @@ export function createClusterServer(options: ServerOptions = {}) {
             { role: "user", content: prompt },
           ], 100);
         } catch (cause) {
-          return send(res, 502, { error: `The Assistant could not reach the model: ${cause instanceof Error ? cause.message : "no answer"}` });
+          // The typed request is the only text Model Armor checks here, so a block is about its wording, not an outage.
+          const reason = cause instanceof Error ? cause.message : "no answer";
+          if (reason === "Model Armor blocked the prompt.") return send(res, 502, { error: "Model Armor blocked this request, so it was not sent to the model. Reword it to go on." });
+          return send(res, 502, { error: `The Assistant could not get an answer from the model: ${reason}` });
         }
         // The agent is the general path, so a reply that names no destination sends the request there
         // rather than failing it. Only a clear "today" goes to Today.

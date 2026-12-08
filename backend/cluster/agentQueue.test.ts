@@ -1017,11 +1017,11 @@ test("an answer the loop marks failed ends the job as an error on the main line,
   q.claim("Q-02");
   q.turn("Q-02", "T-1", 1, { yield: spawn("a", "b") });
   q.claim("Q-02");
-  q.turn("Q-02", "T-2", 1, { yield: { kind: "final", answer: "The model could not be reached: busy.", failed: true } });
+  q.turn("Q-02", "T-2", 1, { yield: { kind: "final", answer: "Could not get an answer from the model: busy.", failed: true } });
   q.claim("Q-02");
   q.turn("Q-02", "T-3", 1, { yield: final("B found it.") });
   const merge = q.claim("Q-02");
-  assert.deepEqual(merge.agent!.children!.map((child) => child.answer), ["Could not finish: The model could not be reached: busy.", "B found it."]);
+  assert.deepEqual(merge.agent!.children!.map((child) => child.answer), ["Could not finish: Could not get an answer from the model: busy.", "B found it."]);
 
   const secret = "The tool slack.thread could not be reached: secret words";
   q.turn("Q-02", "T-4", 1, { yield: { kind: "final", answer: secret, failed: true } });
