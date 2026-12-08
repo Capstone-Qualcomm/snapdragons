@@ -186,7 +186,7 @@ const GITHUB = [
 ].map((item) => ({ id: `github:${item.repository}#${item.number}`, ...item, state: "open", url: `https://github.com/${item.repository}/${item.kind === "pull_request" ? "pull" : "issues"}/${item.number}` }));
 
 // What github.item adds for the items a task reads whole.
-const GITHUB_DETAIL: Record<string, { author: string; body: string; thread?: Array<{ author: string; createdAt: string; body: string }>; reviews?: Array<{ author: string; state: string; body: string; submittedAt: string }> }> = {
+const GITHUB_DETAIL: Record<string, { author: string; body: string; thread?: Array<{ author: string; createdAt: string; body: string }>; reviews?: Array<{ author: string; state: string; body: string; submittedAt: string }>; files?: Array<{ filename: string; status: string; additions: number; deletions: number }> }> = {
   "acme/mobile#409": {
     author: "marcus-lee",
     body: "Keeps the settings screen's state across a rotation. Fixes APP-110.",
@@ -195,14 +195,19 @@ const GITHUB_DETAIL: Record<string, { author: string; body: string; thread?: Arr
       { author: "priya-shah", state: "CHANGES_REQUESTED", body: "Please add a test for landscape on tablets before this goes in.", submittedAt: "2026-12-07T12:00:00Z" },
       { author: "tom-becker", state: "COMMENTED", body: "Works on my phone.", submittedAt: "2026-12-07T10:00:00Z" },
     ],
+    files: [
+      { filename: "app/src/main/java/com/acme/settings/SettingsScreen.kt", status: "modified", additions: 30, deletions: 7 },
+      { filename: "app/src/test/java/com/acme/settings/SettingsRotationTest.kt", status: "added", additions: 12, deletions: 0 },
+    ],
   },
 };
 
 function githubWhole(item: (typeof GITHUB)[number]) {
-  const { author = "tom-becker", body = "", thread = [], reviews = [] } = GITHUB_DETAIL[`${item.repository}#${item.number}`] ?? {};
+  const { author = "tom-becker", body = "", thread = [], reviews = [], files = [] } = GITHUB_DETAIL[`${item.repository}#${item.number}`] ?? {};
   return {
     ...item, draft: false, author, assignees: ["alex-kim"], labels: [], comments: thread.length, body, stateReason: null, milestone: null, createdAt: "2026-11-30T09:00:00Z", closedAt: null, thread,
-    pullRequest: item.kind === "pull_request" ? { merged: false, mergedAt: null, base: "main", head: `fix-${item.number}`, requestedReviewers: [], requestedTeams: [], additions: 42, deletions: 7, changedFiles: 2, reviews, files: [] } : null,
+    pullRequest: item.kind === "pull_request" ? { merged: false, mergedAt: null, base: "main", head: `fix-${item.number}`, requestedReviewers: [], requestedTeams: [], reviews,
+      additions: files.reduce((sum, file) => sum + file.additions, 0), deletions: files.reduce((sum, file) => sum + file.deletions, 0), changedFiles: files.length, files: files.map((file) => ({ ...file, previousFilename: null })) } : null,
   };
 }
 
