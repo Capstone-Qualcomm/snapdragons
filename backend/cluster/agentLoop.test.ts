@@ -281,7 +281,7 @@ test("a step opens the apps it needs, is shown their tools from its next turn, a
   assert.equal(rec.sha, turnSha(rec.reply, rec.observation));
   assert.ok(!prompts[0][1].content.includes("- slack.thread:"), "nothing is open at first");
   assert.match(prompts[1][1].content, /\n- slack\.thread: .*\n {2}- id \(string, required\)/);
-  assert.match(prompts[1][1].content, /\n- Jira: my_issues\.\n/);
+  assert.match(prompts[1][1].content, /\n- Jira: jira\.my_issues\.\n/);
 
   // Another board that takes the step over after the apps turn builds the same prompt from the log.
   const resumed = fakes([final("Ana is waiting.")]);

@@ -170,9 +170,10 @@ function rules(child: boolean): string[] {
   ];
 }
 
-// An app that is not open, in one line: its tools by name, reads and changes apart.
+// An app that is not open, in one line: its tools by their full names, so one copied from the line is
+// a tool the step can call, reads and changes apart.
 function appLine(app: string, tools: ToolSpec[]): string {
-  const named = (write: boolean) => tools.filter((tool) => tool.source === app && tool.write === write).map((tool) => (tool.name.startsWith(`${app}.`) ? tool.name.slice(app.length + 1) : tool.name));
+  const named = (write: boolean) => tools.filter((tool) => tool.source === app && tool.write === write).map((tool) => tool.name);
   const [reads, changes] = [named(false), named(true)];
   return `- ${titleOf(app)}: ${[...(reads.length ? [reads.join(", ")] : []), ...(changes.length ? [`Changes: ${changes.join(", ")}`] : [])].join(". ")}.`;
 }

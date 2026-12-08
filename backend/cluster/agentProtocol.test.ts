@@ -78,7 +78,7 @@ test("a step whose tools come from several apps first sees a line for each app, 
   const brief = buildMessages(context(), [], MANIFEST, { lastTurn: false })[1].content;
   assert.equal(
     toolsSection(brief),
-    '## Tools\nYour tools come from these apps, listed with their tools by name. Open the apps the request needs with "apps" to see their tools in full, with their arguments. Open only what it needs: you may open several at once, or switch later.\n- Jira: my_issues.\n- Slack: thread. Changes: send.\n',
+    '## Tools\nYour tools come from these apps, listed with their tools by name. Open the apps the request needs with "apps" to see their tools in full, with their arguments. Open only what it needs: you may open several at once, or switch later.\n- Jira: jira.my_issues.\n- Slack: slack.thread. Changes: slack.send.\n',
   );
   assert.match(brief, /\n- "apps": .*this replaces the apps you had open\. It takes a turn, like a read\.\n {2}Example: \{"thought":"[^"]+","action":\{"type":"apps","apps":\["jira"\]\}\}/);
   assert.match(brief, /\n- Use only the tools named below, with only the arguments listed for them\.\n/);
@@ -87,12 +87,12 @@ test("a step whose tools come from several apps first sees a line for each app, 
 
   // Opening Slack shows its tools in full and keeps Jira's line, and the examples name Slack's tools first.
   const slack = buildMessages(context(), [opens(1, ["slack"])], MANIFEST, { lastTurn: false })[1].content;
-  assert.match(toolsSection(slack), /^## Tools\nRead tools, used with "tool":\n- slack\.thread: .*\n {2}- id .*\n {2}- limit .*\nWrite tools, used only with "propose":\n- slack\.send: .*\n.*\n.*\nYour other apps, with their tools by name\. To see another app's tools in full, open it with "apps", and name again any of Slack you still need:\n- Jira: my_issues\.\n$/);
+  assert.match(toolsSection(slack), /^## Tools\nRead tools, used with "tool":\n- slack\.thread: .*\n {2}- id .*\n {2}- limit .*\nWrite tools, used only with "propose":\n- slack\.send: .*\n.*\n.*\nYour other apps, with their tools by name\. To see another app's tools in full, open it with "apps", and name again any of Slack you still need:\n- Jira: jira\.my_issues\.\n$/);
   assert.deepEqual(named(slack), ["slack.thread", "slack.thread", "jira.my_issues", "slack.send"]);
 
   // The newest choice stands, and opening every app leaves no app lines.
   const jira = buildMessages(context(), [opens(1, ["slack"]), turn(2, {}), opens(3, ["jira"])], MANIFEST, { lastTurn: false })[1].content;
-  assert.match(toolsSection(jira), /^## Tools\nRead tools, used with "tool":\n- jira\.my_issues: [^]*\n- Slack: thread\. Changes: send\.\n$/);
+  assert.match(toolsSection(jira), /^## Tools\nRead tools, used with "tool":\n- jira\.my_issues: [^]*\n- Slack: slack\.thread\. Changes: slack\.send\.\n$/);
   assert.ok(!toolsSection(buildMessages(context(), [opens(1, ["jira", "slack"])], MANIFEST, { lastTurn: false })[1].content).includes("Your other apps"));
 });
 
@@ -113,7 +113,7 @@ test("the main line keeps the apps an earlier step opened, and a part chooses it
   assert.ok(later.includes('- You replied: {"thought":"t","action":{"type":"apps","apps":["slack"]}}\n  Result: Open now: slack.\n'));
   const part = buildMessages(child({ tools: ["jira.my_issues", "slack.thread"], history }), [], MANIFEST, { lastTurn: false })[1].content;
   assert.match(toolsSection(part), /^## Tools\nYour tools come from these apps/);
-  assert.match(toolsSection(part), /\n- Jira: my_issues\.\n- Slack: thread\.\n$/, "a part never sees a change");
+  assert.match(toolsSection(part), /\n- Jira: jira\.my_issues\.\n- Slack: slack\.thread\.\n$/, "a part never sees a change");
   assert.deepEqual(named(part), ["jira.my_issues"]);
 });
 
