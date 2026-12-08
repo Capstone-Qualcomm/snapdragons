@@ -26,8 +26,10 @@ export type TurnRec = {
   run: number;
   worker: string;
   // A repair turn is a reply that failed the checks, with the reason as its observation.
-  kind: "tool" | "repair" | "final" | "spawn" | "propose";
+  kind: "tool" | "apps" | "repair" | "final" | "spawn" | "propose";
   tool?: string;
+  // On an apps turn, the apps whose tools the step sees in full from then on.
+  apps?: string[];
   ok?: boolean;
   reply: string;
   observation?: string;

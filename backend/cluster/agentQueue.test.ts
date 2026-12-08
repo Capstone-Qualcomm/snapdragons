@@ -898,6 +898,9 @@ const malformed: Array<[string, Record<string, unknown>]> = [
   ["an observation that is not text", { rec: { observation: 42 } }],
   ["an unknown kind", { rec: { kind: "k".repeat(1_000_000) } }],
   ["a tool name too long", { rec: { tool: "x".repeat(65) } }],
+  ["apps that are not a list of names", { rec: { kind: "apps", apps: "jira" } }],
+  ["an app name too long", { rec: { kind: "apps", apps: ["x".repeat(65)] } }],
+  ["more apps than any job has", { rec: { kind: "apps", apps: Array.from({ length: 17 }, (_, index) => `app${index}`) } }],
   ["ok that is not a flag", { rec: { ok: "yes" } }],
   ["a time that is not a number", { rec: { ms: NaN } }],
 ];
@@ -923,6 +926,15 @@ test("a malformed turn is refused before it changes anything, and so is the same
   q.claim("Q-02");
   q.queue.apply({ type: "turn", at: 0, worker: "Q-02", task: "T-1", n: 1, run: 1, rec: { ...rec(1, 1, "Q-02"), junk: "j".repeat(1_000_000) } });
   assert.deepEqual(Object.keys(q.task("T-1")!.turns![0]).sort(), ["kind", "ms", "n", "observation", "ok", "reply", "run", "sha", "tool", "worker"]);
+});
+
+test("a turn that opens apps keeps which apps it opened, and counts as a turn", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  assert.equal(q.turn("Q-02", "T-1", 1, { rec: { kind: "apps", tool: undefined, ok: undefined, apps: ["slack", "jira"] } }), true);
+  assert.deepEqual(q.task("T-1")!.turns![0].apps, ["slack", "jira"]);
+  assert.equal(q.jobById("J-1")!.agent!.turns, 1);
 });
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
