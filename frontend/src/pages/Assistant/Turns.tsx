@@ -8,7 +8,7 @@ import type { AgentStep, Turn } from "./agent";
 // An agent job turn by turn: each time a board asked the model what to do next, what it did, and
 // what came back. The Stage shows which board has which step; this is what the model saw and said.
 
-const kindIcon: Record<Turn["kind"], string> = { tool: "search", repair: "restart", final: "check", spawn: "merge", propose: "send" };
+const kindIcon: Record<Turn["kind"], string> = { tool: "search", apps: "plug", repair: "restart", final: "check", spawn: "merge", propose: "send" };
 
 // Every step that has taken a turn, in the order the job made them, each with a part's goal.
 export function StepTurns({ steps }: { steps: AgentStep[] }) {

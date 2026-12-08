@@ -1008,6 +1008,18 @@ describe("Assistant: agent jobs", () => {
     expect(screen.getByText("Your reply was not JSON.")).toBeTruthy();
   });
 
+  it("says which apps a turn opened, by the names the person knows", async () => {
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    const opened = (n: number, apps: string[]) => turn(n, { kind: "apps", tool: undefined, ok: undefined, apps, reply: reply("I need these apps."), observation: "Open now." });
+    detail = { job: agentJob({ turns: 3 }), steps: [agentStep("T-1", { turns: [opened(1, ["jira"]), opened(2, ["jira", "outlook"]), opened(3, ["github", "slack", "notion"])] })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Show turns (3)" }));
+    expect(screen.getByRole("button", { name: /^Turn1Opened JiraI need these apps\./ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Turn2Opened Jira and OutlookI need/ })).toBeTruthy();
+    const three = screen.getByRole("button", { name: /^Turn3Opened GitHub, Slack and NotionI need/ });
+    expect(within(three).queryByText("OK")).toBeNull();
+  });
+
   // The link to Connections comes from the gateway's code, never from how its sentence is worded.
   it.each([
     [401, "Connect a source before using Assistant actions.", "no_source", true],

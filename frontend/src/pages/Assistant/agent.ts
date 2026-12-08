@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../lib/api";
 import { seconds, sourceOf } from "../Cluster/cluster";
 import type { Agent, Job, Task } from "../Cluster/cluster";
+import { titles } from "../Today/sources";
 import type { SourceName } from "../Today/sources";
 import { argWords, SAID, toolWords } from "./toolWords";
 import type { Json } from "./toolWords";
@@ -19,8 +20,10 @@ export type Turn = {
   run: number;
   worker: string;
   // A repair turn is a reply that failed the checks, with the reason as its observation.
-  kind: "tool" | "repair" | "final" | "spawn" | "propose";
+  kind: "tool" | "apps" | "repair" | "final" | "spawn" | "propose";
   tool?: string;
+  // On an apps turn, the apps whose tools the model chose to see in full.
+  apps?: string[];
   ok?: boolean;
   reply: string;
   observation?: string;
@@ -152,10 +155,17 @@ export function thoughtOf(reply: string): string | null {
   }
 }
 
+// The apps an apps turn opened, by the names the person knows them by: "Jira and Outlook".
+function appNames(apps: string[]): string {
+  const names = apps.map((app) => titles[app as SourceName] ?? app);
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "apps";
+}
+
 // What a turn did, before its thought.
 export function turnWords(turn: Turn): string {
   switch (turn.kind) {
     case "tool": return toolWords(turn.tool ?? "a tool");
+    case "apps": return `Opened ${appNames(turn.apps ?? [])}`;
     case "spawn": return "Split the work into parts";
     case "propose": return `Asked you to approve: ${toolWords(turn.tool ?? "a change")}`;
     // A final that could not do its work says why in the step's answer or the job's error.
