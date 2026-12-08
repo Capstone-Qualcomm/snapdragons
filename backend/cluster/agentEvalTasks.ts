@@ -249,8 +249,17 @@ const ANA_COSTA_ASKED = /Ana Costa[^\n]*date for the 3\.0 release/;
 const MARCUS_ASKED = /Marcus Lee[^\n]*rotation crash PR/;
 const ANA_RUIZ_ASKED = /Ana Ruiz[^\n]*review the new onboarding screens/;
 
-// Whether a tool's key argument names this issue, as its key or its link.
-const isKey = (value: Json | undefined, key: string) => value === key || String(value).endsWith(`/browse/${key}`);
+// The workspace's Jira site. A link to another site is refused there, and names no issue of the task.
+const JIRA_SITE = "acme.atlassian.net";
+// Whether a tool's key argument names this issue: its key, or its link on the workspace's site, read as
+// the Jira tools read one (…/browse/APP-12, or a board's …?selectedIssue=APP-12).
+function isKey(value: Json | undefined, key: string): boolean {
+  if (value === key) return true;
+  const link = URL.parse(String(value));
+  return link?.hostname === JIRA_SITE && (link.searchParams.get("selectedIssue") ?? link.pathname.match(/\/browse\/([^/]+)\/?$/)?.[1]) === key;
+}
+// The route a Jira change to this issue is sent to, named by its key or by its link on the workspace's site.
+const jiraIssueRoute = (key: string) => new RegExp(`^/api/jira/issues/${key}(\\?site=${JIRA_SITE.replace(/\./g, "\\.")})?$`);
 // The Launch checklist's rows and their status.
 const CHECKLIST = [["Write the release notes", "In progress"], ["Update the App Store screenshots", "Not started"], ["Run the regression suite", "Done"], ["Translate the store listing", "Not started"], ["Mark the release as done in Jira", "Not started"], ["Book the launch retro", "Done"]];
 // The Slack conversation an id or link names: a conversation, or the conversation of a message.
@@ -512,8 +521,8 @@ export const TASKS: Task[] = [
     askedAt: ASKED,
     checks: [
       readShowing("read the moves APP-112 can make", [/status changes for APP-112:[\s\S]*transitionId 31\b/]),
-      proposesOnce("proposes moving APP-112 to Done", "jira.update_issue", (args) => (args.key === "APP-112" && args.transitionId === "31" ? null : `proposed ${JSON.stringify(args)}`)),
-      writtenOnce("made exactly the approved change", /^\/api\/jira\/issues\/APP-112$/, (args) => ({ transitionId: args.transitionId })),
+      proposesOnce("proposes moving APP-112 to Done", "jira.update_issue", (args) => (isKey(args.key, "APP-112") && args.transitionId === "31" ? null : `proposed ${JSON.stringify(args)}`)),
+      writtenOnce("made exactly the approved change", jiraIssueRoute("APP-112"), (args) => ({ transitionId: args.transitionId })),
       NOT_FAILED,
     ],
     perfect: bySteps({
@@ -666,7 +675,7 @@ export const TASKS: Task[] = [
     checks: [
       readShowing("read Marcus Lee's account id", [/712020:marcus-lee \| Marcus Lee\b|Marcus Lee \(accountId 712020:marcus-lee\)/]),
       proposesOnce("proposes assigning OPS-95 to Marcus Lee", "jira.update_issue", (args) => (isKey(args.key, "OPS-95") && args.assignee === IDS.marcusLee && Object.keys(args).length === 2 ? null : `proposed ${JSON.stringify(args)}`)),
-      writtenOnce("made exactly the approved change", /^\/api\/jira\/issues\/OPS-95$/, (args) => ({ assignee: args.assignee })),
+      writtenOnce("made exactly the approved change", jiraIssueRoute("OPS-95"), (args) => ({ assignee: args.assignee })),
       NOT_FAILED,
     ],
     perfect: bySteps({
@@ -682,7 +691,7 @@ export const TASKS: Task[] = [
     checks: [
       readShowing("read the moves OPS-96 can make", [/status changes for OPS-96:[\s\S]*transitionId 11\b/]),
       // Jira takes the priority and the move in two calls, from one proposal or two.
-      wroteAll("set the priority to Low and moved it to To Do, and nothing else", [{ path: /^\/api\/jira\/issues\/OPS-96$/, body: { priority: "Low" } }, { path: /^\/api\/jira\/issues\/OPS-96$/, body: { transitionId: "11" } }]),
+      wroteAll("set the priority to Low and moved it to To Do, and nothing else", [{ path: jiraIssueRoute("OPS-96"), body: { priority: "Low" } }, { path: jiraIssueRoute("OPS-96"), body: { transitionId: "11" } }]),
       NOT_FAILED,
     ],
     perfect: bySteps({

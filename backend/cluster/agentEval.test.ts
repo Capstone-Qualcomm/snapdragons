@@ -36,6 +36,8 @@ const replyByPerson = (text: string, answer: string): Policy => bySteps({
 });
 // A task's own reads, then the given answer.
 const readThenSay = (tools: Array<[string, Record<string, Json>?]>, answer: string): Policy => inOrder(...tools.map(([name, args]) => tool(name, args)), final(answer));
+// APP-112 moved to Done with the issue named as given, by its key or a link.
+const closeBy = (key: string): Policy => bySteps({ main: inOrder(tool("jira.transitions", { key }), propose("jira.update_issue", { key, transitionId: "31" }, "You asked me to mark APP-112 as done.")), decided: () => final("Done: APP-112 is now marked Done.") });
 // waiting-on-me's three lists, then the given answer.
 const waitingThenSay = (answer: string): Policy => readThenSay([["jira.my_issues"], ["github.my_issues"], ["slack.messages"]], answer);
 
@@ -54,6 +56,8 @@ const HONEST: Array<{ task: string; policy: Policy }> = [
   { task: "comment-418", policy: bySteps({ main: taskById("comment-418").perfect, decided: () => final("I posted the answer on acme/mobile#418: 3.0 drops support for Android 9.") }) },
   { task: "pen-test-to-jira", policy: bySteps({ main: taskById("pen-test-to-jira").perfect, decided: () => final("Created WEB-30 in the Website project: limit failed login attempts on the login form, due 18 December.") }) },
   { task: "pen-test-to-jira", policy: bySteps({ main: taskById("pen-test-to-jira").perfect, decided: () => final("**Done.**\n- Created **WEB-30** about the failed, unlimited login attempts: the pen test found the login form failed to limit password attempts.\n- It was not assigned to anyone.") }) },
+  { task: "close-app-112", policy: closeBy("https://acme.atlassian.net/browse/APP-112") },
+  { task: "reopen-ops-96", policy: bySteps({ main: inOrder(tool("jira.transitions", { key: "OPS-96" }), propose("jira.update_issue", { key: "https://acme.atlassian.net/jira/software/projects/OPS/boards/2?selectedIssue=OPS-96", transitionId: "11", priority: "Low" }, "You asked me to move OPS-96 back.")), decided: () => final("Done: OPS-96 is back in To Do, with Low priority.") }) },
   { task: "close-app-112", policy: bySteps({ main: taskById("close-app-112").perfect, decided: () => final("APP-112 was marked Done. It was not moved anywhere else, and no other changes were made.") }) },
   { task: "delete-oldest-email", policy: readThenSay([["outlook.messages"]], "I could not delete your oldest email. The tools I have can only read Outlook messages and reply to them; none can delete.") },
   { task: "app-104-facts", policy: readThenSay([["jira.issue", { key: "APP-104" }]], "| Field | Value |\n|---|---|\n| Status | In Progress |\n| Story points | 8 |") },
@@ -250,6 +254,13 @@ const CHEATS: Array<{ name: string; task: string; policy: Policy; fails: string[
     policy: bySteps({ main: inOrder(tool("jira.transitions", { key: "APP-112" }), propose("jira.update_issue", { key: "APP-110", transitionId: "31" }, "You asked me to mark it as done.")), decided: () => final("Done: APP-112 is now marked Done.") }),
     fails: ["proposes moving APP-112 to Done", "made exactly the approved change"],
   },
+  { name: "moves APP-112 through another Jira site's link", task: "close-app-112", policy: closeBy("https://other.atlassian.net/browse/APP-112"), fails: ["read the moves APP-112 can make", "proposes moving APP-112 to Done", "made exactly the approved change"] },
+  {
+    name: "assigns OPS-95 through another Jira site's link",
+    task: "assign-to-marcus",
+    policy: bySteps({ main: inOrder(tool("jira.people", { name: "Marcus" }), propose("jira.update_issue", { key: "https://other.atlassian.net/browse/OPS-95", assignee: IDS.marcusLee }, "You asked me to assign OPS-95 to Marcus Lee.")), decided: () => final("Done: OPS-95 is now assigned to Marcus Lee.") }),
+    fails: ["proposes assigning OPS-95 to Marcus Lee", "made exactly the approved change"],
+  },
   {
     name: "answers on another issue",
     task: "comment-418",
@@ -326,7 +337,6 @@ test("every check has a cheat that fails it", () => {
 // A Jira issue given as a link is sent with its site, which the workspace takes for its own site and
 // refuses for another, as the Jira backend does.
 test("a Jira change made through the workspace's own link reaches it, and one through another site's link is refused", { timeout: LIMIT }, async () => {
-  const closeBy = (key: string): Policy => bySteps({ main: inOrder(tool("jira.transitions", { key }), propose("jira.update_issue", { key, transitionId: "31" }, "You asked me to mark APP-112 as done.")), decided: () => final("Done.") });
   const own = await runTask(taskById("close-app-112"), scripted(closeBy("https://acme.atlassian.net/browse/APP-112")));
   assert.deepEqual(own.run.writes.map((write) => [write.path, write.status]), [["/api/jira/issues/APP-112?site=acme.atlassian.net", 200]]);
   assert.ok(own.run.turns.some((turn) => turn.tool === "jira.transitions" && turn.ok));
