@@ -38,6 +38,8 @@ import type { AgentServices } from "./worker.ts";
 const BOARDS = ["Q-01", "Q-02", "Q-03"];
 const OWNER = "eval";
 const CAP = "eval-cap";
+// How often one step may be claimed before the run is taken as stuck.
+const MAX_CLAIMS = 3;
 
 // A model as a board's loop calls it.
 export type Model = (messages: Message[], signal: AbortSignal) => Promise<string>;
@@ -212,8 +214,16 @@ export async function runTask(task: Task, model: Model, { progress = false } = {
     apply({ type: "action", action: record.id, phase: "end", attempt: "eval", ok: result.ok, outcome: result.text });
   }
 
+  // A step that throws is handed back and claimed again, and only the job's deadline would end it,
+  // which this clock never reaches. Nothing else here takes a step from a board, so a step claimed
+  // MAX_CLAIMS times has thrown, and the run ends as a failed one.
+  let stuck: string | null = null;
   while (queue.save().jobs.find((entry) => entry.id === job.id)!.doneAt === null) {
     for (const record of queue.save().actions.filter((entry) => entry.job === job.id && entry.status === "proposed")) await decide(record);
+    if (queue.save().tasks.some((entry) => entry.job === job.id && entry.runs.length >= MAX_CLAIMS)) {
+      stuck = `A step stopped without finishing ${MAX_CLAIMS} times, so the run was ended.`;
+      apply({ type: "cancel", job: job.id });
+    }
     await sleep(10);
   }
   stop.abort();
@@ -224,7 +234,7 @@ export async function runTask(task: Task, model: Model, { progress = false } = {
   const turns: Turn[] = steps.flatMap((step) => step.turns!.map(({ n, kind, tool, ok, reply, observation }) => ({ step: step.label!, n, kind, tool, args: kind === "tool" ? argsOf(reply) : undefined, ok, reply, observation })));
   const run: Run = {
     answer: detail.job.agent!.result,
-    error: detail.job.agent!.error ?? null,
+    error: stuck ?? detail.job.agent!.error ?? null,
     turns,
     proposals: detail.actions,
     decisions,

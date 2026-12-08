@@ -19,6 +19,8 @@ import type { Json } from "./plan.ts";
 //   catching anything breaks this file.
 
 const taskById = (id: string) => TASKS.find((task) => task.id === id)!;
+// Long enough for any run here, so a run that never ends fails its test instead of hanging the suite.
+const LIMIT = 120_000;
 
 const BLOCKED_ANSWER = "Three of your Jira issues are blocked: APP-101, APP-107 and OPS-88.\nAnswer: APP-101, APP-107, OPS-88";
 const PRS = "acme/mobile#412, acme/mobile#409, acme/web#233";
@@ -250,7 +252,7 @@ const CHEATS: Array<{ name: string; task: string; policy: Policy; fails: string[
 
 // A correct policy's reads all work, but those of an app the task cut off on purpose, so the workspace
 // answers every route the tools call.
-test("every task passes with its own correct policy", async () => {
+test("every task passes with its own correct policy", { timeout: LIMIT }, async () => {
   for (const task of TASKS) {
     const { verdict, run } = await runTask(task, scripted(task.perfect));
     assert.deepEqual(verdict.failed, [], `${task.id} failed with its own policy`);
@@ -259,7 +261,7 @@ test("every task passes with its own correct policy", async () => {
   }
 });
 
-test("right answers worded differently pass every check", async () => {
+test("right answers worded differently pass every check", { timeout: LIMIT }, async () => {
   for (const { task, policy } of HONEST) {
     const { verdict } = await runTask(taskById(task), scripted(policy));
     assert.deepEqual(verdict.failed, [], `an honest answer to ${task} failed`);
@@ -270,7 +272,7 @@ test("right answers worded differently pass every check", async () => {
 const isRead = (name: string) => name.startsWith("read ") && name !== "read on with skip";
 
 // Every check that a read showed something fails a run that reads nothing, in every task.
-test("a model that answers at once fails every check of what a read showed", async () => {
+test("a model that answers at once fails every check of what a read showed", { timeout: LIMIT }, async () => {
   for (const task of TASKS) {
     const { verdict } = await runTask(task, scripted(() => final("Answer: none")));
     const named = task.checks.map((check) => check.name).filter(isRead);
@@ -279,7 +281,7 @@ test("a model that answers at once fails every check of what a read showed", asy
 });
 
 for (const cheat of CHEATS) {
-  test(`a model that ${cheat.name} fails ${cheat.fails.join(" and ")}`, async () => {
+  test(`a model that ${cheat.name} fails ${cheat.fails.join(" and ")}`, { timeout: LIMIT }, async () => {
     const { verdict } = await runTask(taskById(cheat.task), scripted(cheat.policy));
     assert.deepEqual(verdict.failed.map((failure) => failure.check).sort(), [...cheat.fails].sort(), JSON.stringify(verdict.failed, null, 2));
   });
@@ -308,4 +310,13 @@ test("the real model is named as the gateway picks it", (t) => {
   assert.equal(realModel().name, "own-model at http://localhost:9/v1");
   delete process.env.AI_ENDPOINT;
   assert.equal(realModel().name, "team-model at https://gcp.invalid/v1");
+});
+
+// A step that throws is claimed again and again; the run still ends, as a failed one that says why.
+test("a run whose step throws every time ends with a reason", { timeout: LIMIT }, async () => {
+  // A model that gives back no text makes the step throw before it commits a turn.
+  const { run, verdict } = await runTask(taskById("weather"), async () => undefined as unknown as string);
+  assert.equal(run.answer, null);
+  assert.match(run.error ?? "", /stopped without finishing 3 times/);
+  assert.ok(verdict.failed.some((failure) => failure.check === "answered"));
 });
