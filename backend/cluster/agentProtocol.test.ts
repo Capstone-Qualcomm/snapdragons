@@ -144,6 +144,7 @@ test("a tool of an app that is not open can still be called, and wrong arguments
   assert.ok(parse({ type: "tool", tool: "slack.thread", args: { id: "C1:2" } }, closed).ok);
   assert.ok(parse({ type: "propose", tool: "slack.send", args: { id: "C1:2", text: "On it" }, why: "Asked to." }, closed).ok);
   assert.equal(error(parse({ type: "tool", tool: "slack.thread", args: {} }, closed)), `slack.thread needs the argument "id" (string). To see slack.thread's arguments, open Slack with "apps".`);
+  assert.equal(error(parse({ type: "tool", tool: "slack.thread" }, closed)), `slack.thread needs the argument "id" (string). To see slack.thread's arguments, open Slack with "apps".`);
   assert.equal(error(parse({ type: "propose", tool: "slack.send", args: { id: "C1:2", body: "On it" }, why: "Asked to." }, { open: ["jira"] })), `slack.send has no argument "body". Its arguments: id, text. To see slack.send's arguments, open Slack with "apps".`);
   // With its app open the model has seen the arguments, so the reason alone is enough.
   assert.equal(error(parse({ type: "tool", tool: "slack.thread", args: {} }, { open: ["slack"] })), 'slack.thread needs the argument "id" (string).');
@@ -373,6 +374,9 @@ test("parseAction rejects a reply the loop cannot act on, saying what to fix", (
   assert.equal(error(parse({ type: "tool", tool: "jira.search" })), 'Unknown tool "jira.search". Tools you can use: jira.my_issues, slack.thread, slack.send.');
   assert.equal(error(parse({ type: "tool", tool: "github.my_issues" })), 'You cannot use "github.my_issues" in this step. Tools you can use: jira.my_issues, slack.thread, slack.send.');
   assert.equal(error(parse({ type: "tool", tool: "slack.thread", args: {} })), 'slack.thread needs the argument "id" (string).');
+  // No "args" at all is no arguments given, and gets the same reason rather than reaching the gateway.
+  assert.equal(error(parse({ type: "tool", tool: "slack.thread" })), 'slack.thread needs the argument "id" (string).');
+  assert.equal(error(parse({ type: "propose", tool: "slack.send", why: "w" })), 'slack.send needs the argument "id" (string).');
   assert.equal(error(parse({ type: "tool", tool: "slack.thread", args: { id: "C1", channel: "x" } })), 'slack.thread has no argument "channel". Its arguments: id, limit.');
   assert.equal(error(parse({ type: "tool", tool: "slack.thread", args: { id: "C1", limit: "5" } })), '"limit" must be a number, not a string.');
   assert.equal(error(parse({ type: "tool", tool: "slack.thread", args: { id: null } })), '"id" must be a string, not null.');

@@ -421,8 +421,8 @@ function lookup(name: unknown, tools: ToolSpec[], manifest: ToolSpec[]): ToolSpe
   invalid(manifest.some((candidate) => candidate.name === name) ? `You cannot use "${name}" in this step. Tools you can use: ${names}.` : `Unknown tool "${name}". Tools you can use: ${names}.`);
 }
 
-function checkArgs(tool: ToolSpec, args: unknown): Record<string, Json> {
-  if (args === undefined) return {};
+// No "args" means no arguments given, so a tool that needs some is told which, as for {}.
+function checkArgs(tool: ToolSpec, args: unknown = {}): Record<string, Json> {
   if (!isObject(args)) invalid(`"args" must be an object of ${tool.name}'s arguments, like {"name": "value"}.`);
   const declared = Object.keys(tool.params);
   for (const name of Object.keys(args)) {
