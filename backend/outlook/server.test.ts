@@ -204,6 +204,26 @@ test("answers with Outlook's own words and status when it refuses, and 502 when 
   assert.equal((await post(base, "/api/outlook/messages/down/reply", { comment: "hi" })).status, 502);
 });
 
+test("a sign-in that cannot be refreshed sends nothing and says so with a 4xx", async () => {
+  const graph = fakeMicrosoft();
+  // The first token runs out at once; Microsoft's token endpoint then fails the refresh.
+  const fetchImpl: typeof fetch = async (input, init) => {
+    if (new URL(String(input)).pathname !== "/common/oauth2/v2.0/token") return graph.fetchImpl(input, init);
+    return new URLSearchParams(String(init?.body)).get("grant_type") === "refresh_token"
+      ? Response.json({ error: "server_error" }, { status: 500 })
+      : Response.json({ access_token: "expiring", refresh_token: "refresh", expires_in: 0 });
+  };
+  const base = await startServer(fetchImpl);
+  await connectOutlook(base);
+  const before = graph.calls.length;
+
+  for (const [path, body] of [["/api/outlook/send", { to: ["lee@example.com"], subject: "Q3", body: "Hi" }], ["/api/outlook/messages/m1/forward", { to: ["lee@example.com"] }]] as const) {
+    const response = await post(base, path, body);
+    assert.deepEqual([response.status, (await response.json()).error], [424, "Outlook could not refresh the sign-in. Try again."], path);
+  }
+  assert.equal(graph.calls.length, before);
+});
+
 test("refuses a message id that is not shaped like Outlook's before asking Outlook", async () => {
   const { fetchImpl, calls } = fakeMicrosoft();
   const base = await startServer(fetchImpl);

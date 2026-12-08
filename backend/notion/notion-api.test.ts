@@ -69,6 +69,24 @@ test("a pending token refresh cannot overwrite a newly connected Notion workspac
   assert.equal(notionConnection.workspaceName, "New workspace");
 });
 
+test("a write whose token refresh fails is a 4xx: Notion refused the first try and the retry was never sent", async () => {
+  const sent: string[] = [];
+  const notionApi = createNotionApi({
+    notionConnection: connection(),
+    fetchImpl: async (input, init) => {
+      sent.push(`${init?.method} ${new URL(String(input)).pathname}`);
+      return Response.json({ object: "error", status: 401, code: "unauthorized", message: "API token is invalid." }, { status: 401 });
+    },
+    getAccessToken: async (forceRefresh) => {
+      if (forceRefresh) throw new Error("The Notion connection changed during token refresh. Retry the request.");
+      return "old-access";
+    },
+  });
+
+  await assert.rejects(notionApi.appendToPage("11111111-2222-3333-4444-555555555555", "More"), { status: 424, message: "The Notion connection changed during token refresh. Retry the request." });
+  assert.deepEqual(sent, ["PATCH /v1/blocks/11111111-2222-3333-4444-555555555555/children"]);
+});
+
 test("Notion page search follows cursors and returns pages from every response", async () => {
   const notionConnection = connection();
   const bodies: Array<Record<string, unknown>> = [];

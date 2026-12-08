@@ -1,4 +1,4 @@
-import { apiAnswer, apiPath } from "../source-server.mts";
+import { apiAnswer, apiPath, mustReconnect } from "../source-server.mts";
 import type { ApiRule } from "../source-server.mts";
 import type { OutlookConnection } from "./outlook-auth.ts";
 
@@ -65,7 +65,7 @@ type OutlookApiOptions = {
 };
 
 // A failure with the status the route should answer: Outlook's own 4xx when it refused, 502 when it
-// failed or could not be reached.
+// failed or could not be reached, and 424 when the sign-in could not be refreshed, so nothing was sent.
 export class OutlookError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -103,7 +103,11 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     if (!outlookConnection.enabled) throw new OutlookError("Outlook is turned off. Turn it on.", 403);
     const url = new URL(target, graphOrigin);
     if (url.origin !== graphOrigin) throw new OutlookError("Microsoft Graph returned an unexpected page URL.", 502);
-    const accessToken = await getAccessToken();
+    // A failed refresh means no request reached Outlook, so it is not a 5xx that leaves a change unknown.
+    const accessToken = await getAccessToken().catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : "Outlook could not refresh the sign-in. Try again.";
+      throw new OutlookError(message, mustReconnect(message, "Outlook") ? 401 : 424);
+    });
     let response: Response;
     try {
       response = await fetchImpl(url, {

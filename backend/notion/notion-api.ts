@@ -1,4 +1,4 @@
-import { apiAnswer, apiPath } from "../source-server.mts";
+import { apiAnswer, apiPath, mustReconnect } from "../source-server.mts";
 import type { ApiRule } from "../source-server.mts";
 import type { NotionConnection } from "./notion-auth.ts";
 
@@ -303,7 +303,12 @@ export function createNotionApi({ notionConnection, fetchImpl, getAccessToken }:
     if (!notionConnection.connected || !notionConnection.token) throw new NotionError("Notion is not connected. Connect Notion.", 401);
     const unsure = `Notion did not confirm that it could ${action}, so the change may or may not have been made. Check Notion before trying again.`;
     const attempt = async (forceRefresh: boolean) => {
-      const accessToken = await getAccessToken(forceRefresh);
+      // Notion refused the try before a refresh, and a failed refresh means the retry was never sent,
+      // so nothing was done: not a 5xx that leaves a change unknown.
+      const accessToken = await getAccessToken(forceRefresh).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : "Notion could not refresh the sign-in. Try again.";
+        throw new NotionError(message, mustReconnect(message, "Notion") ? 401 : 424);
+      });
       try {
         return await fetchImpl(`https://api.notion.com${path}`, {
           method,
