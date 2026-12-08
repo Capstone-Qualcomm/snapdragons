@@ -25,13 +25,17 @@ const LAST_TURN = 'This is your last turn in this step. Reply with a "final" act
 // this step's results) is shown whole while all of it fits in HISTORY_BUDGET characters, since a list
 // read early is often what a later turn needs. When it does not fit, the oldest texts are cut to
 // OLD_TEXT first, one at a time, until it fits; the newest RECENT are never cut. The parts' answers
-// this step was waiting on are never cut either, but count against the budget first.
+// this step was waiting on are never cut either, but count against the budget first. It is a target,
+// not a cap: once every older text is down to OLD_TEXT nothing more is cut, and this step's own
+// replies (up to MAX_REPLY each) are not in it at all.
 //
 // Why 50,000: before the budget every earlier text was cut to 600, and only this step's last three
 // results were whole. A job at its limits (40 turns, at most 12 in a step) could then reach 28 earlier
-// turns at 600 + 600 and this step's 12 results, three at 4,000 and nine at 600: 51,000 characters.
-// So the largest prompt is no bigger than it could already be, and most jobs (ten or so results at the
-// most a tool returns) are shown everything they read.
+// turns at 600 + 600 and this step's 11 results, three at 4,000 and eight at 600: 50,400 characters.
+// So the budgeted part is no bigger than it could already be, and most jobs (ten or so results at the
+// most a tool returns) are shown everything they read. At those limits this step's replies add 22,000,
+// six parts' answers 18,000, and the instructions, every app's tools and the request about 35,000: the
+// whole prompt is then about 127,000 characters (the README says how it was measured).
 const HISTORY_BUDGET = 50_000;
 const RECENT = 3;
 const OLD_TEXT = 600;
