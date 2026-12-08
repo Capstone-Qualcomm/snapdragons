@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { Icon } from "../../components/Icon";
 import { SourceLogo } from "../../components/ui";
 import { boardName, sourceOf } from "../Cluster/cluster";
+import type { Run } from "../Cluster/cluster";
 import { duration, thoughtOf, turnWords } from "./agent";
 import type { AgentStep, Turn } from "./agent";
 
@@ -19,20 +20,21 @@ export function StepTurns({ steps }: { steps: AgentStep[] }) {
         <section key={step.id} aria-label={step.label ?? step.input}>
           <h4>{step.label ?? step.input}</h4>
           {step.goal && <p className="muted">{step.goal}</p>}
-          <TurnList turns={step.turns!} label={`Turns of ${step.label ?? step.input}`} />
+          <TurnList turns={step.turns!} runs={step.runs} label={`Turns of ${step.label ?? step.input}`} />
         </section>
       ))}
     </div>
   );
 }
 
-export function TurnList({ turns, label }: { turns: Turn[]; label: string }) {
+export function TurnList({ turns, runs, label }: { turns: Turn[]; runs: Run[]; label: string }) {
   return (
     <ol className="turns" aria-label={label}>
       {turns.map((turn, index) => {
         // A run is a takeover only when another board had the step before; a board that restarts can be given its own step back.
-        const before = turns.slice(0, index).filter((earlier) => earlier.run !== turn.run).at(-1);
-        const takeover = before !== undefined && before.worker !== turn.worker;
+        // The step's runs say whose the run before was even when that board died before its first turn; if they do not reach back, the earlier turns are asked.
+        const before = runs[turn.run - 2]?.worker ?? turns.slice(0, index).filter((earlier) => earlier.run !== turn.run).at(-1)?.worker;
+        const takeover = before !== undefined && before !== turn.worker;
         return <TurnRow key={turn.n} turn={turn} takeover={takeover} first={turns[index - 1]?.run !== turn.run} />;
       })}
     </ol>

@@ -606,7 +606,7 @@ function BreakdownRow({ task, turns }: { task: Task; turns: Turn[] }) {
           <span className="breakdown-result">{task.output?.short}</span>
         )}
       </li>
-      {open && <li className="breakdown-turns"><TurnList turns={turns} label={`Turns of ${task.label ?? task.input}`} /></li>}
+      {open && <li className="breakdown-turns"><TurnList turns={turns} runs={task.runs} label={`Turns of ${task.label ?? task.input}`} /></li>}
     </>
   );
 }
