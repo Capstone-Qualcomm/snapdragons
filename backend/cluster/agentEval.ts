@@ -142,7 +142,7 @@ function reachable(url: string): Promise<boolean> {
 // tools, never a write, and a source's failure is an answer for the model.
 function gateway(tools: string[], fetchSource: World["fetchSource"]): Pick<AgentServices, "manifest" | "tool"> {
   return {
-    manifest: async () => specsFor(tools),
+    manifest: async () => ({ tools: specsFor(tools), about: [] }),
     async tool(_cap, name, args) {
       if (!tools.includes(name)) return { ok: false, text: `This job may not use ${name}.` };
       if (TOOLS.find((candidate) => candidate.name === name)?.write) return { ok: false, text: `${name} changes something, so propose it instead.` };
