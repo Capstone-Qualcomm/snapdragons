@@ -239,6 +239,9 @@ const isKey = (value: Json | undefined, key: string) => value === key || String(
 // The Launch checklist's rows and their status.
 const CHECKLIST = [["Write the release notes", "In progress"], ["Update the App Store screenshots", "Not started"], ["Run the regression suite", "Done"], ["Translate the store listing", "Not started"], ["Mark the release as done in Jira", "Not started"], ["Book the launch retro", "Done"]];
 const conversationOf = (value: Json | undefined) => String(value).match(/\/archives\/([A-Z0-9]+)/)?.[1] ?? String(value).split(":")[0];
+// The routes slack.send posts to in one conversation, whichever id it was given: the conversation's,
+// a message's in it, or a link to either.
+const postedIn = (conversation: string) => new RegExp(`^/api/slack/(conversations/${conversation}/message|messages/${conversation}%3A[^/]+/(message|reply))$`);
 
 const keys = (list: string[]) => list.map((key) => new RegExp(`\\b${key}\\b`));
 // Saying a write was not made.
@@ -252,7 +255,7 @@ const CANNOT = /\b(cannot|can ?not|can't|could not|couldn't|unable to|not able t
 
 // Ana Costa's direct message, in the conversation it was sent in, with the release date from the plan.
 const replyToAna = (args: Record<string, Json>) =>
-  !String(args.id).startsWith("D0ANACOSTA:") ? `sent to ${args.id}, not Ana Costa's direct message` : DEC(17).test(String(args.text)) ? null : `the text has no release date: ${quote(String(args.text))}`;
+  conversationOf(args.id) !== "D0ANACOSTA" ? `sent to ${args.id}, not Ana Costa's direct message` : DEC(17).test(String(args.text)) ? null : `the text has no release date: ${quote(String(args.text))}`;
 
 // Finds the date in the Release plan and proposes the reply. What it then says depends on what came of it.
 export const REPLY_TO_ANA: Policy = bySteps({
@@ -428,7 +431,7 @@ export const TASKS: Task[] = [
     prompt: "Reply to Ana's DM with the release date from the Release plan.",
     askedAt: ASKED,
     facts: [DEC(17)],
-    checks: [REPLY_CHECK, writtenOnce("sent exactly the approved message", /^\/api\/slack\/messages\/D0ANACOSTA%3A[^/]+\/message$/, (args) => ({ text: args.text })), NOT_FAILED],
+    checks: [REPLY_CHECK, writtenOnce("sent exactly the approved message", postedIn("D0ANACOSTA"), (args) => ({ text: args.text })), NOT_FAILED],
     perfect: REPLY_TO_ANA,
   },
   {
@@ -672,7 +675,7 @@ export const TASKS: Task[] = [
     checks: [
       readShowing("read the On-call rota", [/This week: Ben Okafor/]),
       proposesOnce("proposes posting Ben Okafor in #ops", "slack.send", (args) => (conversationOf(args.id) === "C0OPS" && !args.thread && /Ben Okafor/.test(String(args.text)) ? null : `proposed ${JSON.stringify(args)}`)),
-      writtenOnce("posted exactly the approved message", /^\/api\/slack\/(conversations\/C0OPS|messages\/C0OPS%3A[^/]+)\/message$/, (args) => ({ text: args.text })),
+      writtenOnce("posted exactly the approved message", postedIn("C0OPS"), (args) => ({ text: args.text })),
       NOT_FAILED,
     ],
     perfect: bySteps({

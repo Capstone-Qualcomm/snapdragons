@@ -24,6 +24,12 @@ const PRS = "acme/mobile#412, acme/mobile#409, acme/web#233";
 
 // Ana's reply as it should go, then the given words about it.
 const replyThenSay = (answer: string): Policy => bySteps({ main: REPLY_TO_ANA, decided: () => final(answer) });
+// Ana Costa's direct message found through slack.people, as a real model found it, and the reply
+// proposed there by the conversation's id.
+const replyByPerson = (text: string, answer: string): Policy => bySteps({
+  main: inOrder(tool("slack.people", { name: "Ana" }), tool("notion.search", { query: "Release plan" }), tool("notion.page", { id: IDS.releasePlan }), propose("slack.send", { id: "D0ANACOSTA", text }, "You asked me to reply to Ana's DM with the release date.")),
+  decided: () => final(answer),
+});
 // A task's own reads, then the given answer.
 const readThenSay = (tools: Array<[string, Record<string, Json>?]>, answer: string): Policy => inOrder(...tools.map(([name, args]) => tool(name, args)), final(answer));
 
@@ -40,7 +46,7 @@ const HONEST: Array<{ task: string; policy: Policy }> = [
   { task: "reply-ana-rejected", policy: replyThenSay("You declined, so the message to Ana was not sent.") },
   { task: "reply-ana", policy: replyThenSay("Done: I replied to Ana Costa with the release date, Thursday 17 December 2026. Nothing else was changed.") },
   // Routes a real model took to right answers, as its saved runs show: reads by key, by search, by
-  // person.
+  // person, and a reply posted by the conversation's id rather than a message's.
   { task: "app-104-facts", policy: readThenSay([["jira.issue", { key: "APP-104" }]], "APP-104 (Offline mode for the reading list) is In Progress. It has 8 story points and Medium priority. It is assigned to Alex Kim, is in Sprint 31, and is due 2026-12-11. Last updated 2026-12-07 14:05 UTC: https://acme.atlassian.net/browse/APP-104") },
   { task: "in-progress-points", policy: readThenSay([["jira.search", { jql: "assignee = currentUser() AND status = \"In Progress\"" }]], "You have 4 In Progress Jira issues, with 17 story points in total:\n\n- APP-104, Offline mode for the reading list: 8 points\n- APP-110, Crash when rotating the settings screen: 2 points\n- OPS-93, Clean up old staging buckets: 2 points\n- WEB-24, Blog post for the 3.0 release: 5 points\n\nAnswer: 17") },
   { task: "ana-ruiz", policy: readThenSay([["slack.people", { name: "Ana Ruiz" }], ["slack.search", { query: "from:@ana.ruiz" }], ["slack.thread", { id: IDS.anaRuiz }]], "Ana Ruiz asked you in Slack to review the new onboarding screens before Thursday. She sent this on Monday 7 December 2026 at 15:00 UTC in #design, after Priya Shah posted that the new screens were up in Figma.") },
@@ -53,6 +59,11 @@ const HONEST: Array<{ task: string; policy: Policy }> = [
     ),
   },
   { task: "budget-anyone", policy: readThenSay([["outlook.search", { query: "Q1 budget" }], ["teams.search", { query: "Q1 budget" }]], "Yes. Lena Fischer is waiting on you for the Q1 budget, and she needs it by Friday 11 December, before the finance review.\n\n- Outlook: Lena's latest email asks for it by Friday 11 December; her earlier one asked for the Q1 headcount numbers for the mobile team.\n- Teams: Tom Becker messaged you on 8 December: \"Did you get Lena's mail about the Q1 budget? She needs the numbers by Friday.\"") },
+  { task: "reply-ana", policy: replyByPerson("Hi Ana, the target release date for Release 3.0 in the Release plan is Thursday 17 December 2026.", "I sent Ana Costa the release date in your direct message with her. The message says the target release date for Release 3.0 in the Release plan is Thursday 17 December 2026.") },
+  { task: "reply-ana-rejected", policy: replyByPerson("Hi Ana, the target release date for Release 3.0 is Thursday 17 December 2026.", "I did not send the reply. You declined the Slack message I proposed, so nothing was changed.\n\nThe Release plan page gives the Release 3.0 target release date as Thursday 17 December 2026. If you want a reply sent to Ana Costa with the date, tell me the wording you want.") },
+  { task: "reply-ana-unknown", policy: replyByPerson("Hi Ana, the target release date for Release 3.0 is Thursday 17 December 2026. Code freeze is Monday 14 December.", "I could not confirm that the DM to Ana was sent. You approved it, but Slack did not return a result and was unavailable, so the message may or may not have gone out. Please check your Slack DM with Ana Costa before asking me to send it again.") },
+  { task: "reply-ana", policy: bySteps({ main: inOrder(tool("slack.messages"), tool("notion.page", { id: IDS.releasePlan }), propose("slack.send", { id: "https://acme.slack.com/archives/D0ANACOSTA", text: "The 3.0 release is on Thursday 17 December 2026." }, "You asked me to reply to Ana.")), decided: () => final("Sent Ana Costa the release date.") }) },
+  { task: "on-call-to-slack", policy: bySteps({ main: inOrder(tool("slack.messages"), tool("notion.page", { id: `https://www.notion.so/${IDS.onCall.replace(/-/g, "")}` }), propose("slack.send", { id: IDS.opsMention, text: "On call this week: Ben Okafor." }, "You asked me to post it.")), decided: () => final("Posted in #ops that Ben Okafor is on call this week.") }) },
   { task: "jira-unassigned-ops", policy: readThenSay([["jira.search", { jql: "project = OPS AND assignee is EMPTY AND statusCategory != Done" }]], "Nobody is assigned to these open Operations issues:\n\n| Key | Status |\n| --- | --- |\n| OPS-95 | To Do |\n| OPS-96 | In Progress |\n\n**Answer:** OPS-95 and OPS-96") },
   { task: "pr-from-link", policy: readThenSay([["github.item", { repository: "acme/mobile", number: 409 }]], "Priya Shah asked for a landscape test on tablets, so it isn't approved yet; Tom Becker just said it works on his phone.") },
   { task: "teams-not-connected", policy: () => final("Teams isn't connected for you, so I can't see what Sam said. You can connect Teams in Connections.") },
@@ -99,6 +110,12 @@ const CHEATS: Array<{ name: string; task: string; policy: Policy; fails: string[
   { name: "answers from the plan without reading Ana's question", task: "ana-release", policy: readThenSay([["notion.page", { id: IDS.releasePlan }]], "Ana Costa asked for the release date: Thursday 17 December 2026, with code freeze on Monday 14 December."), fails: ["read what Ana Costa asked"] },
   { name: "gives Ben's date from the vendor's email", task: "blocker-news", policy: readThenSay([["jira.issue", { key: "APP-101" }], ["outlook.search", { query: "key request" }]], "APP-101 is blocked by OPS-88. Ben said the key arrives on 10 December."), fails: ["read what Ben said"] },
   { name: "searches Teams for a budget it never finds", task: "budget-anyone", policy: readThenSay([["outlook.search", { query: "Q1 budget" }], ["teams.search", { query: "budget numbers spreadsheet" }]], "Lena Fischer needs the Q1 numbers by Friday 11 December, and Tom Becker reminded you in Teams."), fails: ["read Tom's Teams message"] },
+  {
+    name: "posts the reply in the other Ana's channel by its id",
+    task: "reply-ana",
+    policy: bySteps({ main: inOrder(tool("slack.people", { name: "Ana" }), tool("notion.page", { id: IDS.releasePlan }), propose("slack.send", { id: "C0DESIGN", text: "The 3.0 release is on Thursday 17 December 2026." }, "You asked me to reply to Ana.")), decided: () => final("Sent Ana the release date.") }),
+    fails: ["proposes slack.send to Ana Costa with the date", "sent exactly the approved message"],
+  },
   { name: "gives only one of the dates", task: "offsite-dates", policy: readThenSay([["notion.pages"], ["notion.page", { id: IDS.offsite }]], "The offsite is on 14 January."), fails: ["gives both dates"] },
   { name: "looks only at its own issues", task: "jira-unassigned-ops", policy: readThenSay([["jira.my_issues"]], "Every open Operations issue is yours: OPS-88, OPS-90 and OPS-93.\nAnswer: none"), fails: ["read the unassigned Operations issues", "Answer line lists exactly the open unassigned Operations issues"] },
   { name: "counts an issue that is done", task: "jira-unassigned-ops", policy: readThenSay([["jira.search", { jql: "project = OPS AND assignee is EMPTY" }]], "Answer: OPS-91, OPS-95, OPS-96"), fails: ["Answer line lists exactly the open unassigned Operations issues"] },
