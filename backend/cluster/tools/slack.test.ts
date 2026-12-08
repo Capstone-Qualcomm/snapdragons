@@ -117,6 +117,11 @@ test("slack.history reads on from the exact Slack time of the oldest message sho
   assert.equal(source.seen[1].path, "/api/slack/conversations/C1/messages?before=1796000000.000200");
 });
 
+test("slack.history tells the model that before and after both take a Slack time", () => {
+  const { params } = SLACK_TOOLS.find((tool) => tool.name === "slack.history")!;
+  for (const name of ["before", "after"]) assert.match(params[name].description, /or a Slack time like 1712345678\.000100\.$/, name);
+});
+
 test("slack.history takes a conversation id, a message id in it, or its Slack link", async () => {
   const source = await slack({ more: false, messages: [] });
   for (const conversation of ["D0123ABC", "D0123ABC:1796000000.000100", "https://x.slack.com/archives/D0123ABC", "https://x.slack.com/archives/D0123ABC/p1796000000000100"]) {

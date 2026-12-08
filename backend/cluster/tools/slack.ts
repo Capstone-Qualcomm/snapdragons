@@ -109,7 +109,7 @@ export const SLACK_TOOLS: Tool[] = [
     params: {
       conversation: { type: "string", description: "A conversation id like C0123ABC (D… for a direct message) from slack.search, slack.people or slack.messages, a message id in it, or the conversation's Slack link." },
       before: { type: "string", description: "Only messages before this time, like 2026-12-01 or 2026-12-01T09:00:00Z, or a Slack time like 1712345678.000100." },
-      after: { type: "string", description: "Only messages after this time, like 2026-12-01." },
+      after: { type: "string", description: "Only messages after this time, like 2026-12-01 or 2026-12-01T09:00:00Z, or a Slack time like 1712345678.000100." },
     },
     required: ["conversation"],
     async run(args, ctx) {
