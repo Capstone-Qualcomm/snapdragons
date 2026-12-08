@@ -29,6 +29,17 @@ Never put real credentials in `.env.example`, frontend code, or a commit. The lo
 
 Start the project using `scripts/start-dev.sh`, open the frontend, and choose **Connect GitHub** on the Connections page. After authorizing the app, assigned open issues and pull requests appear in Today. Use **Comment** on a row to write and post a comment, or **Refresh** to load the list again. If you change the GitHub App's permissions, approve the updated permissions when prompted on the next GitHub authorization.
 
+Besides the list and the comment Today uses, the Assistant's agent calls these routes. A read works on any public repository and on those the app is installed on; a change works only where the app is installed and allowed to make it.
+
+| Method | Route | Action |
+| --- | --- | --- |
+| GET | `/api/github/search?q=` | Search issues and pull requests across GitHub, in GitHub's search syntax |
+| GET | `/api/github/api?path=` | One path in GitHub's REST API, read with a GET, returned as `answer` (an agent's last-resort read; the path is checked first, and only JSON up to 1 MB is passed on) |
+| GET | `/api/github/repositories` | The repositories the app is installed on, and the user's login |
+| GET | `/api/github/repos/{owner}/{repo}/issues/{number}` | One issue or pull request with its comments |
+| POST | `/api/github/repos/{owner}/{repo}/issues` | Create an issue: `title`, and optional `body`, `labels` and `assignees` |
+| POST | `/api/github/repos/{owner}/{repo}/issues/{number}` | Change an issue or pull request: any of `state`, `title`, `body`, `labels` and `assignees` |
+
 ## Verify the GitHub backend
 
 From `backend/github`, run:

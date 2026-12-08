@@ -5,6 +5,7 @@ import type { AgentContext, LoopDeps, ToolSpec, TurnCommand, TurnRec } from "./a
 import { Gone, runStep } from "./agentLoop.ts";
 import type { ClaimedStep } from "./agentLoop.ts";
 import { turnSha } from "./agentProtocol.ts";
+import { specsFor } from "./agentTools.ts";
 import type { Json } from "./plan.ts";
 import type { Message } from "./llm.ts";
 import { createQueue } from "./queue.ts";
@@ -36,7 +37,7 @@ function fakes(script: Script, { results, ...overrides }: Partial<LoopDeps> & { 
   const commits: Array<Omit<TurnCommand, "type" | "worker" | "task">> = [];
   let clock = 1000;
   const deps: LoopDeps = {
-    manifest: async () => MANIFEST,
+    manifest: async () => ({ tools: MANIFEST, about: [] }),
     model: async (messages, signal) => {
       prompts.push(messages);
       const next = script.shift();
@@ -127,6 +128,16 @@ test("a write called as a tool is refused without running it, and the model then
   assert.deepEqual(commits[1].yield, { kind: "propose", tool: "slack.send", args, why: "You asked me to reply." });
 });
 
+test("a proposal the tool's own check refuses is a repair turn, not a card, and the corrected one is proposed", async () => {
+  const manifest = [...MANIFEST, ...specsFor(["jira.update_issue"])];
+  const propose = (args: Record<string, Json>) => reply({ type: "propose", tool: "jira.update_issue", args, why: "You asked me to close it." });
+  const { deps, commits } = fakes([propose({ key: "APP-12" }), propose({ key: "APP-12", transitionId: "31" })], { manifest: async () => ({ tools: manifest, about: [] }) });
+  await runStep(step(), context({ tools: manifest.map((spec) => spec.name) }), deps, signal(), { backoffMs: 1 });
+  assert.deepEqual(lines(commits), ["1/1 repair failed", "2/1 propose jira.update_issue → propose"]);
+  assert.match(commits[0].rec.observation!, /^Give at least one change: transitionId, /);
+  assert.equal(commits[0].yield, undefined, "nothing is put to the person");
+});
+
 test("a spawn ends the step with its children, each given the step's read tools unless it named some", async () => {
   const { deps, commits } = fakes([reply({ type: "spawn", tasks: [{ label: "Jira", goal: "List my issues.", tools: ["jira.my_issues"] }, { label: "Slack", goal: "Find the thread." }] })]);
   await runStep(step(), context(), deps, signal(), { backoffMs: 1 });
@@ -180,13 +191,13 @@ test("a model call that fails for a passing reason is tried again, and one that 
   // 1 + 2 + 4 + 29 × 8 = 239 pauses of backoffMs: about a minute at the default 250 ms.
   assert.ok(Date.now() - startedAt >= 239, `gave up after ${Date.now() - startedAt} ms`);
   assert.deepEqual(lines(down.commits), ["1/1 final → final"]);
-  assert.equal(answerOf(down.commits), "The model could not be reached: The model call failed (HTTP 503).");
+  assert.equal(answerOf(down.commits), "Could not get an answer from the model: The model call failed (HTTP 503).");
   assert.equal(down.commits[0].rec.reply, "", "no reply was made up");
 
   const blocked = fakes([new Error("Model Armor blocked the prompt."), final("never asked")]);
   await runStep(step(), context(), blocked.deps, signal(), { backoffMs: 1 });
   assert.equal(blocked.prompts.length, 1, "a failure that would repeat is not tried again");
-  assert.equal(answerOf(blocked.commits), "The model could not be reached: Model Armor blocked the prompt.");
+  assert.equal(answerOf(blocked.commits), "Could not get an answer from the model: Model Armor blocked the prompt.");
 });
 
 test("a tool that cannot be reached is tried again, then fails that turn only, and the model tries another way", async () => {
@@ -206,6 +217,22 @@ test("a tool that cannot be reached is tried again, then fails that turn only, a
   assert.equal(calls, 1);
   assert.deepEqual(lines(broken.commits), ["1/1 tool jira.my_issues failed", "2/1 final → final"]);
   assert.equal(broken.commits[0].rec.observation, "The tool crashed.");
+});
+
+test("a read the app failed is run again when the model asks for it again, and only the step's turns bound how often", async () => {
+  let calls = 0;
+  const busy = { ok: false, text: "Jira did not answer in time (HTTP 504)." };
+  const flaky = fakes([tool("jira.my_issues"), tool("jira.my_issues"), final("Two issues.")], { tool: async () => (++calls === 1 ? busy : { ok: true, text: "2 issues" }) });
+  await runStep(step(), context(), flaky.deps, signal(), { backoffMs: 1 });
+  assert.deepEqual(lines(flaky.commits), ["1/1 tool jira.my_issues failed", "2/1 tool jira.my_issues ok", "3/1 final → final"]);
+  assert.match(flaky.prompts[1].at(-1)!.content, /^The tool failed:\n<data tool="jira\.my_issues">\nJira did not answer in time \(HTTP 504\)\.\n<\/data>/);
+  assert.equal(flaky.prompts[2].at(-1)!.content, '<data tool="jira.my_issues">\n2 issues\n</data>\n\nReply with your next action as one JSON object.');
+
+  // A model that keeps asking for the same failing read runs out of the step's turns, as with any other loop.
+  const stuck = fakes([tool("jira.my_issues"), tool("jira.my_issues"), tool("jira.my_issues")], { tool: async () => busy });
+  await runStep(step(), context({ turnsLeft: 3 }), stuck.deps, signal(), { backoffMs: 1 });
+  assert.deepEqual(lines(stuck.commits), ["1/1 tool jira.my_issues failed", "2/1 tool jira.my_issues failed", "3/1 final → final"]);
+  assert.deepEqual(stuck.commits[2].yield, { kind: "final", answer: "Ran out of turns before finding anything.", failed: true });
 });
 
 test("an abort during the model call commits nothing and calls no tool", async () => {
@@ -250,6 +277,55 @@ test("a step that uses up its turns without answering fails with what it last fo
   assert.deepEqual(toolCalls, ["jira.my_issues", "slack.messages"]);
   assert.deepEqual(lines(commits), ["1/1 tool jira.my_issues ok", "2/1 tool slack.messages ok", "3/1 final → final"]);
   assert.deepEqual(commits[2].yield, { kind: "final", answer: "Ran out of turns. So far: slack.messages result 2", failed: true });
+});
+
+const apps = (...names: string[]) => reply({ type: "apps", apps: names });
+
+test("a step opens the apps it needs, is shown their tools from its next turn, and a board taking over shows the same", async () => {
+  const { deps, commits, prompts, toolCalls } = fakes([apps("Slack", "notion"), tool("slack.thread", { id: "C1:2" }), final("Ana is waiting.")]);
+  await runStep(step(), context(), deps, signal(), { backoffMs: 1 });
+  assert.deepEqual(lines(commits), ["1/1 apps", "2/1 tool slack.thread ok", "3/1 final → final"]);
+  assert.deepEqual(toolCalls, ["slack.thread"], "opening apps runs no tool");
+  const { rec } = commits[0];
+  assert.deepEqual(rec.apps, ["slack", "notion"]);
+  assert.equal(rec.observation, 'Open now: Slack, Notion. Their tools are listed in full under "## Tools" in the first message.');
+  assert.equal(rec.sha, turnSha(rec.reply, rec.observation));
+  assert.ok(!prompts[0][1].content.includes("- slack.thread:"), "nothing is open at first");
+  assert.match(prompts[1][1].content, /\n- slack\.thread: .*\n {2}- id \(string, required\)/);
+  assert.match(prompts[1][1].content, /\n- Jira: jira\.my_issues\.\n/);
+
+  // Another board that takes the step over after the apps turn builds the same prompt from the log.
+  const resumed = fakes([final("Ana is waiting.")]);
+  await runStep(step([rec], 2), context({ turnsLeft: 11 }), resumed.deps, signal(), { backoffMs: 1 });
+  assert.deepEqual(resumed.prompts[0], prompts[1]);
+});
+
+test("an empty or unknown choice of apps is a repair turn that says exactly what to send", async () => {
+  const { deps, commits } = fakes([apps(), apps("trello"), apps("jira"), final("Done.")]);
+  await runStep(step(), context(), deps, signal(), { backoffMs: 1 });
+  assert.deepEqual(lines(commits), ["1/1 repair failed", "2/1 repair failed", "3/1 apps", "4/1 final → final"]);
+  assert.equal(commits[0].rec.observation, '"apps" must be a list of the apps to open, from: jira, slack, notion. Like {"type": "apps", "apps": ["jira"]}.');
+  assert.equal(commits[1].rec.observation, '"trello" is not one of your apps here. Choose from: jira, slack, notion.');
+});
+
+test("a tool of an app that is not open runs when its arguments are right, and is told how to see them when not", async () => {
+  const { deps, commits, toolCalls } = fakes([tool("slack.thread"), tool("slack.thread", { id: "C1:2" }), final("Done.")]);
+  await runStep(step(), context(), deps, signal(), { backoffMs: 1 });
+  assert.deepEqual(lines(commits), ["1/1 repair failed", "2/1 tool slack.thread ok", "3/1 final → final"]);
+  assert.equal(commits[0].rec.observation, `slack.thread needs the argument "id" (string). To see slack.thread's arguments, open Slack with "apps".`);
+  assert.deepEqual(toolCalls, ["slack.thread"]);
+});
+
+test("a step with nothing open can still answer on its last turn, and opening apps then is not an answer", async () => {
+  const answered = fakes([final("Nothing needed.")]);
+  await runStep(step(), context({ turnsLeft: 1 }), answered.deps, signal(), { backoffMs: 1 });
+  assert.ok(answered.prompts[0][1].content.includes("Your tools come from these apps"));
+  assert.equal(answerOf(answered.commits), "Nothing needed.");
+
+  const opened = fakes([apps("jira"), apps("slack")]);
+  await runStep(step(), context({ turnsLeft: 2 }), opened.deps, signal(), { backoffMs: 1 });
+  assert.deepEqual(lines(opened.commits), ["1/1 apps", "2/1 final → final"]);
+  assert.deepEqual(opened.commits[1].yield, { kind: "final", answer: "Ran out of turns before finding anything.", failed: true });
 });
 
 test("an observation longer than MAX_OBSERVATION is cut before it is hashed and committed", async () => {
@@ -307,7 +383,7 @@ test("the same loop runs differently shaped tasks with no task-specific code", a
 
 test("the step's tools are asked for once, and a gateway that is down for a moment is waited out", async () => {
   let asks = 0;
-  const { deps, commits, prompts } = fakes([tool("jira.my_issues"), final("Done.")], { manifest: async () => (++asks < 3 ? Promise.reject(new Error("The gateway could not answer (HTTP 503).")) : MANIFEST) });
+  const { deps, commits, prompts } = fakes([tool("jira.my_issues"), final("Done.")], { manifest: async () => (++asks < 3 ? Promise.reject(new Error("The gateway could not answer (HTTP 503).")) : { tools: MANIFEST, about: [] }) });
   await runStep(step(), context(), deps, signal(), { backoffMs: 1 });
   assert.equal(asks, 3);
   assert.equal(prompts.length, 2);
@@ -348,7 +424,7 @@ test("only the answers the loop writes because the step failed are marked failed
     return last?.kind === "final" ? [last.answer.split(":")[0], last.failed ?? false] : assert.fail("no final");
   };
   assert.deepEqual(await ending([final("Two issues.")]), ["Two issues.", false]);
-  assert.deepEqual(await ending([new Error("Model Armor blocked the prompt.")]), ["The model could not be reached", true]);
+  assert.deepEqual(await ending([new Error("Model Armor blocked the prompt.")]), ["Could not get an answer from the model", true]);
   assert.deepEqual(await ending(["nope", "nope", "nope"]), ["I could not work out a valid next step", true]);
   assert.deepEqual(await ending([tool("jira.my_issues")], { turnsLeft: 1 }), ["Ran out of turns before finding anything.", true]);
   // What it found still goes to the person, but it is not an answer.
@@ -382,7 +458,7 @@ test("after a six-way split the continuation is not offered a write it has no st
   assert.equal(continuation.agent.stepsLeft, 0);
   assert.ok(!continuation.prompts[0][1].content.includes('"type":"propose"'), "the write is not offered");
   assert.deepEqual(lines(continuation.commits), ["1/1 repair failed", "2/1 final → final"]);
-  assert.equal(continuation.commits[0].rec.observation, 'You cannot use "propose" in this step. Use one of: tool, final.');
+  assert.equal(continuation.commits[0].rec.observation, 'You cannot use "propose" in this step. Use one of: apps, tool, final.');
   const job = queue.state().jobs[0];
   assert.equal(job.agent!.error, undefined);
   assert.equal(job.agent!.result, "All six parts answered.");
@@ -402,6 +478,6 @@ test("a split the job no longer has the turns for is refused with a repair turn,
   const offered = continuation.prompts.map((messages) => messages[1].content.match(/^- "spawn":.*at most (\d+)\./m)?.[1] ?? null);
   assert.deepEqual(offered, ["3", "3", "3", "3", "3", "3", "2", null, null, null]);
   assert.deepEqual(lines(continuation.commits).slice(-2), ["9/1 repair failed", "10/1 final → final"]);
-  assert.equal(continuation.commits[8].rec.observation, 'You cannot use "spawn" in this step. Use one of: tool, propose, final.');
+  assert.equal(continuation.commits[8].rec.observation, 'You cannot use "spawn" in this step. Use one of: apps, tool, propose, final.');
   assert.equal(queue.state().jobs[0].agent!.result, "Put together a and b.");
 });
