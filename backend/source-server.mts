@@ -36,8 +36,9 @@ export const API_PATH_MAX = 2000;
 export const API_ANSWER_MAX = 1024 * 1024;
 
 // Why a path is not one that may be read, or null when it may. path is the part after the API's
-// base, starting "/", without the query; query is the query.
-export type ApiRule = (path: string, query: URLSearchParams) => string | null;
+// base, starting "/", without the query; query is the query; decoded is the path with every
+// percent-encoding undone, for a rule that refuses a name, so an encoded form cannot get past it.
+export type ApiRule = (path: string, query: URLSearchParams, decoded: string) => string | null;
 
 // The path and query an agent asked to read, checked before anything is sent: relative to the app's
 // fixed API base (like https://api.github.com), still on exactly that origin and under that base after
@@ -86,7 +87,7 @@ export function apiPath(value: unknown, base: string, rule: ApiRule): { path: st
   if (url.origin !== root.origin || url.username || url.password || url.hash || url.pathname !== `${basePath}${path}`) {
     return { error: "The path must stay within the API it is sent to." };
   }
-  const refused = rule(path, url.searchParams);
+  const refused = rule(path, url.searchParams, decoded);
   return refused ? { error: refused } : { path: `${path}${url.search}` };
 }
 

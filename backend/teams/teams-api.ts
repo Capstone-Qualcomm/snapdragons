@@ -55,9 +55,9 @@ const graphOrigin = "https://graph.microsoft.com";
 // What an agent's last-resort read may ask Graph for: the person's own data under /v1.0/me and the
 // chats under /v1.0/chats, where every GET is a read. getAllMessages is refused: it is a metered
 // export API Graph bills for, and a delegated token cannot use it anyway.
-const readable: ApiRule = (path) => {
+const readable: ApiRule = (path, _query, decoded) => {
   if (!(path === "/v1.0/me" || path.startsWith("/v1.0/me/") || path.startsWith("/v1.0/chats/"))) return "Only paths under /v1.0/me/ or /v1.0/chats/ can be read, like /v1.0/me/chats.";
-  return /getAllMessages/i.test(path) ? "getAllMessages is a billed export API, so it is not used here: read one chat's messages instead." : null;
+  return /getAllMessages/i.test(decoded) ? "getAllMessages is a billed export API, so it is not used here: read one chat's messages instead." : null;
 };
 // Chat ids look like 19:abc@thread.v2 or 19:a_b@unq.gbl.spaces.
 const chatIdShape = /^19:[\w.@-]{1,250}$/;
