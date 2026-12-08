@@ -217,12 +217,13 @@ export async function runTask(task: Task, model: Model, { progress = false } = {
   }
 
   // A step that throws is handed back and claimed again, and only the job's deadline would end it,
-  // which this clock never reaches. Nothing else here takes a step from a board, so a step claimed
-  // MAX_CLAIMS times has thrown, and the run ends as a failed one.
+  // which this clock never reaches. Nothing else here takes a step from a board, so a step handed back
+  // MAX_CLAIMS times has thrown that often, and the run ends as a failed one. A try still going is not
+  // counted: it may yet finish.
   let stuck: string | null = null;
   while (queue.save().jobs.find((entry) => entry.id === job.id)!.doneAt === null) {
     for (const record of queue.save().actions.filter((entry) => entry.job === job.id && entry.status === "proposed")) await decide(record);
-    if (queue.save().tasks.some((entry) => entry.job === job.id && entry.runs.length >= MAX_CLAIMS)) {
+    if (queue.save().tasks.some((entry) => entry.job === job.id && entry.runs.filter((run) => run.outcome === "lost").length >= MAX_CLAIMS)) {
       stuck = `A step stopped without finishing ${MAX_CLAIMS} times, so the run was ended.`;
       apply({ type: "cancel", job: job.id });
     }

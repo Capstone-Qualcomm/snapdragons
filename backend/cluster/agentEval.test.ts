@@ -358,3 +358,12 @@ test("a run whose step throws every time ends with a reason", { timeout: LIMIT }
   assert.match(run.error ?? "", /stopped without finishing 3 times/);
   assert.ok(verdict.failed.some((failure) => failure.check === "answered"));
 });
+
+// Only a try that ended counts, so a third try that is still waiting on the model is let finish.
+test("a step that throws twice and then answers slowly still finishes", { timeout: LIMIT }, async () => {
+  const answer = scripted(taskById("weather").perfect);
+  let calls = 0;
+  const { run } = await runTask(taskById("weather"), async (messages) => (++calls <= 2 ? (undefined as unknown as string) : (await new Promise((done) => setTimeout(done, 200)), answer(messages))));
+  assert.equal(run.error, null);
+  assert.match(run.answer ?? "", /can't check the weather/);
+});
