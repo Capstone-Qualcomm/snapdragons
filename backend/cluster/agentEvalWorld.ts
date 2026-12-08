@@ -211,6 +211,28 @@ function githubWhole(item: (typeof GITHUB)[number]) {
   };
 }
 
+// GitHub's issue search, as far as people usually write it: words in the title, and is:, state:, repo:,
+// org:, assignee:, author:, involves: and review-requested: (@me is the person); sort: is taken and
+// ignored. Everything here is open and assigned to the person, and nobody is asked to review.
+function githubSearch(query: string) {
+  const me = (value: string) => (value === "@me" ? "alex-kim" : value.toLowerCase());
+  const tests = [...query.matchAll(/([\w-]+):(\S+)|(\S+)/g)].map(([, key, value, word]): ((item: ReturnType<typeof githubWhole>) => boolean) => {
+    switch (key?.toLowerCase()) {
+      case "is": case "state": return (item) => ({ pr: item.kind === "pull_request", issue: item.kind === "issue", open: true } as Record<string, boolean>)[value.toLowerCase()] ?? false;
+      case "repo": return (item) => item.repository === value.toLowerCase();
+      case "org": case "user": return (item) => item.repository.startsWith(`${value.toLowerCase()}/`);
+      case "assignee": return (item) => item.assignees.includes(me(value));
+      case "author": return (item) => item.author === me(value);
+      case "involves": return (item) => [item.author, ...item.assignees].includes(me(value));
+      case "review-requested": return () => false;
+      case "sort": return () => true;
+      default: return (item) => item.title.toLowerCase().includes((word ?? `${key}:${value}`).toLowerCase());
+    }
+  });
+  const results = GITHUB.map(githubWhole).filter((item) => tests.every((test) => test(item))).map(({ body: _body, thread: _thread, pullRequest: _pull, stateReason: _reason, milestone: _milestone, createdAt: _created, closedAt: _closed, ...item }) => item);
+  return { total: results.length, incomplete: false, results };
+}
+
 // ---- Slack: each message's id is its conversation and its timestamp, as the Slack backend makes them.
 // A message with a kind is in the list (a mention, or a direct message not yet answered); the rest are
 // only seen when the conversation is read or searched.
@@ -519,6 +541,7 @@ function read(source: string, path: string): Answer {
     const item = GITHUB.find((entry) => entry.repository === `${id![0]}/${id![1]}` && entry.number === Number(id![2]));
     return found(item && githubWhole(item), "GitHub could not find that issue or pull request.");
   }
+  if (route === "/api/github/search") return [200, githubSearch(query("q"))];
   if (route === "/api/slack/messages") return [200, { messages: slackList() }];
   if (route === "/api/slack/search") return [200, slackSearch(query("query"))];
   if (route === "/api/slack/people") return [200, slackPeople(query("name"))];
