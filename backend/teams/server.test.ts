@@ -367,6 +367,20 @@ test("reads at most two pages of chats, only from Microsoft Graph", async () => 
   assert.deepEqual(await getJson(otherBase + "/api/teams/chats"), [502, { error: "Microsoft Graph returned an unexpected page URL." }]);
 });
 
+test("stops asking for more chats when Graph keeps sending empty pages that point to more", async () => {
+  let pages = 0;
+  const { fetchImpl } = fakeMicrosoft((url) => {
+    if (url.pathname !== "/v1.0/me/chats") return undefined;
+    pages += 1;
+    return Response.json({ value: [], "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/chats?page=2" });
+  });
+  const base = await startServer(fetchImpl);
+  await connectTeams(base);
+
+  assert.deepEqual(await getJson(base + "/api/teams/chats"), [200, { me: "Sam Tester", chats: [] }]);
+  assert.ok(pages <= 5, `asked Graph for ${pages} pages`);
+});
+
 test("passes on a chat list Teams refused, and a failure as 502", async () => {
   let answer = new Response(null, { status: 500 });
   const { fetchImpl } = fakeMicrosoft((url) => (url.pathname === "/v1.0/me/chats" ? answer : undefined));

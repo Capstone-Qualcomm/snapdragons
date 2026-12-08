@@ -76,6 +76,7 @@ const lookbackMs = 7 * 24 * 60 * 60 * 1000;
 const maxChats = 40;
 // Graph gives at most 50 chats a page; two pages are the 100 most recently active.
 const maxListedChats = 100;
+const maxChatPages = 5;
 const maxQuery = 200;
 const maxSearch = 500;
 const searchSize = 25;
@@ -205,7 +206,8 @@ export function createTeamsApi({ teamsConnection, fetchImpl = globalThis.fetch, 
     first.searchParams.set("$orderby", "lastMessagePreview/createdDateTime desc");
     const chats: TeamsChat[] = [];
     let next: URL | undefined = first;
-    while (next && chats.length < maxListedChats) {
+    // A page cap too, so pages that bring no chats but point to more cannot keep it asking forever.
+    for (let pages = 0; next && chats.length < maxListedChats && pages < maxChatPages; pages += 1) {
       const page = await graph(next, "load your chats");
       if (!Array.isArray(page.value)) throw new TeamsError("Microsoft Graph returned an unexpected Teams chat list.", 502);
       chats.push(...(page.value as GraphChat[]).filter((chat) => typeof chat.id === "string").map(toChat));
