@@ -221,9 +221,11 @@ export function createOutlookApi({ outlookConnection, fetchImpl = globalThis.fet
     }
   }
 
+  // Graph puts a comment above the forwarded email; a message body would replace the email instead.
+  // Graph adds the comment to the email's HTML, so it is escaped the same way as a body.
   async function forwardMessage(messageId: string, to: string[], comment: string): Promise<void> {
-    const message = { toRecipients: recipients(to), ...(comment.trim() ? { body: htmlBody(comment) } : {}) };
-    await graph(`/v1.0/me/messages/${messagePath(messageId)}/forward`, "forward this message", "send", { method: "POST", json: { message } });
+    const forward = { ...(comment.trim() ? { comment: htmlBody(comment).content } : {}), toRecipients: recipients(to) };
+    await graph(`/v1.0/me/messages/${messagePath(messageId)}/forward`, "forward this message", "send", { method: "POST", json: forward });
   }
 
   // Graph answers 202 with no id: the message is accepted for delivery and saved in Sent Items.

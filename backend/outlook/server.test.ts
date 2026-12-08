@@ -385,11 +385,12 @@ test("forwards an email with an optional comment", async () => {
   const base = await startServer(fetchImpl);
   await connectOutlook(base);
 
-  assert.equal((await post(base, "/api/outlook/messages/m1/forward", { to: ["lee@example.com"], comment: "FYI" })).status, 200);
+  assert.equal((await post(base, "/api/outlook/messages/m1/forward", { to: ["lee@example.com"], comment: "FYI <b>Q3</b>\nSam" })).status, 200);
   assert.equal((await post(base, "/api/outlook/messages/m1/forward", { to: ["lee@example.com"] })).status, 200);
   const [withComment, without] = calls.filter((call) => call.path.endsWith("/forward")).map((call) => JSON.parse(call.body!));
-  assert.deepEqual(withComment, { message: { toRecipients: [{ emailAddress: { address: "lee@example.com" } }], body: { contentType: "HTML", content: "<p>FYI</p>" } } });
-  assert.deepEqual(without, { message: { toRecipients: [{ emailAddress: { address: "lee@example.com" } }] } });
+  // A comment, not a message body: a body would replace the forwarded email.
+  assert.deepEqual(withComment, { comment: "<p>FYI &lt;b&gt;Q3&lt;/b&gt;<br>Sam</p>", toRecipients: [{ emailAddress: { address: "lee@example.com" } }] });
+  assert.deepEqual(without, { toRecipients: [{ emailAddress: { address: "lee@example.com" } }] });
 
   assert.equal((await post(base, "/api/outlook/messages/m1/forward", { to: [] })).status, 400);
   assert.equal((await post(base, "/api/outlook/messages/m1/forward", { to: ["lee@example.com"], comment: 3 })).status, 400);
