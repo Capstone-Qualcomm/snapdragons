@@ -24,8 +24,8 @@ const turn = (n: number, extra: Partial<TurnRec>): TurnRec => ({ n, run: 1, work
 const opens = (n: number, apps: string[]) => turn(n, { kind: "apps", tool: undefined, ok: undefined, apps, reply: JSON.stringify({ thought: "t", action: { type: "apps", apps } }), observation: `Open now: ${apps.join(", ")}.` });
 const roles = (messages: Array<{ role: string }>) => messages.map((message) => message.role).join(" ");
 
-const parse = (action: unknown, options: { child?: boolean; tools?: string[]; stepsLeft?: number; turnsSpare?: number } = {}) =>
-  parseAction(JSON.stringify({ thought: "t", action }), { manifest: MANIFEST, child: options.child ?? false, toolsAllowed: options.tools ?? TOOLS, stepsLeft: options.stepsLeft ?? 7, turnsSpare: options.turnsSpare ?? 40 });
+const parse = (action: unknown, options: { child?: boolean; tools?: string[]; open?: string[]; stepsLeft?: number; turnsSpare?: number } = {}) =>
+  parseAction(JSON.stringify({ thought: "t", action }), { manifest: MANIFEST, child: options.child ?? false, toolsAllowed: options.tools ?? TOOLS, open: options.open ?? ["jira", "slack"], stepsLeft: options.stepsLeft ?? 7, turnsSpare: options.turnsSpare ?? 40 });
 const error = (result: ReturnType<typeof parseAction>) => (result.ok ? assert.fail(`accepted: ${JSON.stringify(result.action)}`) : result.error);
 
 test("a fresh root step gets a short system message, then the rules, its tools, one example per action and the request", () => {
@@ -138,10 +138,17 @@ test("parseAction takes the apps to open by name, however capitalised, and says 
   assert.equal(error(parse({ type: "apps", apps: ["slack"] }, { child: true, tools: ["jira.my_issues", "slack.send", "github.my_issues"] })), '"slack" is not one of your apps here. Choose from: jira, github.');
 });
 
-test("a tool of an app that is not open can still be called, since what a step may do does not change", () => {
-  assert.ok(parse({ type: "tool", tool: "jira.my_issues" }).ok);
-  assert.ok(parse({ type: "tool", tool: "slack.thread", args: { id: "C1:2" } }).ok);
-  assert.ok(parse({ type: "propose", tool: "slack.send", args: { id: "C1:2", text: "On it" }, why: "Asked to." }).ok);
+test("a tool of an app that is not open can still be called, and wrong arguments say how to see the right ones", () => {
+  const closed = { open: [] };
+  assert.ok(parse({ type: "tool", tool: "jira.my_issues" }, closed).ok);
+  assert.ok(parse({ type: "tool", tool: "slack.thread", args: { id: "C1:2" } }, closed).ok);
+  assert.ok(parse({ type: "propose", tool: "slack.send", args: { id: "C1:2", text: "On it" }, why: "Asked to." }, closed).ok);
+  assert.equal(error(parse({ type: "tool", tool: "slack.thread", args: {} }, closed)), `slack.thread needs the argument "id" (string). To see slack.thread's arguments, open Slack with "apps".`);
+  assert.equal(error(parse({ type: "propose", tool: "slack.send", args: { id: "C1:2", body: "On it" }, why: "Asked to." }, { open: ["jira"] })), `slack.send has no argument "body". Its arguments: id, text. To see slack.send's arguments, open Slack with "apps".`);
+  // With its app open the model has seen the arguments, so the reason alone is enough.
+  assert.equal(error(parse({ type: "tool", tool: "slack.thread", args: {} }, { open: ["slack"] })), 'slack.thread needs the argument "id" (string).');
+  // A reason that is not about the arguments gets no hint.
+  assert.equal(error(parse({ type: "propose", tool: "slack.send", args: { id: "C1:2", text: "On it" } }, closed)), 'propose needs a "why": one sentence telling the person why their request calls for this change.');
 });
 
 test("on the last turn the final message says it must answer with final", () => {
@@ -349,7 +356,7 @@ test("parseAction accepts each action, fills in defaults, and reads fenced or pr
   assert.deepEqual(parse({ type: "propose", tool: "slack.send", args: { id: "C1:2", text: "On it" }, why: "You asked me to reply." }), { ok: true, action: { type: "propose", tool: "slack.send", args: { id: "C1:2", text: "On it" }, why: "You asked me to reply." } });
   assert.deepEqual(parse({ type: "final", answer: "Two issues block the sprint." }), { ok: true, action: { type: "final", answer: "Two issues block the sprint." } });
   assert.deepEqual(parse({ type: "final", answer: { headline: "Two", items: [1] } }), { ok: true, action: { type: "final", answer: '{"headline":"Two","items":[1]}' } });
-  const options = { manifest: MANIFEST, child: false, toolsAllowed: TOOLS, stepsLeft: 7, turnsSpare: 40 };
+  const options = { manifest: MANIFEST, child: false, toolsAllowed: TOOLS, open: ["jira", "slack"], stepsLeft: 7, turnsSpare: 40 };
   const final = { ok: true, action: { type: "final", answer: "Done." } };
   assert.deepEqual(parseAction('```json\n{"thought":"t","action":{"type":"final","answer":"Done."}}\n```', options), final);
   assert.deepEqual(parseAction('Sure! Here is my action:\n{"thought":"t","action":{"type":"final","answer":"Done."}}\nHope that helps.', options), final);
@@ -357,7 +364,7 @@ test("parseAction accepts each action, fills in defaults, and reads fenced or pr
 });
 
 test("parseAction rejects a reply the loop cannot act on, saying what to fix", () => {
-  const options = { manifest: MANIFEST, child: false, toolsAllowed: TOOLS, stepsLeft: 7, turnsSpare: 40 };
+  const options = { manifest: MANIFEST, child: false, toolsAllowed: TOOLS, open: ["jira", "slack"], stepsLeft: 7, turnsSpare: 40 };
   assert.equal(error(parseAction("  \n", options)), "empty reply");
   assert.match(error(parseAction("I think we should look at Jira.", options)), /^Your reply was not JSON/);
   assert.match(error(parseAction('{"thought":"t"}', options)), /^Put the action in "action"/);
@@ -456,7 +463,7 @@ test("text the model wrote or an app returned cannot pose as a tool's name, clos
 
 test("a required argument is only found among the arguments given, never on every object", () => {
   const odd: ToolSpec = { name: "odd.tool", source: "odd", write: false, description: "Odd.", params: { constructor: { type: "string" as const, description: "c" }, toString: { type: "string" as const, description: "t" } }, required: ["constructor", "toString"] };
-  const options = { manifest: [odd], child: false, toolsAllowed: [odd.name], stepsLeft: 7, turnsSpare: 40 };
+  const options = { manifest: [odd], child: false, toolsAllowed: [odd.name], open: ["odd"], stepsLeft: 7, turnsSpare: 40 };
   const reply = (args: Record<string, string>) => JSON.stringify({ thought: "t", action: { type: "tool", tool: "odd.tool", args } });
   assert.equal(error(parseAction(reply({}), options)), 'odd.tool needs the argument "constructor" (string).');
   assert.equal(error(parseAction(reply({ constructor: "a" }), options)), 'odd.tool needs the argument "toString" (string).');
@@ -510,7 +517,7 @@ const LISTS: ToolSpec[] = [
     required: ["to"],
   },
 ];
-const proposeList = (args: unknown) => parseAction(JSON.stringify({ thought: "t", action: { type: "propose", tool: "mail.send", args, why: "Asked to." } }), { manifest: LISTS, child: false, toolsAllowed: ["jira.my_issues", "mail.send"], stepsLeft: 7, turnsSpare: 40 });
+const proposeList = (args: unknown) => parseAction(JSON.stringify({ thought: "t", action: { type: "propose", tool: "mail.send", args, why: "Asked to." } }), { manifest: LISTS, child: false, toolsAllowed: ["jira.my_issues", "mail.send"], open: ["jira", "outlook"], stepsLeft: 7, turnsSpare: 40 });
 
 test("the model is told a list argument is a list, how to write one, and how many it may hold", () => {
   const brief = buildMessages(context({ tools: ["jira.my_issues", "mail.send"] }), [opens(1, ["outlook"])], LISTS, { lastTurn: false })[1].content;

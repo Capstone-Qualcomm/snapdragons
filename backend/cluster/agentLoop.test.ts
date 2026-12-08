@@ -297,6 +297,14 @@ test("an empty or unknown choice of apps is a repair turn that says exactly what
   assert.equal(commits[1].rec.observation, '"trello" is not one of your apps here. Choose from: jira, slack, notion.');
 });
 
+test("a tool of an app that is not open runs when its arguments are right, and is told how to see them when not", async () => {
+  const { deps, commits, toolCalls } = fakes([tool("slack.thread"), tool("slack.thread", { id: "C1:2" }), final("Done.")]);
+  await runStep(step(), context(), deps, signal(), { backoffMs: 1 });
+  assert.deepEqual(lines(commits), ["1/1 repair failed", "2/1 tool slack.thread ok", "3/1 final → final"]);
+  assert.equal(commits[0].rec.observation, `slack.thread needs the argument "id" (string). To see slack.thread's arguments, open Slack with "apps".`);
+  assert.deepEqual(toolCalls, ["slack.thread"]);
+});
+
 test("a step with nothing open can still answer on its last turn, and opening apps then is not an answer", async () => {
   const answered = fakes([final("Nothing needed.")]);
   await runStep(step(), context({ turnsLeft: 1 }), answered.deps, signal(), { backoffMs: 1 });

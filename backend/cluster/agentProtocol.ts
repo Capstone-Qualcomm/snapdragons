@@ -384,7 +384,8 @@ export function buildMessages(context: AgentContext, turns: TurnRec[], manifest:
 // ---- Checking a reply.
 
 export type Parsed = { ok: true; action: Action } | { ok: false; error: string };
-export type ParseOptions = Room & { manifest: ToolSpec[]; child: boolean; toolsAllowed: string[] };
+// open is the apps the step has open, as openApps gives them.
+export type ParseOptions = Room & { manifest: ToolSpec[]; child: boolean; toolsAllowed: string[]; open: string[] };
 
 // A reply that fails a check. The message goes back to the model as is, so it says what to fix.
 class Invalid extends Error {}
@@ -447,6 +448,17 @@ function checkArgs(tool: ToolSpec, args: unknown): Record<string, Json> {
   return args as Record<string, Json>;
 }
 
+// A tool's arguments, checked. A tool of an app that is not open may still be called, but the model has
+// not been shown its arguments, so when they are wrong it is told how to see them.
+function argsFor(tool: ToolSpec, args: unknown, open: string[]): Record<string, Json> {
+  try {
+    return checkArgs(tool, args);
+  } catch (cause) {
+    if (cause instanceof Invalid && !open.includes(tool.source)) invalid(`${cause.message} To see ${tool.name}'s arguments, open ${titleOf(tool.source)} with "apps".`);
+    throw cause;
+  }
+}
+
 const isNames = (value: unknown): value is string[] => Array.isArray(value) && value.every((name) => typeof name === "string");
 
 // The apps an "apps" action names, each one of the step's, in the order its tools come. A name is taken
@@ -471,7 +483,7 @@ function checkTask(task: unknown, n: number, reads: string[]): { label: string; 
   return { label: label.trim(), goal: goal.trim(), tools: tools.length ? tools : reads };
 }
 
-function checkAction(action: Record<string, unknown>, tools: ToolSpec[], manifest: ToolSpec[], child: boolean, room: Room): Action {
+function checkAction(action: Record<string, unknown>, tools: ToolSpec[], open: string[], manifest: ToolSpec[], child: boolean, room: Room): Action {
   const types = actionsFor(tools, child, room);
   const type = action.type as Action["type"];
   if (!types.includes(type)) {
@@ -482,7 +494,7 @@ function checkAction(action: Record<string, unknown>, tools: ToolSpec[], manifes
       return { type, apps: checkApps(action.apps, appsOf(tools)) };
     case "tool": {
       const tool = lookup(action.tool, tools, manifest);
-      return { type, tool: tool.name, args: checkArgs(tool, action.args) };
+      return { type, tool: tool.name, args: argsFor(tool, action.args, open) };
     }
     case "spawn": {
       const { tasks } = action;
@@ -494,7 +506,7 @@ function checkAction(action: Record<string, unknown>, tools: ToolSpec[], manifes
     case "propose": {
       const tool = lookup(action.tool, tools, manifest);
       if (!tool.write) invalid(`"${tool.name}" only reads, so call it with a "tool" action instead of proposing it.`);
-      const args = checkArgs(tool, action.args);
+      const args = argsFor(tool, action.args, open);
       if (argsLength(args) > MAX_ARGS) invalid(`The arguments are too long for the person to review (over ${MAX_ARGS.toLocaleString("en-US")} characters). Shorten them.`);
       if (typeof action.why !== "string" || !action.why.trim()) invalid('propose needs a "why": one sentence telling the person why their request calls for this change.');
       return { type, tool: tool.name, args, why: action.why.trim() };
@@ -509,10 +521,10 @@ function checkAction(action: Record<string, unknown>, tools: ToolSpec[], manifes
 }
 
 // The action in a reply, checked against what this step may do, or why it cannot be used.
-export function parseAction(reply: string, { manifest, child, toolsAllowed, stepsLeft, turnsSpare }: ParseOptions): Parsed {
+export function parseAction(reply: string, { manifest, child, toolsAllowed, open, stepsLeft, turnsSpare }: ParseOptions): Parsed {
   if (!reply.trim()) return { ok: false, error: "empty reply" };
   try {
-    return { ok: true, action: checkAction(actionIn(reply), toolsFor(manifest, toolsAllowed, child), manifest, child, { stepsLeft, turnsSpare }) };
+    return { ok: true, action: checkAction(actionIn(reply), toolsFor(manifest, toolsAllowed, child), open, manifest, child, { stepsLeft, turnsSpare }) };
   } catch (cause) {
     if (cause instanceof Invalid) return { ok: false, error: cause.message };
     throw cause;

@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { MAX_OBSERVATION, MAX_REPLY } from "./agent.ts";
 import type { Action, AgentContext, LoopDeps, ToolSpec, TurnCommand, TurnRec, Yield } from "./agent.ts";
-import { buildMessages, cut, parseAction, turnSha } from "./agentProtocol.ts";
+import { buildMessages, cut, openApps, parseAction, turnSha } from "./agentProtocol.ts";
 import { TITLES } from "./tools/shared.ts";
 
 // One agent step, turn by turn: ask the model for an action, check it, run it if it is a read,
@@ -114,7 +114,7 @@ function ranOut(turns: TurnRec[]): Outcome {
 
 async function outcomeOf(reply: string, step: Step, turns: TurnRec[], lastTurn: boolean, repairs: number): Promise<Outcome> {
   const { manifest, context } = step;
-  const parsed = parseAction(reply, { manifest, child: context.child, toolsAllowed: context.tools, stepsLeft: context.stepsLeft, turnsSpare: context.turnsSpare });
+  const parsed = parseAction(reply, { manifest, child: context.child, toolsAllowed: context.tools, open: openApps(context, turns, manifest), stepsLeft: context.stepsLeft, turnsSpare: context.turnsSpare });
   // The last turn must answer, whatever the reply asked for: the step has no turn left to act on it.
   if (lastTurn && !(parsed.ok && parsed.action.type === "final")) return ranOut(turns);
   if (!parsed.ok) {

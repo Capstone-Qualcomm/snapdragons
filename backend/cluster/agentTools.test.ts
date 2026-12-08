@@ -815,7 +815,7 @@ test("a write whose values Jira or the source would refuse, as the Assistant's p
 });
 
 test("a board refuses story points off Jira's scale before proposing them, from the tool's own declaration", () => {
-  const options = { manifest: specsFor(["jira.update_issue"]), child: false, toolsAllowed: ["jira.update_issue"], stepsLeft: 7, turnsSpare: 40 };
+  const options = { manifest: specsFor(["jira.update_issue"]), child: false, toolsAllowed: ["jira.update_issue"], open: ["jira"], stepsLeft: 7, turnsSpare: 40 };
   const propose = (storyPointEstimate: number) => parseAction(JSON.stringify({ thought: "t", action: { type: "propose", tool: "jira.update_issue", args: { key: "APP-12", storyPointEstimate }, why: "Asked to." } }), options);
   const refused = propose(4);
   assert.equal(refused.ok, false);
@@ -835,7 +835,7 @@ test("jira.update_issue removes an estimate with null, as the Today page's edito
   assert.match(spec.params.storyPointEstimate.description, /null to remove the estimate/);
 
   // A board lets the proposal through; other values off the scale or of the wrong type are still refused.
-  const options = { manifest: specsFor(["jira.update_issue"]), child: false, toolsAllowed: ["jira.update_issue"], stepsLeft: 7, turnsSpare: 40 };
+  const options = { manifest: specsFor(["jira.update_issue"]), child: false, toolsAllowed: ["jira.update_issue"], open: ["jira"], stepsLeft: 7, turnsSpare: 40 };
   const propose = (storyPointEstimate: Json) => parseAction(JSON.stringify({ thought: "t", action: { type: "propose", tool: "jira.update_issue", args: { key: "APP-12", storyPointEstimate }, why: "Asked to." } }), options);
   const allowed = propose(null);
   assert.equal(allowed.ok, true);
