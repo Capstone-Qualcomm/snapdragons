@@ -139,10 +139,11 @@ function reachable(url: string): Promise<boolean> {
 // ---- One run of one task
 
 // The tool calls a board makes through the gateway, done as the gateway does them: only the job's
-// tools, never a write, and a source's failure is an answer for the model.
+// tools, never a write, and a source's failure is an answer for the model. The listing has the
+// person's apps as the gateway found them when the job started.
 function gateway(tools: string[], world: World): Pick<AgentServices, "manifest" | "tool"> {
   return {
-    manifest: async () => ({ tools: specsFor(tools), about: [] }),
+    manifest: async () => ({ tools: specsFor(tools), about: world.about }),
     async tool(_cap, name, args) {
       if (!tools.includes(name)) return { ok: false, text: `This job may not use ${name}.` };
       if (TOOLS.find((candidate) => candidate.name === name)?.write) return { ok: false, text: `${name} changes something, so propose it instead.` };
@@ -164,7 +165,8 @@ function argsOf(reply: string): Record<string, Json> | undefined {
 export async function runTask(task: Task, model: Model, { progress = false } = {}): Promise<Result> {
   const world = createWorld(task.world);
   const queue = createQueue();
-  const tools = task.tools ?? TOOLS.map((tool) => tool.name);
+  // As the gateway gives a job: the tools of the apps the person has connected.
+  const tools = (task.tools ?? TOOLS.map((tool) => tool.name)).filter((name) => world.connected(TOOLS.find((tool) => tool.name === name)!.source));
   const askedAt = Date.parse(task.askedAt);
   let ticks = 0;
   const apply = (command: Command) => queue.apply({ ...command, at: askedAt + ticks++ });

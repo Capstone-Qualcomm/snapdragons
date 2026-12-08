@@ -1,3 +1,4 @@
+import type { AppState } from "./agent.ts";
 import type { ToolContext } from "./agentTools.ts";
 import type { Json } from "./plan.ts";
 
@@ -458,10 +459,21 @@ function notionSearch(query: string) {
 
 const SOURCES = ["jira", "github", "slack", "outlook", "teams", "notion"];
 const TITLES: Record<string, string> = { jira: "Jira", github: "GitHub", slack: "Slack", outlook: "Outlook", teams: "Teams", notion: "Notion" };
+// Who the person is in each app, as the gateway's connection check words it.
+const WHO: Record<string, string[]> = {
+  jira: ["site: Acme https://acme.atlassian.net"],
+  github: ["login: alex-kim"],
+  slack: ["workspace: Acme"],
+  outlook: [`email: ${ME.email}`, `name: ${ME.displayName}`],
+  teams: [`email: ${ME.email}`, `name: ${ME.displayName}`],
+  notion: [`name: ${ME.displayName}`, "workspace: Acme"],
+};
 
-// A source that answers 401 as if it was never connected, and whether a write gets a 503 instead of
-// an answer, so the app may or may not have made it.
-export type WorldOptions = { disconnected?: string[]; failWrites?: boolean };
+// notConnected: apps the person never connected. The gateway gives a job none of their tools and the
+// prompt says so, as for a real person. disconnected: apps that answer 401 as if never connected,
+// though the job was given their tools, as when a connection drops while a job runs. failWrites: a
+// write gets a 503 instead of an answer, so the app may or may not have made it.
+export type WorldOptions = { notConnected?: string[]; disconnected?: string[]; failWrites?: boolean };
 export type SourceCall = { source: string; method: "GET" | "POST"; path: string; body?: Record<string, Json>; status: number };
 
 type Answer = [number, unknown];
@@ -577,12 +589,12 @@ function write(path: string, body: Record<string, Json>): Answer {
   return notFound;
 }
 
-// One workspace for one run: its fetchSource, and what was asked of it.
-export function createWorld({ disconnected = [], failWrites = false }: WorldOptions = {}) {
+// One workspace for one run: its fetchSource, what it says of the person's apps, and what was asked of it.
+export function createWorld({ notConnected = [], disconnected = [], failWrites = false }: WorldOptions = {}) {
   const calls: SourceCall[] = [];
   const fetchSource: ToolContext["fetchSource"] = async (source, path, body) => {
     const method = body ? "POST" : "GET";
-    const [status, answer]: Answer = disconnected.includes(source)
+    const [status, answer]: Answer = [...notConnected, ...disconnected].includes(source)
       ? [401, { error: `${TITLES[source]} is not connected. Connect ${TITLES[source]}.` }]
       : body && failWrites
         ? [503, { error: `${TITLES[source]} is unavailable right now.` }]
@@ -590,7 +602,9 @@ export function createWorld({ disconnected = [], failWrites = false }: WorldOpti
     calls.push({ source, method, path, ...(body && { body: structuredClone(body) }), status });
     return new Response(JSON.stringify(answer), { status, headers: { "Content-Type": "application/json" } });
   };
-  return { fetchSource, calls, writes: () => calls.filter((call) => call.method === "POST") };
+  // Each app as the gateway's connection check finds it when the job starts.
+  const about: AppState[] = SOURCES.map((source) => (notConnected.includes(source) ? { app: TITLES[source], state: "not connected" } : { app: TITLES[source], state: "on", as: WHO[source] }));
+  return { fetchSource, calls, about, connected: (source: string) => !notConnected.includes(source), writes: () => calls.filter((call) => call.method === "POST") };
 }
 
 export type World = ReturnType<typeof createWorld>;
