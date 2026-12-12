@@ -106,9 +106,9 @@ a { color: inherit; }
 
 ::selection { background: var(--ember-wash); color: var(--ink); }
 
+/* Reduce Motion tones movement down but never stops it: a pulse or a spinner says
+   something is working, so it keeps running, only slower. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation: none !important;
-    transition: none !important;
-  }
+  .tone-busy::after { animation-duration: 2.6s !important; }
+  .loading-spinner { animation-duration: 1.4s !important; }
 }
