@@ -29,3 +29,16 @@ test("rejects a callback with an unknown state", async () => {
   const done = response(); await auth.handleCallback(new URL("http://localhost/callback?state=unknown&code=x"), done.res);
   assert.equal(new URL(done.location()).searchParams.get("notion"), "invalid_state");
 });
+
+test("says to reconnect only when Notion refuses the refresh, and to try again when Notion fails or cannot be reached", async () => {
+  const cases: Array<[typeof fetch, string]> = [
+    [async () => Response.json({ error: "invalid_grant" }, { status: 400 }), "Notion authorization expired. Reconnect Notion."],
+    [async () => Response.json({ error: "server_error" }, { status: 500 }), "Notion could not refresh the sign-in. Try again."],
+    [async () => { throw new TypeError("fetch failed"); }, "Notion could not refresh the sign-in. Try again."],
+  ];
+  for (const [fetchImpl, message] of cases) {
+    const notionConnection = { ...connection(), connected: true, enabled: true, token: { access_token: "old", refresh_token: "refresh" } };
+    const auth = createNotionAuth({ clientId: "client", clientSecret: "secret", redirectUri: "http://localhost/callback", appUrl: "http://localhost:5173", notionConnection, fetchImpl });
+    await assert.rejects(auth.getAccessToken(true), { message });
+  }
+});

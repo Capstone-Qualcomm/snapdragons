@@ -1,5 +1,5 @@
 import type { ServerResponse } from "node:http";
-import { createPendingStates, redirect } from "../source-server.mts";
+import { createPendingStates, mustReconnect, redirect } from "../source-server.mts";
 
 export type NotionToken = {
   access_token: string;
@@ -134,7 +134,8 @@ export function createNotionAuth({ clientId, clientSecret, redirectUri, appUrl, 
           },
           body: JSON.stringify({ grant_type: "refresh_token", refresh_token: refreshToken }),
         });
-        if (!response.ok) throw new Error("Notion authorization expired. Reconnect Notion.");
+        // Only Notion refusing the refresh token means reconnecting; its own failure does not.
+        if (!response.ok) throw new Error(response.status >= 500 ? "Notion could not refresh the sign-in. Try again." : "Notion authorization expired. Reconnect Notion.");
         const refreshed = await response.json() as NotionToken;
         if (typeof refreshed.access_token !== "string" || !refreshed.access_token) {
           throw new Error("Notion authorization expired. Reconnect Notion.");
@@ -151,8 +152,9 @@ export function createNotionAuth({ clientId, clientSecret, redirectUri, appUrl, 
     try {
       return await current.promise;
     } catch (error) {
-      if (error instanceof Error && error.message.startsWith("The Notion connection changed")) throw error;
-      throw new Error("Notion authorization expired. Reconnect Notion.");
+      if (error instanceof Error && (mustReconnect(error.message, "Notion") || error.message.startsWith("The Notion connection changed"))) throw error;
+      // Notion could not be reached, failed, or gave an answer that could not be read: waiting may cure it.
+      throw new Error("Notion could not refresh the sign-in. Try again.");
     } finally {
       if (refreshInFlight === current) refreshInFlight = null;
     }

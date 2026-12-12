@@ -30,7 +30,9 @@ export function eventsOf(job: Job, tasks: Task[], cluster: ClusterState): StoryE
     const own = steps.every((task) => task.role === "orchestrator");
     // An agent job's main line is one step at a time, so that stage is queued rather than split.
     const queued = job.agent && steps.length === 1;
-    events.push({ key: `plan-${stage}`, at, kind: "plan", board: null, text: own ? `Orchestrator took on ${plan.stages[stage].short.toLowerCase()} itself` : queued ? `Orchestrator queued ${plan.stages[stage].short.toLowerCase()}` : `Orchestrator split ${plan.stages[stage].short.toLowerCase()} into ${steps.length} tasks` });
+    // A gate is the person's to decide, not a board's.
+    const gate = steps[0].kind === "gate";
+    events.push({ key: `plan-${stage}`, at, kind: "plan", board: null, text: own ? `Orchestrator took on ${plan.stages[stage].short.toLowerCase()} itself` : gate ? "Orchestrator asked for your approval" : queued ? `Orchestrator queued ${plan.stages[stage].short.toLowerCase()}` : `Orchestrator split ${plan.stages[stage].short.toLowerCase()} into ${steps.length} tasks` });
   }
   for (const task of tasks) {
     task.runs.forEach((run, index) => {
@@ -72,7 +74,7 @@ const names = (ids: string[]) => {
 export function narrate(job: Job, tasks: Task[], cluster: ClusterState, events: StoryEvent[], now: number): string {
   const plan = job.plan!;
   // An agent job's error says why in the person's terms ("It used all 40 turns."), so it is shown as it is.
-  if (job.doneAt !== null) return plan.error ? (job.agent ? `Stopped: ${plan.error}` : "Stopped before it finished") : `Done in ${((job.doneAt - job.queuedAt) / 1000).toFixed(0)} s on ${job.nodes} boards`;
+  if (job.doneAt !== null) return plan.error ? (job.agent ? `Stopped: ${plan.error}` : "Stopped before it finished") : `Done in ${((job.doneAt - job.queuedAt) / 1000).toFixed(0)} s on ${job.nodes} ${job.nodes === 1 ? "board" : "boards"}`;
   // Nothing runs for a job while it waits for the person, whatever the boards are doing.
   if (job.agent?.waitingSince != null) return "Waiting for your approval";
   const stuck = stalled(cluster);

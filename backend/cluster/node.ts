@@ -14,10 +14,10 @@ import { runWorker } from "./worker.ts";
 type NodeOptions = {
   id: string;
   // Where nodes can be reached, by name. A name missing here is reached as http://<name>:<port>,
-  // which on the boards' tailnet is the board itself.
+  // which on a board the relay (relay.ts, through HTTP_PROXY) carries to that board.
   peers: Record<string, string>;
   port?: number;
-  // 127.0.0.1 on one laptop; on a board, every address in its network, which is only its tailnet.
+  // 127.0.0.1 on one laptop, and on a board too: other boards arrive through the relay, on loopback.
   host?: string;
   // Members of a running cluster to ask for a place in it, for a node starting with nothing saved;
   // or a way to ask again each round, so a board told to join a founder that died finds another.
@@ -29,8 +29,8 @@ type NodeOptions = {
   leaseMs?: number;
   heartbeatMs?: number;
   electionMs?: [number, number];
-  // How long a Raft message to a peer may take. Loopback answers at once; boards whose tailnet
-  // traffic goes through a relay take 150 to 350 ms a round trip, two for a new connection.
+  // How long a Raft message to a peer may take. Loopback answers at once; boards, whose traffic goes
+  // through the relay on orsat, take about 300 ms a round trip, two for a new connection.
   sendTimeoutMs?: number;
 };
 
@@ -230,7 +230,7 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
   });
   // /client changes the members, /power turns the board off, and /state and /agent show what people's jobs
   // read in their apps (the gateway shows those only to their owners), so only peers and the gateway may reach a node:
-  // loopback on one laptop, the boards' tailnet on a board (its container has no other network).
+  // loopback, on one laptop and on a board (where peers and the gateway arrive through the relay).
   server.listen(port, host);
 
   const timers = [setInterval(() => off || raft.tick(), 50), setInterval(checkLeases, 250)];

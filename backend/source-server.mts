@@ -9,6 +9,10 @@ export function send(res: ServerResponse, status: number, data: unknown): void {
   res.end(JSON.stringify(data));
 }
 
+// Whether an error means the person must connect or reconnect the app (401), not that the app failed.
+// The auth code says so in these words when a token is missing or its refresh was refused.
+export const mustReconnect = (message: string, title: string) => message.includes(`Reconnect ${title}`) || message.includes("not connected");
+
 export function redirect(res: ServerResponse, location: string): void {
   res.writeHead(302, { Location: location, "Cache-Control": "no-store" });
   res.end();
@@ -25,6 +29,101 @@ export async function readJson(req: IncomingMessage): Promise<Record<string, unk
   const value: unknown = JSON.parse(body);
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Request body must be a JSON object.");
   return value as Record<string, unknown>;
+}
+
+// The longest address an agent may ask an app's API to read, and the most of its answer passed on.
+export const API_PATH_MAX = 2000;
+export const API_ANSWER_MAX = 1024 * 1024;
+
+// Why a path is not one that may be read, or null when it may. path is the part after the API's
+// base, starting "/", without the query; query is the query; decoded is the path with every
+// percent-encoding undone, for a rule that refuses a name, so an encoded form cannot get past it.
+export type ApiRule = (path: string, query: URLSearchParams, decoded: string) => string | null;
+
+// The path and query an agent asked to read, checked before anything is sent: relative to the app's
+// fixed API base (like https://api.github.com), still on exactly that origin and under that base after
+// a URL parser has read it, unchanged by that reading, and allowed by the app's rule. Refused: an
+// absolute URL, "//host", a backslash, a "." or ".." part of the path in any encoding, control
+// characters or spaces, a fragment, and anything over API_PATH_MAX. Dots inside a part, as in GitHub's
+// compare/a...b, and an "@", as in a Teams chat id, are fine: the path starts with "/", so neither can
+// name a host or a user. The answer is the path and query to append to the base, or the reason it may
+// not be read.
+export function apiPath(value: unknown, base: string, rule: ApiRule): { path: string } | { error: string } {
+  if (typeof value !== "string" || !value) return { error: "Give the path to read, starting with /." };
+  if (value.length > API_PATH_MAX) return { error: `The path must be at most ${API_PATH_MAX.toLocaleString("en-US")} characters.` };
+  if (!value.startsWith("/") || value.startsWith("//")) return { error: "The path must start with a single / and be relative to the API, not a full address." };
+  // Control characters, spaces and anything outside printable ASCII must come percent-encoded.
+  if (/[^\x21-\x7e]/.test(value)) return { error: "The path must not contain spaces or other unencoded characters: percent-encode them." };
+  if (value.includes("\\")) return { error: "The path must not contain a backslash." };
+  if (value.includes("#")) return { error: "The path must not contain #." };
+  const cut = value.indexOf("?");
+  const path = cut === -1 ? value : value.slice(0, cut);
+  // The path as the app may read it, decoded once and again, so no encoding of a "." or ".." part or
+  // of a backslash gets past. A malformed escape is refused, as an app would read it unpredictably.
+  let decoded = path;
+  for (let round = 0; ; round += 1) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return { error: "The path has a malformed percent-encoding." };
+    }
+    if (next.split("/").some((part) => part === "." || part === "..") || next.includes("\\") || /[\x00-\x1f\x7f]/.test(next)) {
+      return { error: "The path must not contain .. or . as a part, a backslash or control characters, in any encoding." };
+    }
+    if (next === decoded) break;
+    if (round === 3) return { error: "The path is encoded too many times over." };
+    decoded = next;
+  }
+  const root = new URL(base);
+  const basePath = root.pathname.replace(/\/$/, "");
+  let url: URL;
+  try {
+    url = new URL(`${root.origin}${basePath}${value}`);
+  } catch {
+    return { error: "The path is not a valid address." };
+  }
+  // A URL parser that changed the path (a dot segment, an encoding) or moved it off the base refuses it.
+  if (url.origin !== root.origin || url.username || url.password || url.hash || url.pathname !== `${basePath}${path}`) {
+    return { error: "The path must stay within the API it is sent to." };
+  }
+  const refused = rule(path, url.searchParams, decoded);
+  return refused ? { error: refused } : { path: `${path}${url.search}` };
+}
+
+// An app's answer to a read the agent asked for: its JSON, or why it cannot be passed on (not JSON,
+// or over API_ANSWER_MAX), in words the agent can act on. The body is read no further than the limit.
+export async function apiAnswer(response: Response, title: string): Promise<{ data: unknown } | { status: number; error: string }> {
+  const type = response.headers.get("content-type") ?? "";
+  const tooLarge = { status: 502, error: `${title}${title.endsWith("s") ? "'" : "'s"} answer is over 1 MB, too large to pass on: ask for fewer fields or a smaller page.` };
+  if (!/^application\/([\w.+-]+\+)?json\b/i.test(type.trim())) {
+    await response.body?.cancel().catch(() => {});
+    return { status: 502, error: `${title} answered with something other than JSON (${type.split(";")[0] || "no type"}), which cannot be passed on: ask for a JSON resource.` };
+  }
+  if (Number(response.headers.get("content-length")) > API_ANSWER_MAX) {
+    await response.body?.cancel().catch(() => {});
+    return tooLarge;
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (response.body) {
+    const reader = response.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > API_ANSWER_MAX) {
+        await reader.cancel().catch(() => {});
+        return tooLarge;
+      }
+      chunks.push(value);
+    }
+  }
+  try {
+    return { data: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+  } catch {
+    return { status: 502, error: `${title} answered with JSON that could not be read.` };
+  }
 }
 
 // OAuth state values handed out by /auth/<source>/start. Each one works once,
@@ -116,7 +215,7 @@ export function createSourceServer<S extends Session>({ name, title, port, appUr
           send(res, 200, { [items]: list });
         } catch (error) {
           const message = error instanceof Error ? error.message : `${title} could not load ${items}.`;
-          const failed = message.includes(`Reconnect ${title}`) || message.includes("not connected") ? 401 : 502;
+          const failed = mustReconnect(message, title) ? 401 : 502;
           activity.add(failed);
           send(res, failed, { error: message });
         }
