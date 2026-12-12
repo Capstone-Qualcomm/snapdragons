@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 
 // The demo company's systems: mail, calendar and the hiring req, as small HTTP APIs.
-// The gateway serves them next to the model, on the boards' tailnet, so no board holds the
+// The gateway serves them next to the model, to the boards through the relay, so no board holds the
 // data: every board asks for what it needs, the way it would ask a real mail or calendar server.
 // The data is made up (scenarios/data/interviews.json).
 

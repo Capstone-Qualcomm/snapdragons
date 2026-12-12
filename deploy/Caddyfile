@@ -3,6 +3,11 @@
 :80 {
 	redir / /snapdragons/
 
+	# The boards' relay connections (WebSockets) to the hub that carries the cluster's traffic (backend/cluster/relay.ts).
+	@relay path /snapdragons/relay
+	handle @relay {
+		reverse_proxy localhost:4199
+	}
 	@cluster path /snapdragons/api/cluster/* /snapdragons/api/assistant/* /snapdragons/api/today/*
 	handle @cluster {
 		uri strip_prefix /snapdragons

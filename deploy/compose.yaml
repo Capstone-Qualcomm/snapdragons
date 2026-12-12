@@ -1,0 +1,18 @@
+# The stack on orsat, /opt/stacks/snapdragons/compose.yaml (that copy is the one Docker runs; this one is
+# kept in git so the change is reviewed). No Tailscale container: the boards reach the gateway, and each
+# other, through the relay's hub inside snapdragons-main (deploy/start.sh starts it when .env has both
+# CLUSTER_BOARDS and RELAY_KEY), over the same Cloudflare tunnel as the app. The tunnel finds the app as
+# snapdragons-main on stacks_default.
+services:
+  snapdragons-main:
+    build: .
+    container_name: snapdragons-main
+    restart: unless-stopped
+    env_file: .env
+    networks: [stacks_default]
+    # The /demo/ page (deploy/README.md).
+    volumes: [./demo:/srv/demo:ro]
+
+networks:
+  stacks_default:
+    external: true

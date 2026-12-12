@@ -223,6 +223,26 @@ test("an orchestrator powered off past the lease does not expire its workers whe
   }
 });
 
+test("a node keeps a list in its partition store and gives it back", async () => {
+  const port = await unusedPort();
+  const node = runNode(port, mkdtempSync(join(tmpdir(), "node-test-")));
+  const url = `http://127.0.0.1:${port}/partitions/3/${"c".repeat(32)}/jira`;
+  try {
+    await waitForNode(port);
+    assert.equal((await fetch(url)).status, 404);
+    const put = await fetch(url, { method: "PUT", body: JSON.stringify({ items: ["JIRA-7"], at: Date.now() }) });
+    assert.equal(put.status, 200);
+    assert.deepEqual((await (await fetch(url)).json()).items, ["JIRA-7"]);
+    const listed = await (await fetch(`http://127.0.0.1:${port}/partitions/3`)).json();
+    assert.equal(listed.entries.length, 1);
+    for (const body of [JSON.stringify({ items: "not a list", at: Date.now() }), "{not json", "null", "[]", JSON.stringify({ items: [], at: Date.now() + 365 * 86_400_000 })])
+      assert.equal((await fetch(url, { method: "PUT", body })).status, 400, body);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/partitions/999`)).status, 404);
+  } finally {
+    node.kill();
+  }
+});
+
 test("the orchestrator sweeps an agent job past its deadline while its board is still waiting on the model", async () => {
   // Services whose model never answers, so no turn ever lands and only a sweep can end the job.
   const asked: string[] = [];
