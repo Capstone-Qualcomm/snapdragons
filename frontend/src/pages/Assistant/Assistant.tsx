@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
-import { ErrorBanner, ago } from "../../components/ui";
+import { ErrorBanner, SourceLogo, ago } from "../../components/ui";
 import { Icon, IconTile } from "../../components/Icon";
 import { api, ApiError } from "../../lib/api";
 import { appPath } from "../../lib/urls";
 import { boardName, send, stalled, useClock } from "../Cluster/cluster";
 import type { ClusterState, Job, Result, Section, Task } from "../Cluster/cluster";
-import { runAgent, useAgentDetail, versionOf } from "./agent";
+import { appsRead, runAgent, useAgentDetail, versionOf } from "./agent";
 import type { AgentDetail, Turn } from "./agent";
 import { asPlan } from "./agentPlan";
 import { PlainText } from "./PlainText";
@@ -16,6 +16,7 @@ import { SampleData } from "./Sample";
 import { Stage } from "./Stage";
 import { TodayAction } from "./TodayAction";
 import { StepTurns, TurnList } from "./Turns";
+import { titles } from "../Today/sources";
 import type { Source } from "../Today/sources";
 import { eventsOf, narrate } from "./story";
 import type { StoryEvent } from "./story";
@@ -46,6 +47,8 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
   const [error, setError] = useState<{ message: string; connect: boolean } | null>(null);
   const [starting, setStarting] = useState(false);
   const startingRef = useRef(false);
+  // The router is deciding whether a typed request is an agent job or a change for Today.
+  const [routing, setRouting] = useState(false);
   const [todayActionRequest, setTodayActionRequest] = useState<string | null>(null);
   const runToken = useRef(0);
   const now = useClock(serverNow);
@@ -84,6 +87,7 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
     runToken.current += 1;
     startingRef.current = false;
     setStarting(false);
+    setRouting(false);
     setTodayActionRequest(null);
   }
 
@@ -143,8 +147,10 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
       // mention Jira or use a particular command verb. Today takes only what the agent has no tool
       // for; anything else is an agent job, including an answer from a server older than that split.
       if (!selectedScenario) {
+        setRouting(true);
         const { destination } = await api<{ destination: string }>("/api/assistant/route", { prompt });
         if (token !== runToken.current) return;
+        setRouting(false);
         if (destination === "today") {
           setTodayActionRequest(prompt);
           return;
@@ -165,6 +171,7 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
       if (token === runToken.current) {
         startingRef.current = false;
         setStarting(false);
+        setRouting(false);
       }
     }
   }
@@ -182,7 +189,7 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
           {banner && <ErrorBanner message={banner} />}
           <Ask
             scenarios={scenarios} selected={selected} prompt={prompt} pace={pace} error={null}
-            canRun={false} waiting={null} onPick={pick} onPrompt={setPrompt} onPace={setPace}
+            canRun={false} waiting={routing ? "Deciding how to handle this…" : null} onPick={pick} onPrompt={setPrompt} onPace={setPace}
             onRun={() => void run()} onStop={stopStarting} compact showWorking loading={starting}
           />
         </div>
@@ -355,10 +362,15 @@ function RunHeader({ job, scenario, onStop, onAgain }: { job: Job; scenario?: Sc
     <header className="run-header">
       <div className="run-summary" title={job.plan!.prompt}>
         {scenario && <IconTile name={scenario.icon} size={16} />}
-        <div>
-          <strong>{scenario?.title ?? job.name}</strong>
-          <span>“{job.plan!.prompt}”</span>
-        </div>
+        {/* An agent job's name is its prompt cut short, so the whole prompt is its title, once. */}
+        {job.agent ? (
+          <strong className="run-prompt">{job.plan!.prompt}</strong>
+        ) : (
+          <div>
+            <strong>{scenario?.title ?? job.name}</strong>
+            <span>“{job.plan!.prompt}”</span>
+          </div>
+        )}
       </div>
       {scenario && <DataBadge scenario={scenario} />}
       {done ? (
@@ -410,8 +422,8 @@ function Watching({ job, tasks, cluster, events, now, offset, act, detail, onDec
       <section className="panel stage-card" aria-label="Cluster">
         <header className="stage-head">
           <p className="narration" aria-live="polite">{narrate(job, tasks, cluster, events, now)}</p>
-          {/* Real boards fail for real: someone pulls a plug. */}
-          {job.doneAt === null && !cluster.boards && (
+          {/* Real boards fail for real: someone pulls a plug. Nothing runs while a person decides, so there is nothing to move then. */}
+          {job.doneAt === null && !cluster.boards && job.agent?.waitingSince == null && (
             <button className="button small" type="button" onClick={failure} title="Kill a random working board and watch its work move">
               <Icon name="bolt" size={14} />
               Simulate a failure
@@ -455,12 +467,14 @@ function Log({ events, offset }: { events: StoryEvent[]; offset: number }) {
 function Report({ job, tasks, events, offset, detail }: { job: Job; tasks: Task[]; events: StoryEvent[]; offset: number; detail: AgentDetail | null }) {
   const result = job.plan!.result as Result;
   const [tab, setTab] = useState(0);
-  const [how, setHow] = useState(false);
+  // An agent job's answer is only as good as what it read, so how the boards got it starts open.
+  const [how, setHow] = useState(Boolean(job.agent));
   const section = result.sections[Math.min(tab, result.sections.length - 1)];
+  const read = detail ? appsRead(detail.steps) : [];
 
   return (
     <div className="report">
-      <p className="headline">{result.headline}</p>
+      {result.headline && <p className="headline">{result.headline}</p>}
       <ul className="tiles" aria-label="Summary">
         {result.stats.map((stat) => (
           <li key={stat.label} className="tile">
@@ -470,9 +484,21 @@ function Report({ job, tasks, events, offset, detail }: { job: Job; tasks: Task[
         ))}
         <li className="tile">
           <strong>{((job.doneAt! - job.queuedAt) / 1000).toFixed(0)} s</strong>
-          <span>on {job.nodes} boards</span>
+          <span>on {job.nodes} {job.nodes === 1 ? "board" : "boards"}</span>
         </li>
       </ul>
+      {read.length > 0 && (
+        <p className="report-read">
+          Read{" "}
+          {read.map((name, index) => (
+            <span key={name}>
+              <SourceLogo name={name} />
+              {titles[name]}
+              {index < read.length - 2 ? ", " : index === read.length - 2 ? " and " : ""}
+            </span>
+          ))}
+        </p>
+      )}
 
       <section className="panel">
         <div className="tabs" role="tablist" aria-label="Result">
@@ -575,12 +601,12 @@ function BreakdownRow({ task, turns }: { task: Task; turns: Turn[] }) {
           {run ? (task.role === "orchestrator" ? `${boardName(run.worker)} (orchestrator)` : boardName(run.worker)) : "—"}
         </span>
         {turns.length ? (
-          <button className="text-button breakdown-result" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{task.output?.short}</button>
+          <button className="text-button breakdown-result" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{turns.length} {turns.length === 1 ? "turn" : "turns"}</button>
         ) : (
           <span className="breakdown-result">{task.output?.short}</span>
         )}
       </li>
-      {open && <li className="breakdown-turns"><TurnList turns={turns} label={`Turns of ${task.label ?? task.input}`} /></li>}
+      {open && <li className="breakdown-turns"><TurnList turns={turns} runs={task.runs} label={`Turns of ${task.label ?? task.input}`} /></li>}
     </>
   );
 }

@@ -66,7 +66,7 @@ const FAULTS = {
 type Fault = keyof typeof FAULTS;
 
 // The model: mostly well-formed replies, with these rates of sloppiness and failure.
-const MODEL = { transient: 0.03, fatal: 0.003, empty: 0.03, garbage: 0.04, fence: 0.1, prose: 0.08, sloppy: 0.1, spawn: 0.12, propose: 0.15 };
+const MODEL = { transient: 0.03, fatal: 0.003, empty: 0.03, garbage: 0.04, fence: 0.1, prose: 0.08, sloppy: 0.1, apps: 0.1, spawn: 0.12, propose: 0.15 };
 // What a person does with a proposal, and what the gateway that runs an approved one does.
 const PERSON = { approve: 0.6, reject: 0.25 }; // otherwise never answers
 // unknown: the app took the write and no clear answer came back, so the gateway ends it with ok null.
@@ -112,7 +112,7 @@ type Rng = ReturnType<typeof prng>;
 // ---- The model and the person's apps.
 
 function argsFor(r: Rng, tool: ToolSpec) {
-  const value = (name: string) => { const p = tool.params[name]; return p.enum ? r.pick(p.enum) : p.type === "number" ? r.int(20) : p.type === "boolean" ? r.chance(0.5) : r.text(5 + r.int(30)); };
+  const value = (name: string) => { const p = tool.params[name]; const one = p.enum ? r.pick(p.enum) : p.type === "number" ? r.int(20) : p.type === "boolean" ? r.chance(0.5) : r.text(5 + r.int(30)); return p.type === "strings" ? [one] : one; };
   return Object.fromEntries(Object.keys(tool.params).filter((name) => tool.required.includes(name) || r.chance(0.3)).map((name) => [name, value(name)]));
 }
 
@@ -120,6 +120,12 @@ function toolAction(r: Rng, reads: ToolSpec[]) {
   if (!reads.length || r.chance(MODEL.sloppy)) return r.pick([{ type: "tool", tool: "web.search", args: {} }, { type: "tool", tool: "mail.search", args: { query: 5 } }, { type: "tool", tool: "docs.read", args: { id: "x", page: 2 } }, { type: "tool", tool: "mail.send", args: { to: "a", body: "b" } }]);
   const tool = r.pick(reads);
   return { type: "tool", tool: tool.name, args: argsFor(r, tool) };
+}
+
+function appsAction(r: Rng, reads: ToolSpec[], writes: ToolSpec[]) {
+  const apps = [...new Set([...reads, ...writes].map((tool) => tool.source))];
+  if (!apps.length || r.chance(MODEL.sloppy)) return r.pick([{ type: "apps", apps: [] }, { type: "apps", apps: ["web"] }, { type: "apps", apps: "mail" }]);
+  return { type: "apps", apps: [r.pick(apps)] };
 }
 
 function spawnAction(r: Rng, reads: ToolSpec[]) {
@@ -148,7 +154,7 @@ function modelReply(r: Rng, ctx: AgentContext, turnsInStep: number, lastTurn: bo
   const reads = MANIFEST.filter((tool) => !tool.write && ctx.tools.includes(tool.name));
   const writes = MANIFEST.filter((tool) => tool.write && ctx.tools.includes(tool.name));
   const pFinal = lastTurn ? 0.9 : ctx.children || ctx.decision ? 0.6 : Math.min(0.8, 0.1 + 0.08 * turnsInStep);
-  const action = r.chance(pFinal) ? finalAction(r) : r.chance(MODEL.spawn) ? spawnAction(r, reads) : writes.length && r.chance(MODEL.propose) ? proposeAction(r, writes, reads) : toolAction(r, reads);
+  const action = r.chance(pFinal) ? finalAction(r) : r.chance(MODEL.apps) ? appsAction(r, reads, ctx.child ? [] : writes) : r.chance(MODEL.spawn) ? spawnAction(r, reads) : writes.length && r.chance(MODEL.propose) ? proposeAction(r, writes, reads) : toolAction(r, reads);
   const json = JSON.stringify({ thought: "Next.", action });
   return r.chance(MODEL.fence) ? `\`\`\`json\n${json}\n\`\`\`` : r.chance(MODEL.prose) ? `Here is my next action:\n${json}\nThanks.` : json;
 }
@@ -174,7 +180,7 @@ function errorKind(error: string): string {
     [/^Ran out of turns/, "step ran out of turns"],
     [/valid next step[^]*\nSo far/, "bad replies, with findings"],
     [/valid next step/, "bad replies"],
-    [/model could not/, "model unreachable"],
+    [/answer from the model/, "model call failed"],
     [/can no longer use your apps/, "access gone"],
     [/could not be listed/, "manifest unreachable"],
     [/more than read and answer/, "rogue: child yield"],
@@ -386,7 +392,7 @@ export async function simulate(seed: number, stats: Stats, profile: Profile = PR
         const taken = messages.filter((m) => m.role === "assistant").length;
         return wait(b, gen, "model", () => modelReply(r, agent, taken, agent.turnsLeft - (taken - before) <= 1), signal);
       },
-      manifest: (signal) => wait(b, gen, "manifest", () => { if (r.chance(0.03)) throw new Error("HTTP 503"); if (r.chance(0.004)) throw new Gone("gone"); return MANIFEST; }, signal),
+      manifest: (signal) => wait(b, gen, "manifest", () => { if (r.chance(0.03)) throw new Error("HTTP 503"); if (r.chance(0.004)) throw new Gone("gone"); return { tools: MANIFEST, about: [] }; }, signal),
       tool: (_name, _args, signal) => wait(b, gen, "tool", () => toolResult(r), signal),
       commit: async (turn) => (await call(b, gen, { type: "turn", worker: b.id, task: task.id, ...turn }, ctrl.signal)) === true,
       now: () => clock,

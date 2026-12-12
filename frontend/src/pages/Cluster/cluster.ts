@@ -11,7 +11,8 @@ export type Preview =
   | { kind: "page"; look: string; pages: Array<{ url: string; lines: string[] }> }
   | { kind: "calendar"; days: string[]; busy: Array<[number, number, number]> };
 export type Found = { marks?: Array<[number, string]>; chips?: string[]; pages?: string[][]; slots?: Array<[number, number, number]> };
-export type StepOutput = { summary: string; short: string; data: unknown; found?: Found };
+// quoted is set by the Assistant when short is the start of what an agent step answered.
+export type StepOutput = { summary: string; short: string; data: unknown; found?: Found; quoted?: boolean };
 export type Task = {
   id: string;
   input: string;

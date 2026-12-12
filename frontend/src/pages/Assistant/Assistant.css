@@ -175,6 +175,7 @@
 
 .run-summary > div { display: grid; min-width: 0; }
 .run-summary strong { font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
+.run-summary .run-prompt { display: -webkit-box; min-width: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.35; }
 
 .run-summary span {
   overflow: hidden;
@@ -284,14 +285,11 @@
 
 .node-head strong { font-size: 14px; font-weight: 600; white-space: nowrap; }
 .node-head .badge { margin-left: auto; }
-.node-head .kebab { margin-right: -6px; transition: opacity var(--snappy); }
-/* Hidden until hovered only where there is a pointer to hover with; a touch screen always shows it. */
-@media (hover: hover) {
-  .node-head .kebab { opacity: 0; }
-  .node:hover .kebab,
-  .node .kebab[open],
-  .node:focus-within .kebab { opacity: 1; }
-}
+.node-head .kebab { margin-right: -6px; }
+/* Always there, so it can be found in a demo, in a quiet colour until it is hovered or open. */
+.node-head .kebab-button { color: var(--ink-soft); }
+.node-head .kebab-button:hover,
+.node-head .kebab[open] .kebab-button { color: var(--ink); }
 .node-role { color: var(--ink-soft); font-size: 13px; margin-left: auto; }
 
 .node-caption {
@@ -501,6 +499,8 @@
 
 .tile strong { font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
 .tile span { color: var(--ink-soft); font-size: 13px; }
+.report-read { margin-top: calc(-1 * var(--s2)); color: var(--ink-soft); font-size: 14px; }
+.report-read .logo { margin: 0 4px 0 2px; vertical-align: -3px; }
 
 .tabs {
   display: flex;
@@ -591,7 +591,7 @@
 .turn-row {
   display: grid;
   width: 100%;
-  grid-template-columns: 22px 16px minmax(0, 1fr) auto auto 14px;
+  grid-template-columns: 22px 16px minmax(0, 1fr) auto auto auto 14px;
   align-items: center;
   gap: var(--s2);
   padding: 6px var(--s2);
@@ -609,6 +609,17 @@
 .turn-did { font-weight: 500; }
 .turn-thought { overflow: hidden; color: var(--ink-soft); text-overflow: ellipsis; white-space: nowrap; }
 .turn-ms { color: var(--ink-faint); font-size: 12px; }
+.turn-board { color: var(--ink-soft); font-size: 12px; white-space: nowrap; }
+.turn-board.is-takeover { padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--waiting) 14%, transparent); color: var(--waiting); font-weight: 500; }
+/* On a phone a turn takes two lines: what it did across the row, then its board, result and time under it. */
+@media (max-width: 560px) {
+  .turn-row { grid-template-columns: 22px 16px auto auto minmax(0, 1fr) 14px; row-gap: 2px; }
+  .turn-row .turn-what { grid-column: 3 / 6; grid-row: 1; }
+  .turn-row .turn-chevron { grid-column: 6; grid-row: 1; }
+  .turn-row .turn-board { grid-column: 3; grid-row: 2; justify-self: start; }
+  .turn-row .badge { grid-column: 4; grid-row: 2; justify-self: start; }
+  .turn-row .turn-ms { grid-column: 5; grid-row: 2; justify-self: start; }
+}
 .turn.is-repair .turn-did { color: var(--ink-faint); font-weight: 400; }
 .turn-chevron { color: var(--ink-faint); transition: transform var(--snappy); }
 .turn-chevron.is-open { transform: rotate(90deg); }
@@ -800,6 +811,7 @@
 .dispatch-to { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 .dispatch-back { overflow: hidden; color: var(--live); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .dispatch-wait { color: var(--ink-faint); }
+.dispatch-you { overflow: hidden; color: var(--waiting); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .dispatch-bar { position: relative; height: 3px; overflow: hidden; border-radius: 2px; background: var(--wash); }
 .dispatch-bar i { position: absolute; inset: 0 auto 0 0; background: var(--live); transition: width 0.5s linear; }
 .dispatch li.is-queued { opacity: 0.6; }
@@ -819,6 +831,7 @@
   .brief-grid { grid-template-columns: minmax(0, 1fr); }
   .breakdown li { grid-template-columns: 16px minmax(0, 1fr) auto; }
   .breakdown li .muted { grid-column: 2 / -1; }
+  .breakdown li > .breakdown-result { grid-column: 3; grid-row: 1; }
 }
 
 .boards-strip { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); padding: var(--s3) var(--s4); border: 1px solid var(--rule); border-radius: var(--card-radius); background: var(--paper); }

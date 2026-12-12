@@ -1,10 +1,30 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import type { NotionConnection } from "./notion-auth.ts";
 import { createNotionAuth } from "./notion-auth.ts";
-import { createNotionApi } from "./notion-api.ts";
+import { createNotionApi, NotionError } from "./notion-api.ts";
 import { createSourceActivity } from "../source-activity.mts";
 import { createSessions } from "../sessions.mts";
-import { createSourceServer, send } from "../source-server.mts";
+import { createSourceServer, mustReconnect, readJson, send } from "../source-server.mts";
+
+// A route's result, or its failure with the status Notion's answer calls for.
+async function answer(res: ServerResponse, status: number, work: () => Promise<unknown>): Promise<void> {
+  try {
+    send(res, status, await work());
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Notion could not do that.";
+    const failed = error instanceof NotionError ? error.status : mustReconnect(message, "Notion") ? 401 : 502;
+    send(res, failed, { error: message });
+  }
+}
+
+async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
+  try {
+    return await readJson(req);
+  } catch {
+    throw new NotionError("Invalid request body", 400);
+  }
+}
 
 type ServerOptions = {
   port?: number;
@@ -59,23 +79,45 @@ export function createNotionServer(options: ServerOptions = {}) {
     // Search returns only page metadata; page contents stay out of this source list.
     items: "pages",
     loadItems: ({ notionApi }) => notionApi.getPages(),
-    async routes(_req, res, url, { auth, notionApi }) {
-      if (_req.method === "GET" && url.pathname === "/auth/notion/start") {
+    async routes(req, res, url, { auth, notionApi }) {
+      if (req.method === "GET" && url.pathname === "/auth/notion/start") {
         auth.start(res);
         return true;
       }
-      if (_req.method === "GET" && url.pathname === "/auth/notion/callback") {
+      if (req.method === "GET" && url.pathname === "/auth/notion/callback") {
         await auth.handleCallback(url, res);
         return true;
       }
-      const contentPath = _req.method === "GET" && url.pathname.match(/^\/api\/notion\/pages\/([^/]+)\/content$/);
+      const contentPath = req.method === "GET" && url.pathname.match(/^\/api\/notion\/pages\/([^/]+)\/content$/);
       if (contentPath) {
-        try {
-          send(res, 200, await notionApi.getPageContent(decodeURIComponent(contentPath[1])));
-        } catch (error) {
-          const message = error instanceof Error ? error.message : "Could not read the Notion page.";
-          send(res, message.includes("not connected") || message.includes("Reconnect") ? 401 : 502, { error: message });
-        }
+        await answer(res, 200, () => notionApi.getPageContent(contentPath[1]));
+        return true;
+      }
+      if (req.method === "GET" && url.pathname === "/api/notion/api") {
+        await answer(res, 200, () => notionApi.read(url.searchParams.get("path")));
+        return true;
+      }
+      if (req.method === "GET" && url.pathname === "/api/notion/search") {
+        await answer(res, 200, () => notionApi.search(url.searchParams.get("query")));
+        return true;
+      }
+      const rowsPath = req.method === "GET" && url.pathname.match(/^\/api\/notion\/databases\/([^/]+)\/rows$/);
+      if (rowsPath) {
+        await answer(res, 200, () => notionApi.getRows(rowsPath[1], url.searchParams.get("query")));
+        return true;
+      }
+      if (req.method === "POST" && url.pathname === "/api/notion/pages") {
+        await answer(res, 201, async () => notionApi.createPage(await body(req)));
+        return true;
+      }
+      const appendPath = req.method === "POST" && url.pathname.match(/^\/api\/notion\/pages\/([^/]+)\/append$/);
+      if (appendPath) {
+        await answer(res, 200, async () => notionApi.appendToPage(appendPath[1], (await body(req)).text));
+        return true;
+      }
+      const commentPath = req.method === "POST" && url.pathname.match(/^\/api\/notion\/pages\/([^/]+)\/comments$/);
+      if (commentPath) {
+        await answer(res, 201, async () => notionApi.addComment(commentPath[1], (await body(req)).text));
         return true;
       }
       return false;

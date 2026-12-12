@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../lib/api";
-import { seconds } from "../Cluster/cluster";
+import { seconds, sourceOf } from "../Cluster/cluster";
 import type { Agent, Job, Task } from "../Cluster/cluster";
+import { titles } from "../Today/sources";
+import type { SourceName } from "../Today/sources";
+import { argWords, SAID, toolWords } from "./toolWords";
+import type { Json } from "./toolWords";
+
+export { argWords, toolWords, valueWords } from "./toolWords";
+export type { Json } from "./toolWords";
 
 // An agent job as its owner reads it from GET /api/assistant/jobs/:id: everything the shared
 // cluster state leaves out, which is each step's turns, a part's goal and answer, and the writes
 // the job proposed. Shapes from backend/cluster/agent.ts.
-
-export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 export type Turn = {
   n: number;
@@ -15,8 +20,10 @@ export type Turn = {
   run: number;
   worker: string;
   // A repair turn is a reply that failed the checks, with the reason as its observation.
-  kind: "tool" | "repair" | "final" | "spawn" | "propose";
+  kind: "tool" | "apps" | "repair" | "final" | "spawn" | "propose";
   tool?: string;
+  // On an apps turn, the apps whose tools the model chose to see in full.
+  apps?: string[];
   ok?: boolean;
   reply: string;
   observation?: string;
@@ -130,29 +137,11 @@ export function useAgentDetail(id: string | null, version: string) {
   return { detail: detail && detail.job.id === id ? detail : null, refresh: load };
 }
 
-// The gateway's tools (backend/cluster/agentTools.ts), as a person would say what each does.
-const TOOL_WORDS: Record<string, string> = {
-  "jira.my_issues": "Read your open Jira issues",
-  "jira.projects": "List your Jira projects",
-  "jira.transitions": "Check how a Jira issue can move",
-  "jira.update_issue": "Change a Jira issue",
-  "jira.create_issue": "Create a Jira issue",
-  "github.my_issues": "Read your GitHub issues and pull requests",
-  "github.comment": "Comment on a GitHub issue",
-  "slack.messages": "Read your Slack messages",
-  "slack.thread": "Read a Slack conversation",
-  "slack.send": "Send a Slack message",
-  "outlook.messages": "Read your unread Outlook mail",
-  "outlook.thread": "Read an email conversation",
-  "outlook.reply": "Reply to an email",
-  "teams.messages": "Read your Teams messages",
-  "teams.send": "Send a Teams message",
-  "notion.pages": "List your Notion pages",
-  "notion.page": "Read a Notion page",
-};
-
-// A tool the page does not know yet still reads as its own name.
-export const toolWords = (tool: string) => TOOL_WORDS[tool] ?? tool;
+// A change as the report lists it: what it was, where it stands, and what it said.
+export function changeWords(action: Action): string {
+  const said = (SAID[action.tool] ?? []).flatMap((arg) => (typeof action.args[arg] === "string" ? [` ${argWords(action.tool, arg)}: “${action.args[arg]}”`] : []));
+  return `${toolWords(action.tool)}: ${actionWords(action).text}${said.join("")}`;
+}
 
 // The model replies {"thought": "...", "action": {...}}. Its thought is the line a person reads;
 // a reply that is not that shape has no thought, and the row falls back to what the turn did.
@@ -166,16 +155,29 @@ export function thoughtOf(reply: string): string | null {
   }
 }
 
+// The apps an apps turn opened, by the names the person knows them by: "Jira and Outlook".
+function appNames(apps: string[]): string {
+  const names = apps.map((app) => titles[app as SourceName] ?? app);
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "apps";
+}
+
 // What a turn did, before its thought.
 export function turnWords(turn: Turn): string {
   switch (turn.kind) {
     case "tool": return toolWords(turn.tool ?? "a tool");
+    case "apps": return `Opened ${appNames(turn.apps ?? [])}`;
     case "spawn": return "Split the work into parts";
     case "propose": return `Asked you to approve: ${toolWords(turn.tool ?? "a change")}`;
     // A final that could not do its work says why in the step's answer or the job's error.
     case "final": return "Finished this step";
     case "repair": return "The model's reply could not be used; it tried again";
   }
+}
+
+// The apps a job read, in the order it first read each: the source of every tool turn that worked.
+export function appsRead(steps: AgentStep[]): SourceName[] {
+  const read = steps.flatMap((step) => step.turns ?? []).filter((turn) => turn.kind === "tool" && turn.ok !== false && turn.tool);
+  return [...new Set(read.map((turn) => sourceOf(turn.tool!)).filter((name) => name !== null))];
 }
 
 export const duration = (ms: number) => (ms < 1000 ? `${Math.max(0, Math.round(ms))} ms` : seconds(ms));

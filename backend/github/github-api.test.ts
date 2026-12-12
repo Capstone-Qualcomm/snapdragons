@@ -55,14 +55,30 @@ test("follows the next Link page and includes its assigned items", async () => {
   assert.deepEqual(items.map((item) => item.number), [12, 13]);
 });
 
-test("reports expired authorization and permission/rate-limit failures", async (context) => {
-  for (const [status, expected] of [
-    [401, /authorization expired/i],
-    [403, /denied access or the API rate limit/i],
+test("reports expired authorization, refusals and failures in GitHub's words", async (context) => {
+  for (const [status, body, expected] of [
+    [401, {}, /GitHub authorization expired\. Reconnect GitHub\.$/],
+    [403, { message: "Resource not accessible by integration" }, /This app is not allowed to load assigned issues there.*GitHub said: Resource not accessible by integration$/],
+    [403, { message: "API rate limit exceeded" }, /GitHub rate limit reached/],
+    [422, { message: "Validation Failed", errors: [{ message: "The listed users cannot be searched" }] }, /GitHub refused to load assigned issues: Validation Failed: The listed users cannot be searched$/],
+    [500, { message: "boom" }, /GitHub could not load assigned issues \(HTTP 500\)/],
   ] as const) {
-    await context.test(`HTTP ${status}`, async () => {
-      const api = createGitHubApi({ fetchImpl: async () => new Response("{}", { status }) });
+    await context.test(`HTTP ${status} ${JSON.stringify(body)}`, async () => {
+      const api = createGitHubApi({ fetchImpl: async () => Response.json(body, { status }) });
       await assert.rejects(api.getAssignedOpenIssues("test-token"), expected);
     });
   }
+});
+
+test("says GitHub could not be reached when the call gets no answer", async () => {
+  const api = createGitHubApi({ fetchImpl: async () => { throw new TypeError("fetch failed"); } });
+  assert.deepEqual(await api.postComment("test-token", "example/repo", 12, "Hi"), { status: 502, error: "GitHub could not be reached to post the comment. Please try again." });
+});
+
+test("refuses a repository that is not owner/name before calling GitHub", async () => {
+  const api = createGitHubApi({ fetchImpl: async () => assert.fail("GitHub should not be called") });
+  for (const repository of ["example", "example/repo/extra", "example/..", "../repo", "exa mple/repo", "example/re?po"]) {
+    await assert.rejects(api.postComment("test-token", repository, 12, "Hi"), /valid GitHub repository/, repository);
+  }
+  await assert.rejects(api.postComment("test-token", "example/repo", 0, "Hi"), /valid GitHub issue/);
 });

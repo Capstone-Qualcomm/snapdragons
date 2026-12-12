@@ -14,6 +14,7 @@ import type { Message } from "./llm.ts";
 // proposes the write, and that person approves its exact arguments.
 export type Action =
   | { type: "tool"; tool: string; args: Record<string, Json> }
+  | { type: "apps"; apps: string[] }
   | { type: "spawn"; tasks: Array<{ label: string; goal: string; tools?: string[] }> }
   | { type: "propose"; tool: string; args: Record<string, Json>; why: string }
   | { type: "final"; answer: string };
@@ -26,8 +27,10 @@ export type TurnRec = {
   run: number;
   worker: string;
   // A repair turn is a reply that failed the checks, with the reason as its observation.
-  kind: "tool" | "repair" | "final" | "spawn" | "propose";
+  kind: "tool" | "apps" | "repair" | "final" | "spawn" | "propose";
   tool?: string;
+  // On an apps turn, the apps whose tools the step sees in full from then on.
+  apps?: string[];
   ok?: boolean;
   reply: string;
   observation?: string;
@@ -40,6 +43,9 @@ export const MAX_REPLY = 2000;
 export const MAX_OBSERVATION = 4000;
 // A step's final answer can be longer than a turn's reply: it is what the person reads.
 export const MAX_ANSWER = 6000;
+// What a change's outcome keeps. The gateway cuts it to this with a mark before the queue sees it,
+// since the queue cuts what it applies without one, and an old log must replay to what it did.
+export const MAX_OUTCOME = 2000;
 // The longest a proposal's arguments may be, measured as the queue keeps them (agentQueue's
 // argsLength), so the person can read all of what they approve. The board's checks refuse longer
 // ones with a reason the model can act on, and the queue ends a job whose board sent one anyway.
@@ -53,7 +59,7 @@ export const partsPayable = (spare: number) => spare - 1;
 
 // How a step ends. It rides on the step's last turn, so the turn and what follows from it
 // commit together. A failed final is the loop's own word that the step could not do its work
-// (its access ran out, the model could not be reached, or it ran out of turns or of usable replies,
+// (its access ran out, a model call failed, or it ran out of turns or of usable replies,
 // even with something found so far): the job ends with it as its error, and a part's continuation
 // reads it as a part that could not finish.
 export type Yield =
@@ -66,9 +72,22 @@ export type Limits = { turns: number; stepTurns: number; steps: number; fanout: 
 export const DEFAULT_LIMITS: Limits = { turns: 40, stepTurns: 12, steps: 8, fanout: 6, deadlineMs: 15 * 60_000 };
 
 // A tool as the model is told about it. The gateway holds what runs it.
+// "strings" is a list of up to MAX_LIST non-empty strings; with enum, each item must be one of them.
 // nullable: null is also allowed, and means clear the field.
-export type Param = { type: "string" | "number" | "boolean"; description: string; enum?: string[]; nullable?: boolean };
+export type Param = { type: "string" | "number" | "boolean" | "strings"; description: string; enum?: string[]; nullable?: boolean };
+export const MAX_LIST = 50;
+// A parameter's type in words, for messages to the model.
+export const typeName = (param: Param) => (param.type === "strings" ? "list of strings" : param.type);
 export type ToolSpec = { name: string; source: string; write: boolean; description: string; params: Record<string, Param>; required: string[] };
+
+// One of the person's apps as it was when the job started: on, connected but turned off, not
+// connected, or unknown when it did not say in time. as is who they are in it ("login: ana-l"), when
+// its status says. It is personal, so it never goes in the log: the gateway keeps it with the job's
+// capability and hands it to each board with the tools, so a board taking a step over has it too.
+export type AppState = { app: string; state: "on" | "off" | "not connected" | "unknown"; as?: string[] };
+export const APP_STATES: Array<AppState["state"]> = ["on", "off", "not connected", "unknown"];
+// What a step is given when it starts: the tools, and who the person is in their apps.
+export type Listing = { tools: ToolSpec[]; about: AppState[] };
 
 // What the job itself carries in the queue. owner is the gateway's tag for the browser that
 // asked; only the gateway can tell whose it is.
@@ -120,9 +139,10 @@ export type ActionRecord = {
 };
 
 // What a step waited on before it ran: its parts' answers, or the person's decision on a write and
-// what came of it. unknown is set when the write may or may not have been made.
+// what came of it. unknown is set when the write may or may not have been made, failed when the app
+// or the gateway's checks turned it down.
 export type PartAnswer = { label: string; goal: string; answer: string };
-export type Decision = { tool: string; args: Record<string, Json>; approved: boolean; outcome: string; unknown?: true };
+export type Decision = { tool: string; args: Record<string, Json>; approved: boolean; outcome: string; unknown?: true; failed?: true };
 
 // What a board is given with an agent step it claims: everything it needs to write the prompt.
 export type AgentContext = {
@@ -170,9 +190,9 @@ export type LoopDeps = {
   // A tool's result as text for the model. ok is false when the tool itself failed (not found,
   // not connected): the model sees why and can try something else.
   tool: (name: string, args: Record<string, Json>, signal: AbortSignal) => Promise<{ ok: boolean; text: string }>;
-  // The tools the gateway knows, asked for once when the step starts. Both this and tool throw
-  // agentLoop's Gone when the job's access to the person's apps has ended.
-  manifest: (signal: AbortSignal) => Promise<ToolSpec[]>;
+  // The tools the gateway knows and what it knows of the person, asked for once when the step starts.
+  // Both this and tool throw agentLoop's Gone when the job's access to the person's apps has ended.
+  manifest: (signal: AbortSignal) => Promise<Listing>;
   // Commits one turn. False means the step is no longer this board's, and the loop stops.
   commit: (turn: Omit<TurnCommand, "type" | "worker" | "task">) => Promise<boolean>;
   now?: () => number;

@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { AgentContext, LoopDeps, ToolSpec } from "./agent.ts";
+import { APP_STATES } from "./agent.ts";
+import type { AgentContext, AppState, Listing, LoopDeps, ToolSpec } from "./agent.ts";
 import { Gone, runStep } from "./agentLoop.ts";
 import { complete } from "./llm.ts";
 import { plural } from "./plan.ts";
@@ -40,11 +41,19 @@ async function outputOf(task: Task, context: SkillContext): Promise<StepOutput |
 // runs as the person who asked. cap is the gateway's handle for the job's tools.
 export type AgentServices = {
   model: LoopDeps["model"];
-  manifest: (cap: string, signal: AbortSignal) => Promise<ToolSpec[]>;
+  manifest: (cap: string, signal: AbortSignal) => Promise<Listing>;
   tool: (cap: string, name: string, args: Record<string, Json>, signal: AbortSignal) => Promise<{ ok: boolean; text: string }>;
 };
 
-type Answer = { ok?: boolean; text?: string; tools?: ToolSpec[]; error?: string };
+type Answer = { ok?: boolean; text?: string; tools?: ToolSpec[]; about?: unknown; error?: string };
+
+// An app's state as the gateway sent it, or null if it is not one.
+function appState(value: unknown): AppState | null {
+  const { app, state, as } = (value ?? {}) as Record<string, unknown>;
+  if (typeof app !== "string" || !APP_STATES.includes(state as AppState["state"])) return null;
+  const names = Array.isArray(as) ? as.filter((name): name is string => typeof name === "string") : [];
+  return { app, state: state as AppState["state"], ...(names.length > 0 && { as: names }) };
+}
 
 // A gateway answer the step cannot get past: the job's handle is gone (410), which ends the job, or
 // the gateway is down, restarting or busy, which throws with its status so the step's loop tries
@@ -55,10 +64,11 @@ function unavailable(status: number, body: Answer): Error | null {
   return null;
 }
 
-// The tools the gateway runs for this job's handle.
-async function listTools(cap: string, signal: AbortSignal): Promise<ToolSpec[]> {
+// The tools the gateway runs for this job's handle, and what it knows of the person's apps. A gateway
+// from before it said anything of them sends no about, which is no apps.
+async function listTools(cap: string, signal: AbortSignal): Promise<Listing> {
   const { status, body } = await ask<Answer>("GET", `/tools?cap=${encodeURIComponent(cap)}`, undefined, signal);
-  if (status === 200 && Array.isArray(body.tools)) return body.tools;
+  if (status === 200 && Array.isArray(body.tools)) return { tools: body.tools, about: Array.isArray(body.about) ? body.about.map(appState).filter((app) => app !== null) : [] };
   throw unavailable(status, body) ?? new Error(body.error ?? `The gateway would not list the tools (HTTP ${status}).`);
 }
 

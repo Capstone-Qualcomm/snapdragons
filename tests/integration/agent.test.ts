@@ -59,7 +59,7 @@ const LISTS: Record<string, unknown> = {
   "/api/jira/issues": { issues: [{ key: "QT1S-46", summary: "Fix the flaky build", status: "In Progress", issueType: "Bug", updated: at, description: "", sprints: ["Sprint 9"], labels: [], storyPointEstimate: 3, reporter: "Ana" }] },
   "/api/github/issues": { issues: [{ kind: "issue", repository: "acme/app", number: 12, title: "Ship v2", updatedAt: at, url: "https://github.com/acme/app/issues/12" }] },
   "/api/slack/messages": { messages: [{ id: SLACK_ID, kind: "dm", from: "Ana", where: "#launch", text: "Is the launch still on?", sentAt: at }] },
-  [`/api/slack/messages/${encodeURIComponent(SLACK_ID)}/context`]: { messages: [{ id: SLACK_ID, from: "Ana", text: "Is the launch still on?", sentAt: at }, { id: "C0123ABC:1712345679.000100", from: "Ben", text: "See the launch plan in Notion.", sentAt: at }] },
+  [`/api/slack/messages/${encodeURIComponent(SLACK_ID)}/thread`]: { threaded: true, messages: [{ id: SLACK_ID, from: "Ana", text: "Is the launch still on?", sentAt: at }, { id: "C0123ABC:1712345679.000100", from: "Ben", text: "See the launch plan in Notion.", sentAt: at }] },
   "/api/teams/messages": { messages: [{ id: "19:abc@thread.v2:1712345678901", kind: "mention", from: "Cy", where: "Standup", text: "Standup moved to 10", sentAt: at }] },
   "/api/notion/pages": { pages: [{ id: NOTION_PAGE, title: "Launch plan", updatedAt: at }] },
   [`/api/notion/pages/${NOTION_PAGE}/content`]: { id: NOTION_PAGE, title: "Launch plan", updatedAt: at, content: "Launch moves to Friday: QA found blocker ORCHID-7." },
@@ -210,6 +210,7 @@ async function startFakes(): Promise<void> {
   process.env.GCP_AI_KEY = Buffer.from(JSON.stringify({ client_email: "sa@test", private_key: privateKey, token_uri: `${url}/token` })).toString("base64");
   process.env.GCP_AI_MODEL = "test-model";
   delete process.env.GCP_AI_ARMOR;
+  delete process.env.AI_ENDPOINT;
   await listen(sources);
 }
 
@@ -225,7 +226,7 @@ const browser = (sid: string) => ({ origin: APP, cookie: `sid=${sid}` });
 
 async function startCluster(nodePort: number, size: number) {
   // Boards have no model key of their own, so they ask the gateway's /llm, as real boards do.
-  const nodeEnv: Record<string, string> = { WORK_MS: "1500", LEASE_MS: "1000", RAFT_HEARTBEAT_MS: "100", RAFT_ELECTION_MIN_MS: "500", RAFT_ELECTION_MAX_MS: "1000", GCP_AI_ENDPOINT: "" };
+  const nodeEnv: Record<string, string> = { WORK_MS: "1500", LEASE_MS: "1000", RAFT_HEARTBEAT_MS: "100", RAFT_ELECTION_MIN_MS: "500", RAFT_ELECTION_MAX_MS: "1000", GCP_AI_ENDPOINT: "", AI_ENDPOINT: "" };
   const gateway = createClusterServer({ port: 0, nodePort, dataDir: mkdtempSync(join(tmpdir(), "agent-test-")), nodeEnv, appUrl: APP, sourceUrls: Object.fromEntries(["jira", "slack", "github", "outlook", "teams", "notion"].map((name) => [name, `http://127.0.0.1:${(sources.address() as AddressInfo).port}`])) });
   await new Promise<void>((resolve) => gateway.server.listen(0, "127.0.0.1", resolve));
   await new Promise<void>((resolve) => gateway.servicesServer.listen(0, "127.0.0.1", resolve));
@@ -333,7 +334,7 @@ test("a chain of reads: list, thread, page, then an answer built from the last t
   // The sources were asked exactly these, as the browser that asked.
   assert.deepEqual(nonConnection().slice(from).map((request) => [request.method, request.path, request.sid]), [
     ["GET", "/api/slack/messages", mine],
-    ["GET", `/api/slack/messages/${encodeURIComponent(SLACK_ID)}/context`, mine],
+    ["GET", `/api/slack/messages/${encodeURIComponent(SLACK_ID)}/thread`, mine],
     ["GET", `/api/notion/pages/${NOTION_PAGE}/content`, mine],
   ]);
   assertEachTurnAskedOnce(view, "chain");
