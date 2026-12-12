@@ -359,6 +359,36 @@ describe("Cluster summary and charts", () => {
 });
 
 describe("Cluster activity", () => {
+  it("says how long ago within the hour, and the day for anything older", async () => {
+    const at = Date.now();
+    const today = new Date(at);
+    // Late morning today, so "earlier today" is still today wherever the test runs.
+    const earlier = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 30).getTime();
+    const lastWeek = at - 7 * 86_400_000;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const source = sourceRoute(url);
+      if (source?.route === "connection") return notSetUp(source.name);
+      if (source) return Response.json({ events: [] });
+      if (!String(url).endsWith("/api/cluster/state")) return Response.json({ error: "Not found" }, { status: 404 });
+      return Response.json(cluster({ now: at, events: [
+        { at: at - 12_000, text: "Q-01 elected orchestrator for term 5" },
+        { at: earlier, text: "Q-02 elected orchestrator for term 4" },
+        { at: lastWeek, text: "Q-03 elected orchestrator for term 3" },
+      ] }));
+    }));
+    renderCluster();
+    const activity = await screen.findByRole("list", { name: "Activity" });
+    const times = () => [...activity.querySelectorAll("time")].map((time) => time.textContent);
+    await waitFor(() => expect(times()).toHaveLength(3));
+
+    const clock = (value: number) => new Date(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const day = new Date(lastWeek).toLocaleDateString([], { month: "short", day: "numeric" });
+    expect(times()[0]).toMatch(/^1[23] s ago$/);
+    // Within the first hour of the day, earlier today is still under an hour ago.
+    if (at - earlier >= 3_600_000) expect(times()[1]).toBe(`Today, ${clock(earlier)}`);
+    expect(times()[2]).toBe(`${day}, ${clock(lastWeek)}`);
+  });
+
   function mockActivity(sources: Record<string, unknown[]>, events: unknown[] = []) {
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       const source = sourceRoute(url);

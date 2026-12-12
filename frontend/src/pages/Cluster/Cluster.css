@@ -378,12 +378,12 @@
 
 .activity-rows li {
   display: grid;
-  grid-template-columns: 76px 16px minmax(0, 1fr);
+  grid-template-columns: 124px 16px minmax(0, 1fr);
   align-items: center;
   gap: var(--s2);
-  padding: 7px var(--s4);
+  padding: 7px var(--s5);
   border-bottom: 1px solid var(--rule);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .activity-rows li:last-child { border-bottom: 0; }
