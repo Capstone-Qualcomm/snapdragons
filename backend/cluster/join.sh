@@ -4,8 +4,9 @@
 # It needs only Docker, which App Lab already runs, and outbound HTTPS. Everything lives in ~/continuum:
 # the relay (relay.ts), which keeps one connection open to the app and carries the cluster's traffic
 # through it, and the node, which shares the relay's network and listens on the board's loopback only.
-# No VPN, no open port, nothing on the router. Run it again to update the code; the log is kept.
-# A board set up by an older version of this script (with a Tailscale container) is moved off it.
+# No VPN, no open port, nothing on the router. Run it again, with the same name, to update the code or
+# change the key: the log is kept, and if the download fails nothing on the board changes. A board set up by
+# an older version of this script (with a Tailscale container) is moved off it.
 set -eu
 
 NAME=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9-')
@@ -23,8 +24,30 @@ DIR="$HOME/continuum"
 DOCKER=docker
 docker info >/dev/null 2>&1 || DOCKER="sudo docker"
 
-mkdir -p "$DIR/code"
+mkdir -p "$DIR"
 cd "$DIR"
+# The saved log (the continuum_node-data volume) belongs to the name the board already runs as.
+if [ -f compose.yaml ]; then
+  OLD_ID=$(sed -n 's/^ *NODE_ID: *//p' compose.yaml | head -n 1 | tr -d '"\r ')
+  if [ -n "$OLD_ID" ] && [ "$OLD_ID" != "$ID" ]; then
+    echo "This board already runs as $OLD_ID, and its saved log belongs to that name, so nothing was changed." >&2
+    echo "Run this again with the name ${OLD_ID#q-}. To start over as $ID with nothing saved instead:" >&2
+    echo "  cd $DIR && $DOCKER compose down -v && rm compose.yaml" >&2
+    exit 1
+  fi
+fi
+# The new code goes next to the old and replaces it only once it is all here, so a failed download
+# leaves the board running as it was.
+echo "Downloading the node's code..."
+rm -rf code.new code.tgz.new
+mkdir code.new
+curl -fsSL "$APP/api/cluster/code.tgz" -o code.tgz.new
+tar -xzf code.tgz.new -C code.new
+rm -f code.tgz.new
+if [ ! -f code.new/node.ts ] || [ ! -f code.new/relay.ts ]; then
+  echo "The code from $APP is incomplete, so nothing was changed." >&2
+  exit 1
+fi
 # An older setup ran the board's own Tailscale container: sign it out, so the board leaves the tailnet.
 if [ -f compose.yaml ] && grep -q 'tailscale/tailscale' compose.yaml; then
   echo "Moving $ID off Tailscale..."
@@ -32,9 +55,11 @@ if [ -f compose.yaml ] && grep -q 'tailscale/tailscale' compose.yaml; then
   $DOCKER compose down --remove-orphans >/dev/null 2>&1 || true
   rm -f ts.env
 fi
-echo "Downloading the node's code..."
-curl -fsSL "$APP/api/cluster/code.tgz" | tar -xz -C code
+rm -rf code.old
+if [ -d code ]; then mv code code.old; fi
+mv code.new code
 (umask 077 && printf 'RELAY_KEY=%s\n' "$KEY" > relay.env)
+chmod 600 relay.env
 
 cat > compose.yaml <<EOF
 name: continuum
@@ -84,7 +109,9 @@ volumes:
 EOF
 
 echo "Starting $ID..."
+# Recreated even when nothing changed, so both run the new code: a few seconds without this board.
 $DOCKER compose up -d --force-recreate --remove-orphans
+rm -rf code.old
 # The old Tailscale state is no longer used.
 $DOCKER volume rm continuum_ts-state >/dev/null 2>&1 || true
 echo "Done. $ID shows up on $APP/cluster within a minute."
