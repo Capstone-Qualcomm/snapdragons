@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiPath } from "../../lib/urls";
+import type { SourceName } from "../Today/sources";
 
 // The shape of GET /api/cluster/state, from backend/cluster/server.ts.
 
@@ -36,6 +37,14 @@ export type Task = {
   role?: "orchestrator";
   // A refresh step that loaded one source's list ("slack"); its output says what came back.
   source?: string;
+  // A step of an agent job, or the gate where one waits for the person's decision. Its turns are
+  // only for its owner (GET /api/assistant/jobs/:id); the shared state says how many there are.
+  kind?: "agent" | "gate";
+  turnCount?: number;
+  // One part of a split agent job.
+  child?: boolean;
+  // The turns the step may take.
+  budget?: number;
 };
 export type Section =
   | { title: string; kind: "table"; columns: string[]; rows: string[][] }
@@ -44,7 +53,11 @@ export type Section =
   | { title: string; kind: "cards"; cards: Array<{ title: string; subtitle: string; lines: string[] }> };
 export type Result = { headline: string; stats: Array<{ value: string; label: string }>; sections: Section[] };
 export type Plan = { scenario: string; prompt: string; pace: number; stage: number; stages: Array<{ label: string; short: string; icon: string }>; result: Result | null; error?: string };
-export type Job = { id: string; name: string; queuedAt: number; doneAt: number | null; nodes: number | null; plan?: Plan };
+export type Limits = { turns: number; stepTurns: number; steps: number; fanout: number; deadlineMs: number };
+// A request in the person's own words that the boards work through turn by turn, from backend/cluster/agent.ts.
+export type Agent = { prompt: string; tools: string[]; limits: Limits; turns: number; steps: number; waitingSince: number | null; result: string | null; error?: string };
+// private marks someone else's agent job: the state shows it running, with nothing of what it is about.
+export type Job = { id: string; name: string; queuedAt: number; doneAt: number | null; nodes: number | null; plan?: Plan; agent?: Agent; private?: boolean };
 
 // Raft needs a majority of the members up to elect an orchestrator or commit anything.
 export const majority = (members: number) => Math.floor(members / 2) + 1;
@@ -59,8 +72,8 @@ export function stalled(cluster: ClusterState) {
   return members > 0 && up < needed ? { up, members, needed } : null;
 }
 
-// Today's refreshes, without the Assistant's plans.
-export const refreshes = (jobs: Job[]) => jobs.filter((job) => !job.plan);
+// Today's refreshes, without the Assistant's plans and agent jobs.
+export const refreshes = (jobs: Job[]) => jobs.filter((job) => !job.plan && !job.agent);
 // The newest refresh that finished, for the Last refresh stat.
 export const lastRefresh = (cluster: ClusterState | null) => (cluster ? refreshes(cluster.jobs).filter((job) => job.doneAt !== null).at(-1) : undefined);
 export type QueueWorker = { id: string; alive: boolean; leaving: boolean; done: number; current: string | null };
@@ -181,12 +194,10 @@ export async function send(path: string, body: unknown = {}): Promise<string | n
   }
 }
 
-export type Source = "jira" | "slack" | "github" | "outlook" | "teams";
-
-// "Fetch Slack messages" comes from Slack; the ranking step has no source.
-export function sourceOf(step: string): Source | null {
-  const match = step.match(/\b(Jira|Slack|GitHub|Outlook|Teams)\b/i);
-  return match ? (match[1].toLowerCase() as Source) : null;
+// "Fetch Slack messages" comes from Slack, and so does the agent's tool "slack.send"; the ranking step has no source.
+export function sourceOf(step: string): SourceName | null {
+  const match = step.match(/\b(Jira|Slack|GitHub|Outlook|Teams|Notion)\b/i);
+  return match ? (match[1].toLowerCase() as SourceName) : null;
 }
 
 // The short name drawn on a timeline block: "Slack", or "Rank".

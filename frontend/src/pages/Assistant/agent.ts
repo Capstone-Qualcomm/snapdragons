@@ -1,0 +1,199 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, ApiError } from "../../lib/api";
+import { seconds } from "../Cluster/cluster";
+import type { Agent, Job, Task } from "../Cluster/cluster";
+
+// An agent job as its owner reads it from GET /api/assistant/jobs/:id: everything the shared
+// cluster state leaves out, which is each step's turns, a part's goal and answer, and the writes
+// the job proposed. Shapes from backend/cluster/agent.ts.
+
+export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+
+export type Turn = {
+  n: number;
+  // Which claim of the step took this turn: above 1, another board took the step over.
+  run: number;
+  worker: string;
+  // A repair turn is a reply that failed the checks, with the reason as its observation.
+  kind: "tool" | "repair" | "final" | "spawn" | "propose";
+  tool?: string;
+  ok?: boolean;
+  reply: string;
+  observation?: string;
+  ms: number;
+};
+
+export type AgentStep = Task & { turns?: Turn[]; goal?: string; answer?: string };
+
+export type Action = {
+  id: string;
+  gate: string;
+  tool: string;
+  args: Record<string, Json>;
+  why: string;
+  // Names the exact arguments shown, so an approval cannot land on a proposal that changed.
+  sha: string;
+  status: "proposed" | "approved" | "rejected" | "executing" | "done" | "failed" | "uncertain";
+  outcome?: string;
+  proposedAt: number;
+};
+
+export type AgentDetail = { job: Job & { agent: Agent }; steps: AgentStep[]; actions: Action[] };
+
+// With the browser's time zone, so "today" and "this week" in the request mean the person's own.
+export const runAgent = (prompt: string) => api<{ job: Job }>("/api/assistant/run", { prompt, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+const getDetail = (id: string) => api<AgentDetail>(`/api/assistant/jobs/${encodeURIComponent(id)}`);
+// A yes names the proposal by its sha; a no needs nothing more.
+export const decide = (action: Action, approve: boolean) => api<{ action: Action }>(`/api/assistant/actions/${encodeURIComponent(action.id)}/decide`, approve ? { approve, sha: action.sha } : { approve });
+
+// What changes in the cluster state when the job does: a new turn, a step claimed, finished or
+// taken over, a wait for the person starting or ending, the job ending.
+export function versionOf(job: Job, tasks: Task[]): string {
+  return [job.doneAt, job.agent?.waitingSince, job.agent?.turns, ...tasks.map((task) => `${task.id}:${task.status}:${task.worker}:${task.turnCount ?? 0}`)].join("|");
+}
+
+// How soon a failed read of a job's detail is tried again.
+const RETRY_MS = 2000;
+
+// The owner's detail of one agent job. The page already polls the cluster state, so this asks only
+// when that state shows the job changed (version), or when refresh is called after a decision: one
+// request at a time, and a change seen meanwhile asks once more when it answers. A failed request
+// keeps the last good answer and is tried again every RETRY_MS until one answers, since a job waiting
+// at a gate changes nothing in the cluster state, and its approval card would otherwise never come.
+// A 404 means there is none to show (someone else's job, or one gone). While the page is hidden the
+// retries stop, and the read is made again when it is shown.
+export function useAgentDetail(id: string | null, version: string) {
+  const [detail, setDetail] = useState<AgentDetail | null>(null);
+  const wanted = useRef(id);
+  const inFlight = useRef(false);
+  const again = useRef(false);
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A retry that came due while the page was hidden.
+  const missed = useRef(false);
+
+  const stopRetrying = useCallback(() => {
+    if (retry.current) clearTimeout(retry.current);
+    retry.current = null;
+    missed.current = false;
+  }, []);
+
+  const load = useCallback(async function load(): Promise<void> {
+    if (inFlight.current) {
+      again.current = true;
+      return;
+    }
+    stopRetrying();
+    const job = wanted.current;
+    if (!job) return;
+    inFlight.current = true;
+    try {
+      const next = await getDetail(job);
+      if (wanted.current === job) setDetail(next);
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 404) {
+        if (wanted.current === job) setDetail(null);
+      } else if (wanted.current === job) {
+        retry.current = setTimeout(() => {
+          retry.current = null;
+          if (document.hidden) missed.current = true;
+          else void load();
+        }, RETRY_MS);
+      }
+    } finally {
+      inFlight.current = false;
+      if (again.current) {
+        again.current = false;
+        void load();
+      }
+    }
+  }, [stopRetrying]);
+
+  useEffect(() => {
+    wanted.current = id;
+    if (id) void load();
+    else stopRetrying();
+  }, [id, version, load, stopRetrying]);
+
+  useEffect(() => {
+    const shown = () => {
+      if (!document.hidden && missed.current) void load();
+    };
+    document.addEventListener("visibilitychange", shown);
+    return () => {
+      document.removeEventListener("visibilitychange", shown);
+      // Nothing is read for a page that is gone.
+      wanted.current = null;
+      stopRetrying();
+    };
+  }, [load, stopRetrying]);
+
+  return { detail: detail && detail.job.id === id ? detail : null, refresh: load };
+}
+
+// The gateway's tools (backend/cluster/agentTools.ts), as a person would say what each does.
+const TOOL_WORDS: Record<string, string> = {
+  "jira.my_issues": "Read your open Jira issues",
+  "jira.projects": "List your Jira projects",
+  "jira.transitions": "Check how a Jira issue can move",
+  "jira.update_issue": "Change a Jira issue",
+  "jira.create_issue": "Create a Jira issue",
+  "github.my_issues": "Read your GitHub issues and pull requests",
+  "github.comment": "Comment on a GitHub issue",
+  "slack.messages": "Read your Slack messages",
+  "slack.thread": "Read a Slack conversation",
+  "slack.send": "Send a Slack message",
+  "outlook.messages": "Read your unread Outlook mail",
+  "outlook.thread": "Read an email conversation",
+  "outlook.reply": "Reply to an email",
+  "teams.messages": "Read your Teams messages",
+  "teams.send": "Send a Teams message",
+  "notion.pages": "List your Notion pages",
+  "notion.page": "Read a Notion page",
+};
+
+// A tool the page does not know yet still reads as its own name.
+export const toolWords = (tool: string) => TOOL_WORDS[tool] ?? tool;
+
+// The model replies {"thought": "...", "action": {...}}. Its thought is the line a person reads;
+// a reply that is not that shape has no thought, and the row falls back to what the turn did.
+export function thoughtOf(reply: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(reply);
+    const thought = (parsed as { thought?: unknown } | null)?.thought;
+    return typeof thought === "string" && thought.trim() ? thought.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+// What a turn did, before its thought.
+export function turnWords(turn: Turn): string {
+  switch (turn.kind) {
+    case "tool": return toolWords(turn.tool ?? "a tool");
+    case "spawn": return "Split the work into parts";
+    case "propose": return `Asked you to approve: ${toolWords(turn.tool ?? "a change")}`;
+    // A final that could not do its work says why in the step's answer or the job's error.
+    case "final": return "Finished this step";
+    case "repair": return "The model's reply could not be used; it tried again";
+  }
+}
+
+export const duration = (ms: number) => (ms < 1000 ? `${Math.max(0, Math.round(ms))} ms` : seconds(ms));
+
+// Still waiting on the person: an approved write the gateway has not begun can still be run or turned down.
+export const isOpen = (action: Action) => action.status === "proposed" || action.status === "approved";
+
+// Where a proposed write stands, in words, with the tone of its line.
+export function actionWords(action: Action): { text: string; tone: string } {
+  switch (action.status) {
+    case "proposed": return { text: "Waiting for your decision. Nothing has been sent.", tone: "is-warn" };
+    case "approved": return { text: "You approved this, but it has not been carried out yet.", tone: "is-warn" };
+    case "executing": return { text: "Carrying it out…", tone: "is-busy" };
+    case "done": return { text: action.outcome ? `Done: ${action.outcome}` : "Done.", tone: "is-ok" };
+    case "failed": return { text: `Failed: ${action.outcome ?? "the app gave no reason."}`, tone: "is-bad" };
+    // The gateway's sentence, when it ran the write and no clear answer came back, says which app to check
+    // and which part may not have been made; one the gateway never finished has none.
+    case "uncertain": return { text: action.outcome || "This may or may not have happened — check the app before asking again.", tone: "is-bad" };
+    case "rejected": return { text: action.outcome ? `Not done: ${action.outcome}` : "You rejected this. Nothing was sent.", tone: "" };
+  }
+}

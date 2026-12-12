@@ -325,6 +325,15 @@ describe("Cluster summary and charts", () => {
     expect(screen.getByText("12.7 s")).toBeTruthy();
   });
 
+  it("leaves agent jobs out of the refresh chart", async () => {
+    const job = (id: number, seconds: number) => ({ id: `J-${id}`, name: "Morning refresh", queuedAt: 0, doneAt: seconds * 1000, nodes: 2 });
+    const agent = { prompt: "What is blocking me?", tools: [], limits: { turns: 40, stepTurns: 12, steps: 8, fanout: 6, deadlineMs: 900_000 }, turns: 3, steps: 1, waitingSince: null, result: "Nothing." };
+    mockCluster(cluster({ jobs: [job(1, 20), job(2, 10), { id: "J-3", name: "What is blocking me?", queuedAt: 0, doneAt: 90_000, nodes: 1, agent }] }));
+    renderCluster();
+    const chart = await screen.findByRole("figure", { name: "Seconds per refresh, last 2" });
+    expect(chart.querySelector(".is-latest")?.textContent).toContain("10.0 s");
+  });
+
   it("shows the timeline with board names on its lanes", async () => {
     mockCluster(cluster());
     renderCluster();

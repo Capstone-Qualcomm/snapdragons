@@ -28,7 +28,9 @@ export function eventsOf(job: Job, tasks: Task[], cluster: ClusterState): StoryE
     const before = tasks.filter((task) => task.stage === stage - 1);
     const at = stage === 0 ? job.queuedAt : Math.max(job.queuedAt, ...before.map((task) => task.runs.at(-1)?.end ?? 0));
     const own = steps.every((task) => task.role === "orchestrator");
-    events.push({ key: `plan-${stage}`, at, kind: "plan", board: null, text: own ? `Orchestrator took on ${plan.stages[stage].short.toLowerCase()} itself` : `Orchestrator split ${plan.stages[stage].short.toLowerCase()} into ${steps.length} tasks` });
+    // An agent job's main line is one step at a time, so that stage is queued rather than split.
+    const queued = job.agent && steps.length === 1;
+    events.push({ key: `plan-${stage}`, at, kind: "plan", board: null, text: own ? `Orchestrator took on ${plan.stages[stage].short.toLowerCase()} itself` : queued ? `Orchestrator queued ${plan.stages[stage].short.toLowerCase()}` : `Orchestrator split ${plan.stages[stage].short.toLowerCase()} into ${steps.length} tasks` });
   }
   for (const task of tasks) {
     task.runs.forEach((run, index) => {
@@ -69,7 +71,10 @@ const names = (ids: string[]) => {
 // One line, 6–10 words, saying what is happening right now.
 export function narrate(job: Job, tasks: Task[], cluster: ClusterState, events: StoryEvent[], now: number): string {
   const plan = job.plan!;
-  if (job.doneAt !== null) return plan.error ? "Stopped before it finished" : `Done in ${((job.doneAt - job.queuedAt) / 1000).toFixed(0)} s on ${job.nodes} boards`;
+  // An agent job's error says why in the person's terms ("It used all 40 turns."), so it is shown as it is.
+  if (job.doneAt !== null) return plan.error ? (job.agent ? `Stopped: ${plan.error}` : "Stopped before it finished") : `Done in ${((job.doneAt - job.queuedAt) / 1000).toFixed(0)} s on ${job.nodes} boards`;
+  // Nothing runs for a job while it waits for the person, whatever the boards are doing.
+  if (job.agent?.waitingSince != null) return "Waiting for your approval";
   const stuck = stalled(cluster);
   if (stuck) return `Only ${stuck.up} of ${stuck.members} boards are up, and it takes ${stuck.needed} to elect an orchestrator. Restart a board to carry on.`;
   if (!cluster.orchestrator) return "Orchestrator died. Boards are electing a new one…";

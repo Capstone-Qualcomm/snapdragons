@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { appPath } from "../lib/urls";
 import { Icon } from "./Icon";
 
@@ -17,10 +18,12 @@ export function SourceLogo({ name }: { name: "jira" | "slack" | "github" | "outl
   return <img className={`logo logo-${name}`} src={appPath(`${name}-logo.png`)} alt="" />;
 }
 
-export function ErrorBanner({ message, onRetry }: { message: string; onRetry?: () => void }) {
+// action is what the person can do about it besides trying again, such as a link to Connections.
+export function ErrorBanner({ message, onRetry, action }: { message: string; onRetry?: () => void; action?: ReactNode }) {
   return (
     <div className="error-banner" role="alert">
       <p>{message}</p>
+      {action}
       {onRetry && <button className="text-button" type="button" onClick={onRetry}>Retry</button>}
     </div>
   );

@@ -3,7 +3,11 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
+import type { ToolSpec } from "./agent.ts";
+import { createQueue } from "./queue.ts";
+import type { Command } from "./raft.ts";
 import { runWorker } from "./worker.ts";
+import type { AgentServices } from "./worker.ts";
 
 test("a worker resumes a handed-over step from its checkpoint, and keeps trying to report it done", async () => {
   const calls: Array<Record<string, unknown>> = [];
@@ -182,4 +186,256 @@ test("a fetch step nobody asked for loads nothing, and asks the services nothing
 test("a source that refuses comes back as the step's result, not as a failed board", async () => {
   const { output } = await runFetch({ id: "T-4", source: "outlook", asker: "handle-1" }, () => [401, { error: "Outlook is not connected. Connect Outlook." }]);
   assert.deepEqual(output, { summary: "Outlook not loaded: Outlook is not connected. Connect Outlook.", short: "Not loaded", data: null });
+});
+
+// An agent step as a claim hands it over: a fresh step on its first run, and what its loop is told.
+const agentClaim = (turnsLeft = 12) => ({
+  task: { id: "T-7", kind: "agent", progress: 0, worker: "Q-02", runs: [{}], turns: [] },
+  agent: { job: "J-3", prompt: "What is blocking my sprint?", askedAt: 0, goal: null, tools: ["jira.my_issues", "notion.pages"], cap: "cap-1", child: false, turnsLeft, stepsLeft: 7, turnsSpare: 40, history: [] },
+});
+const MANIFEST: ToolSpec[] = [
+  { name: "jira.my_issues", source: "jira", write: false, description: "Jira issues assigned to the person.", params: {}, required: [] },
+  { name: "notion.pages", source: "notion", write: false, description: "The person's Notion pages.", params: {}, required: [] },
+];
+const act = (action: Record<string, unknown>) => JSON.stringify({ thought: "next", action });
+
+test("an agent step runs through the gateway's services, shows refusals to the model, and waits out a gateway that is down", async () => {
+  const replies = [act({ type: "tool", tool: "jira.my_issues", args: {} }), act({ type: "tool", tool: "notion.pages", args: {} }), act({ type: "final", answer: "QT1S-46 blocks it." })];
+  const asked: string[] = [];
+  const bodies: Array<Record<string, unknown>> = [];
+  let jiraCalls = 0;
+  const services = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    asked.push(`${req.method} ${req.url}`);
+    if (raw) bodies.push(JSON.parse(raw));
+    const answer = (status: number, body: unknown) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+    if (req.url === "/llm") return answer(200, { text: replies.shift() });
+    if (req.url === "/tools?cap=cap-1") return answer(200, { tools: MANIFEST });
+    // The gateway is restarting the first time it is asked.
+    if (req.url === "/tools/jira.my_issues") return ++jiraCalls === 1 ? answer(503, { error: "The gateway is starting." }) : answer(200, { ok: true, text: "QT1S-46: Fix the build" });
+    answer(403, { error: "This job may not use notion.pages." });
+  });
+  await new Promise<void>((resolve) => services.listen(0, "127.0.0.1", resolve));
+  // Without a model key of its own, a board asks the services' /llm, as a real board does.
+  const names = ["GCP_AI_ENDPOINT", "GCP_AI_KEY", "GCP_AI_MODEL", "SERVICES_URL"];
+  const saved = names.map((name) => process.env[name]);
+  for (const name of names) delete process.env[name];
+  process.env.SERVICES_URL = `http://127.0.0.1:${(services.address() as AddressInfo).port}`;
+  const calls: Array<Record<string, unknown>> = [];
+  let claims = 0;
+  try {
+    await runWorker({
+      id: "Q-02",
+      pollMs: 10,
+      heartbeatMs: 50,
+      call: async (command) => {
+        calls.push(command);
+        if (command.type === "claim") return claims++ ? { task: null, leave: true } : agentClaim();
+        return true;
+      },
+    });
+  } finally {
+    names.forEach((name, index) => (saved[index] === undefined ? delete process.env[name] : (process.env[name] = saved[index])));
+    services.close();
+  }
+
+  assert.deepEqual(asked, ["GET /tools?cap=cap-1", "POST /llm", "POST /tools/jira.my_issues", "POST /tools/jira.my_issues", "POST /llm", "POST /tools/notion.pages", "POST /llm"]);
+  // Room for a whole answer of about 4,000 characters.
+  assert.equal(bodies[0].maxTokens, 2500);
+  assert.deepEqual(bodies[1], { cap: "cap-1", args: {} });
+  const turns = calls.filter((call) => call.type === "turn") as Array<{ worker: string; task: string; n: number; rec: { ok?: boolean; observation?: string }; yield?: { answer: string } }>;
+  assert.deepEqual(turns.map((turn) => [turn.worker, turn.task, turn.n]), [["Q-02", "T-7", 1], ["Q-02", "T-7", 2], ["Q-02", "T-7", 3]]);
+  assert.deepEqual([turns[0].rec.ok, turns[0].rec.observation], [true, "QT1S-46: Fix the build"]);
+  assert.deepEqual([turns[1].rec.ok, turns[1].rec.observation], [false, "This job may not use notion.pages."]);
+  assert.equal(turns[2].yield?.answer, "QT1S-46 blocks it.");
+  // Its last turn finished the step.
+  assert.equal(calls.filter((call) => call.type === "complete").length, 0);
+});
+
+// Scripted services for an agent step: the model answers each call with the next reply, after waitMs.
+function scripted(replies: string[], waitMs: number): AgentServices & { modelCalls: () => number } {
+  let calls = 0;
+  return {
+    modelCalls: () => calls,
+    model: async (_messages, signal) => {
+      calls++;
+      await sleep(waitMs, undefined, { signal });
+      return replies.shift()!;
+    },
+    manifest: async () => MANIFEST,
+    tool: async (_cap, name) => ({ ok: true, text: `${name} result` }),
+  };
+}
+
+test("an agent step's heartbeats keep it during slow model calls and show the turns it has taken", async () => {
+  const services = scripted([act({ type: "tool", tool: "jira.my_issues", args: {} }), act({ type: "tool", tool: "notion.pages", args: {} }), act({ type: "final", answer: "Done." })], 200);
+  const calls: Array<Record<string, unknown>> = [];
+  let claims = 0;
+  const startedAt = Date.now();
+  await runWorker({
+    id: "Q-02",
+    pollMs: 10,
+    heartbeatMs: 40,
+    services,
+    call: async (command) => {
+      calls.push({ ...command, elapsed: Date.now() - startedAt });
+      if (command.type === "claim") return claims++ ? { task: null, leave: true } : agentClaim(10);
+      return true;
+    },
+  });
+
+  // No padding: three 200 ms model calls and nothing more.
+  assert.ok(Date.now() - startedAt < 1000, `took ${Date.now() - startedAt} ms`);
+  const beats = calls.filter((call) => call.type === "progress");
+  assert.ok(beats.length >= 10, `${beats.length} beats`);
+  // Out of the 10 turns the step may take, by turns committed: never by time.
+  assert.ok(beats.every((beat) => [0, 0.1, 0.2].includes(beat.progress as number)), JSON.stringify(beats.map((beat) => beat.progress)));
+  assert.deepEqual([...new Set(beats.map((beat) => beat.progress))], [0, 0.1, 0.2]);
+  assert.equal(calls.filter((call) => call.type === "turn").length, 3);
+  assert.equal(calls.filter((call) => call.type === "complete").length, 0);
+});
+
+test("a heartbeat the queue answers with false stops an agent step mid-call, and it commits nothing", async () => {
+  const services = scripted([act({ type: "final", answer: "Too late." })], 5000);
+  const calls: Array<Record<string, unknown>> = [];
+  let claims = 0;
+  const startedAt = Date.now();
+  await runWorker({
+    id: "Q-02",
+    pollMs: 10,
+    heartbeatMs: 50,
+    services,
+    call: async (command) => {
+      calls.push(command);
+      if (command.type === "claim") return claims++ ? { task: null, leave: true } : agentClaim();
+      return command.type === "progress" ? false : true;
+    },
+  });
+
+  assert.ok(Date.now() - startedAt < 1000, `took ${Date.now() - startedAt} ms`);
+  assert.equal(services.modelCalls(), 1);
+  assert.deepEqual(calls.map((call) => call.type), ["claim", "progress", "claim"]);
+});
+
+// The gateway's services as a board sees them, answering each path with the status and body given.
+async function withServices(answer: (method: string, path: string) => [number, unknown], run: () => Promise<void>): Promise<string[]> {
+  const asked: string[] = [];
+  const services = createServer((req, res) => {
+    asked.push(`${req.method} ${req.url}`);
+    const [status, body] = answer(req.method ?? "", req.url ?? "");
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise<void>((resolve) => services.listen(0, "127.0.0.1", resolve));
+  const names = ["GCP_AI_ENDPOINT", "GCP_AI_KEY", "GCP_AI_MODEL", "SERVICES_URL"];
+  const saved = names.map((name) => process.env[name]);
+  for (const name of names) delete process.env[name];
+  process.env.SERVICES_URL = `http://127.0.0.1:${(services.address() as AddressInfo).port}`;
+  try {
+    await run();
+  } finally {
+    names.forEach((name, index) => (saved[index] === undefined ? delete process.env[name] : (process.env[name] = saved[index])));
+    services.close();
+  }
+  return asked;
+}
+
+// Runs one agent claim on a worker and returns the turns it sent.
+async function runAgentClaim(): Promise<Array<{ n: number; yield?: { kind: string; answer?: string; failed?: boolean } }>> {
+  const turns: Array<Record<string, unknown>> = [];
+  let claims = 0;
+  await runWorker({
+    id: "Q-02",
+    pollMs: 10,
+    heartbeatMs: 50,
+    call: async (command) => {
+      if (command.type === "turn") turns.push(command);
+      if (command.type === "claim") return claims++ ? { task: null, leave: true } : agentClaim();
+      return true;
+    },
+  });
+  return turns as never;
+}
+
+const GONE = { kind: "final", answer: "This request can no longer use your apps: its access ran out, or the gateway restarted. Ask again.", failed: true };
+
+test("a capability the gateway no longer knows ends the step with one turn, from the tool list or from a tool call", async () => {
+  let turns: Awaited<ReturnType<typeof runAgentClaim>> = [];
+  const listing = await withServices(() => [410, { error: "That capability is unknown or has expired." }], async () => void (turns = await runAgentClaim()));
+  assert.deepEqual(listing, ["GET /tools?cap=cap-1"], "the model is never asked");
+  assert.deepEqual(turns.map((turn) => [turn.n, turn.yield]), [[1, GONE]]);
+
+  const calling = await withServices((method, path) => (path === "/llm" ? [200, { text: act({ type: "tool", tool: "jira.my_issues", args: {} }) }] : method === "GET" ? [200, { tools: MANIFEST }] : [410, { error: "That capability is unknown or has expired." }]), async () => void (turns = await runAgentClaim()));
+  assert.deepEqual(calling, ["GET /tools?cap=cap-1", "POST /llm", "POST /tools/jira.my_issues"], "no retries");
+  assert.deepEqual(turns.map((turn) => [turn.n, turn.yield]), [[1, GONE]]);
+
+  // Any other refusal of the list ends the step too, with the gateway's reason.
+  await withServices(() => [403, { error: "Not from a board." }], async () => void (turns = await runAgentClaim()));
+  assert.deepEqual(turns.map((turn) => turn.yield), [{ kind: "final", answer: "The tools for your apps could not be listed: Not from a board.", failed: true }]);
+});
+
+// A worker against a real queue, as on the orchestrator, for durationMs.
+async function runOnQueue(services: AgentServices, durationMs: number, pollMs: number) {
+  const queue = createQueue();
+  const apply = (command: Command) => queue.apply({ ...command, at: Date.now() });
+  apply({ type: "noop", term: 1, orchestrator: "Q-01" });
+  apply({ type: "agent", requestId: "r-1", owner: "o_owner", cap: "cap-1", prompt: "Anything", tools: ["jira.my_issues"] });
+  let handed = 0;
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), durationMs);
+  await runWorker({
+    id: "Q-02",
+    pollMs,
+    heartbeatMs: 50,
+    signal: controller.signal,
+    services,
+    call: async (command) => {
+      const result = apply(command as Command);
+      if (command.type === "claim" && (result as { task: unknown }).task) handed++;
+      return result;
+    },
+  });
+  // The shared state leaves a step's turns out, so they are read from the queue's own copy.
+  return { handed, job: queue.state().jobs[0], step: queue.save().tasks[0] };
+}
+
+test("a step whose tools cannot be listed ends its job once, and is not claimed again and again", async () => {
+  const { handed, job, step } = await runOnQueue({ ...scripted([], 0), manifest: async () => Promise.reject(new Error("The gateway would not list the tools (HTTP 403).")) }, 2000, 100);
+  assert.equal(handed, 1);
+  assert.deepEqual(step.runs.map((run) => run.outcome), ["done"]);
+  assert.equal(step.turns!.length, 1);
+  assert.equal(job.agent!.error, "The tools for your apps could not be listed: The gateway would not list the tools (HTTP 403).");
+});
+
+test("a step that throws for a reason nobody expected is claimed again at most once per poll", async () => {
+  // A model that answers with nothing at all breaks the loop, which expects text.
+  const { handed, job, step } = await runOnQueue({ ...scripted([], 0), model: async () => undefined as unknown as string }, 2000, 200);
+  assert.ok(handed >= 2 && handed <= 2000 / 200 + 1, `claimed ${handed} times`);
+  assert.equal(step.turns!.length, 0);
+  assert.equal(job.doneAt, null);
+});
+
+test("a step claimed with no turns left shows a finite bar and answers on its one turn", async () => {
+  const services = scripted([act({ type: "tool", tool: "jira.my_issues", args: {} })], 100);
+  const calls: Array<Record<string, unknown>> = [];
+  let claims = 0;
+  await runWorker({
+    id: "Q-02",
+    pollMs: 10,
+    heartbeatMs: 20,
+    services,
+    call: async (command) => {
+      calls.push(command);
+      if (command.type === "claim") return claims++ ? { task: null, leave: true } : agentClaim(0);
+      return true;
+    },
+  });
+  const beats = calls.filter((call) => call.type === "progress").map((call) => call.progress);
+  assert.ok(beats.length >= 2 && beats.every((progress) => Number.isFinite(progress)), JSON.stringify(beats));
+  const turns = calls.filter((call) => call.type === "turn") as Array<{ yield?: { kind: string; answer: string } }>;
+  assert.deepEqual(turns.map((turn) => turn.yield), [{ kind: "final", answer: "Ran out of turns before finding anything.", failed: true }]);
 });

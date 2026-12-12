@@ -1,4 +1,4 @@
-import { complete, jsonFrom } from "../llm.ts";
+import { complete, jsonIn } from "../llm.ts";
 import { clock, groups, hm, listPreview, outputsOf, pagePreview, plural } from "../plan.ts";
 import type { Found, Json, Result, Scenario, SkillContext } from "../plan.ts";
 import { query } from "../services.ts";
@@ -93,14 +93,7 @@ export function hedge<T>(run: () => Promise<T>, afterMs: number): Promise<T> {
 // What the model said about each email. Asked about one email it often answers with that
 // email's object alone, and sometimes with a bare list, so all three shapes count.
 export function entriesOf(reply: string): Array<Partial<Seen>> {
-  const fenced = reply.trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(fenced);
-  } catch {
-    parsed = jsonFrom(reply);
-  }
-  const value = parsed as { emails?: unknown; id?: unknown };
+  const value = jsonIn<{ emails?: unknown; id?: unknown }>(reply);
   if (Array.isArray(value)) return value;
   if (Array.isArray(value.emails)) return value.emails;
   return value.id === undefined ? [] : [value as Partial<Seen>];

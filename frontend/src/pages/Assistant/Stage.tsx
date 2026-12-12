@@ -164,7 +164,8 @@ function OrchestratorNode({ id, stuck, job, tasks, act, style }: { id: string | 
   const stageTasks = tasks.filter((task) => task.stage === plan.stage);
   const own = stageTasks.find((task) => task.role === "orchestrator");
   const back = stageTasks.filter((task) => task.status === "done");
-  const results = tasks.filter((task) => task.status === "done" && task.role !== "orchestrator").sort((a, b) => (a.runs.at(-1)!.end ?? 0) - (b.runs.at(-1)!.end ?? 0));
+  // What boards have sent back. A person decides an approval, so it has no run and is not one.
+  const results = tasks.filter((task) => task.status === "done" && task.role !== "orchestrator" && task.runs.at(-1)?.outcome === "done").length;
 
   const previous = tasks.filter((task) => task.stage === plan.stage - 1);
   const pieces = own ? previous : stageTasks;
@@ -187,6 +188,9 @@ function OrchestratorNode({ id, stuck, job, tasks, act, style }: { id: string | 
 
   let activity: string;
   if (job.doneAt !== null) activity = plan.error ? "Stopped" : "Done";
+  else if (job.agent?.waitingSince != null) activity = "Waiting for your approval";
+  // An agent job's main line is one step at a time, so its stage is that step rather than a split.
+  else if (job.agent && stageTasks.length === 1) activity = stageTasks[0].worker ? `${stageTasks[0].label} · ${boardName(stageTasks[0].worker)}` : `Next: ${stageTasks[0].label}`;
   else if (own) activity = own.status === "claimed" ? `${own.label ?? "Merging"} · ${Math.round(own.progress * 100)}%` : `Next: ${own.label ?? "merge the results"}`;
   else activity = `Split into ${stageTasks.length} · ${back.length} back`;
 
@@ -202,7 +206,7 @@ function OrchestratorNode({ id, stuck, job, tasks, act, style }: { id: string | 
         <p className="node-caption">{activity}</p>
         {own?.status === "claimed" && <span className="thin-bar"><i style={{ width: `${own.progress * 100}%` }} /></span>}
         <p className="results-count">
-          <strong>{results.length}</strong> {results.length === 1 ? "result" : "results"} collected
+          <strong>{results}</strong> {results === 1 ? "result" : "results"} collected
         </p>
       </div>
       <Dispatch tasks={pieces} />

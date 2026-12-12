@@ -139,3 +139,13 @@ export function jsonFrom<T>(text: string): T {
   if (start < 0 || end < start) throw new Error("The model did not answer in JSON.");
   return JSON.parse(text.slice(start, end + 1)) as T;
 }
+
+// A reply read whole when it is JSON alone, perhaps in a code fence, so a bare list or a value
+// with braces inside its strings comes through as it was; otherwise its first JSON object.
+export function jsonIn<T>(reply: string): T {
+  try {
+    return JSON.parse(reply.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")) as T;
+  } catch {
+    return jsonFrom<T>(reply);
+  }
+}
