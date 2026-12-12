@@ -1,10 +1,17 @@
 /* The shell: a left sidebar with the pages and the cluster's health, and the
-   page in a centered column. On a phone the sidebar becomes a top bar with a menu. */
+   page using the rest of the width. On a phone the sidebar becomes a top bar with a menu. */
 
 .app-shell {
+  --sidebar: 216px;
+  --sidebar-bg: color-mix(in srgb, var(--paper) 55%, var(--canvas));
   display: grid;
   min-height: 100vh;
-  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar) minmax(0, 1fr);
+  /* The sidebar's column runs the whole page, however long, while the sidebar itself
+     sticks to the top of the window. */
+  background:
+    linear-gradient(var(--rule), var(--rule)) calc(var(--sidebar) - 1px) 0 / 1px 100% no-repeat,
+    linear-gradient(var(--sidebar-bg), var(--sidebar-bg)) 0 0 / var(--sidebar) 100% no-repeat;
 }
 
 .sidebar {
@@ -16,7 +23,7 @@
   gap: var(--s5);
   padding: var(--s5) var(--s3) var(--s4);
   border-right: 1px solid var(--rule);
-  background: color-mix(in srgb, var(--paper) 55%, var(--canvas));
+  background: var(--sidebar-bg);
 }
 
 .brand {
@@ -87,9 +94,8 @@
 
 .content {
   width: 100%;
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: var(--s6) 40px 64px;
+  max-width: 1840px;
+  padding: clamp(20px, 2.4vw, 40px) clamp(16px, 2.8vw, 48px) 64px;
 }
 
 .page-head {
@@ -103,7 +109,7 @@
 .page-title { display: grid; gap: 6px; }
 
 .page-head h1 {
-  font-size: 28px;
+  font-size: clamp(24px, 1.2vw + 12px, 30px);
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.2;
@@ -112,7 +118,7 @@
 .page-head > .button { margin-left: auto; }
 
 @media (max-width: 860px) {
-  .app-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .app-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; background: none; }
 
   .sidebar {
     position: sticky;
@@ -151,5 +157,4 @@
   .health { order: -1; }
 
   .content { padding: var(--s5) var(--s4) var(--s6); }
-  .page-head h1 { font-size: 24px; }
 }
