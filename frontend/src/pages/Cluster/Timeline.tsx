@@ -21,6 +21,7 @@ export function Timeline({ cluster, serverNow }: { cluster: ClusterState; server
   const recent = cluster.tasks.flatMap((task) => task.runs.filter((run) => (run.end ?? now) >= start).map((run) => run.worker));
   const ids = [...new Set([...cluster.nodes.map((node) => node.id), ...recent])].sort();
   const lane = new Map(ids.map((id, index) => [id, index]));
+  const down = new Set(cluster.nodes.filter((node) => !node.up).map((node) => node.id));
   const x = (time: number) => ((Math.max(time, start) - start) / WINDOW_MS) * 100;
   const terms = cluster.terms.filter((term) => term.at >= start);
   const width = useWidth();
@@ -58,14 +59,16 @@ export function Timeline({ cluster, serverNow }: { cluster: ClusterState; server
             <div className="lane" key={id}>
               {cluster.tasks.flatMap((task) =>
                 task.runs.map((run, index) => {
-                  const end = run.end ?? now;
+                  // A step still held by a board that is down stopped where the board was last heard from.
+                  const orphaned = run.outcome === "running" && down.has(run.worker);
+                  const end = run.end ?? (orphaned ? run.heardAt : now);
                   if (run.worker !== id || end < start) return null;
                   return (
                     <span
                       key={`${task.id}-${index}`}
-                      className={`run is-${run.outcome}`}
+                      className={`run is-${orphaned ? "lost" : run.outcome}`}
                       style={{ left: `${x(run.start)}%`, width: `${Math.max(x(end) - x(run.start), 0.3)}%` }}
-                      title={`${boardName(run.worker)}: ${task.input}${run.end ? `, ${seconds(run.end - run.start)}` : ""}${run.outcome === "lost" ? ", lost when the board died" : ""}`}
+                      title={`${boardName(run.worker)}: ${task.input}${run.end ? `, ${seconds(run.end - run.start)}` : ""}${run.outcome === "lost" || orphaned ? ", lost when the board died" : ""}`}
                     >
                       {/* An Assistant step is named by its skill; a refresh step by its source's logo and name. */}
                       {!task.skill && <SourceIcon step={task.input} />}

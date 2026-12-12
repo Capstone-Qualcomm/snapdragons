@@ -175,6 +175,20 @@ describe("Cluster boards", () => {
     expect(document.querySelectorAll(".handoff")).toHaveLength(1);
   });
 
+  it("says a dead board still holds its step until an orchestrator takes it back, and does not repeat a step it lost in an earlier outage", async () => {
+    const held = task("T-6", "Fetch Slack messages", { status: "claimed", worker: "Q-01", progress: 0.4, runs: [run("Q-01", { start: now - 9000, heardAt: now - 5000, to: 0.4 })] });
+    const older = task("T-2", "Fetch Jira tickets", { status: "done", lostBy: ["Q-01"], progress: 1, runs: [run("Q-01", { start: now - 600_000, end: now - 590_000, to: 0.2, outcome: "lost" }), run("Q-02", { start: now - 588_000, end: now - 580_000, from: 0.2, to: 1, outcome: "done" })] });
+    mockCluster(cluster({ orchestrator: null, tasks: [older, held], nodes: [node("Q-01", { up: false }), node("Q-02", { up: false }), node("Q-03")] }));
+    renderCluster();
+    await boardsLoaded();
+
+    expect(within(row("Board 1")).getByText("Was fetching Slack at 40%")).toBeTruthy();
+    expect(within(row("Board 1")).getByText("Moves to another board once there is an orchestrator again")).toBeTruthy();
+    expect(within(row("Board 1")).queryByText(/Lost fetching Jira/)).toBeNull();
+    // Its lane stops where it was last heard from, cut off, rather than growing as if it were still working.
+    expect(document.querySelectorAll(".run.is-running")).toHaveLength(0);
+  });
+
   it("says when the board that went down was the orchestrator, and who was elected after it", async () => {
     const resumed = task("T-5", "Fetch Slack messages", {
       status: "claimed",

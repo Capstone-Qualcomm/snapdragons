@@ -98,6 +98,8 @@ td.col-role .crown { margin-right: 6px; vertical-align: -1px; }
 .step-lost { display: grid; gap: 2px; }
 .step-lost .step-name { color: var(--ink-faint); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--fail) 60%, transparent); }
 .step-lost .moved { color: var(--ember-ink); font-size: 12px; font-weight: 500; }
+.step-lost.is-held .step-name { color: var(--ink-soft); text-decoration: none; }
+.step-lost.is-held .moved { color: var(--waiting); }
 
 .step-meta {
   margin-left: auto;

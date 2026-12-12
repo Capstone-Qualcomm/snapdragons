@@ -206,15 +206,30 @@ function Link({ node, now }: { node: RaftNode; now: number }) {
 // A dead board says what it lost and where that step went.
 function Work({ task, node, cluster }: { task?: Task; node: RaftNode; cluster: ClusterState }) {
   if (!node.up) {
-    const lost = handoffs(cluster).find((handoff) => handoff.lost.worker === node.id);
+    const lower = (step: string) => stepLabel(step).replace(/^\w/, (letter) => letter.toLowerCase());
+    // Still holding a step: the orchestrator has not taken it back yet, and cannot while there is none.
+    if (task) {
+      return (
+        <span className="step-lost is-held" title={task.input}>
+          <span className="step-title">
+            <SourceIcon step={task.input} />
+            <span className="step-name">Was {lower(task.input)} at {Math.round(task.progress * 100)}%</span>
+          </span>
+          <span className="moved">{cluster.orchestrator ? "Moves to another board once its lease runs out" : "Moves to another board once there is an orchestrator again"}</span>
+        </span>
+      );
+    }
+    // The step it lost, but only if it was the last thing the board did, not one from an earlier outage.
+    const latest = Math.max(...cluster.tasks.flatMap((candidate) => candidate.runs.filter((run) => run.worker === node.id).map((run) => run.start)));
+    const lost = handoffs(cluster).find((handoff) => handoff.lost.worker === node.id && handoff.lost.start >= latest);
     if (!lost) return <span className="muted">—</span>;
     return (
       <span className="step-lost" title={lost.task.input}>
         <span className="step-title">
           <SourceIcon step={lost.task.input} />
-          <span className="step-name">Lost {stepLabel(lost.task.input).replace(/^\w/, (letter) => letter.toLowerCase())} at {Math.round(lost.lost.to * 100)}%</span>
+          <span className="step-name">Lost {lower(lost.task.input)} at {Math.round(lost.lost.to * 100)}%</span>
         </span>
-        <span className="moved">{lost.next ? `Moved to ${boardName(lost.next.worker)}` : "Back in the queue once its lease runs out"}</span>
+        <span className="moved">{lost.next ? `Moved to ${boardName(lost.next.worker)}` : "Back in the queue for the next free board"}</span>
       </span>
     );
   }
