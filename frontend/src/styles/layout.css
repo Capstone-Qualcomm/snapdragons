@@ -34,8 +34,7 @@
   width: 22px;
   height: 22px;
   border-radius: 6px;
-  background: linear-gradient(135deg, #ff7a45, var(--ember));
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 20%);
+  background: var(--ember);
 }
 
 .nav {
