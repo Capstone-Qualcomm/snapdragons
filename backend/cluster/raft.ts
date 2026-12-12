@@ -142,6 +142,8 @@ export function createRaft(options: RaftOptions) {
   // thesis section 9.6), and runs only once a majority would. A node that cannot reach a majority, such as
   // a board cut off from the rest or two boards of five, keeps its term instead of raising it every election
   // timeout, so a board coming back does not unseat a working orchestrator with a higher term.
+  // A candidate whose election failed (a split vote, or replies lost) runs this again too, so its
+  // replies count whether it is a worker or a candidate.
   function preCampaign(): void {
     electionAt = now() + electionTimeout();
     const round = ++preVoteRound;
@@ -153,7 +155,7 @@ export function createRaft(options: RaftOptions) {
     for (const peer of others()) {
       send(peer, "vote", request)
         .then((reply: VoteReply) => {
-          if (round !== preVoteRound || role !== "worker" || term !== startTerm || heardFromOrchestratorAt >= startedAt) return;
+          if (round !== preVoteRound || role === "orchestrator" || term !== startTerm || heardFromOrchestratorAt >= startedAt) return;
           if (!reply.granted) return void (reply.term > term && becomeWorker(reply.term));
           granted.add(peer);
           if (granted.size < majority()) return;

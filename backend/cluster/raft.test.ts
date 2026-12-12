@@ -12,6 +12,8 @@ function testCluster(ids: string[], { snapshotEvery = 300, older = new Set<strin
   const nodes = new Map<string, { raft: Raft; queue: ReturnType<typeof createQueue> }>();
   const disks = new Map<string, Persisted>();
   const cutOff = new Set<string>();
+  // Set to drop some messages, such as real votes, while still delivering the rest.
+  const drop = { when: (_type: string, _body: Record<string, unknown>) => false };
 
   function start(id: string, bootstrap: string[] | undefined = ids) {
     const queue = createQueue();
@@ -26,6 +28,7 @@ function testCluster(ids: string[], { snapshotEvery = 300, older = new Set<strin
         const target = nodes.get(to);
         if (!target || cutOff.has(id) || cutOff.has(to)) throw new Error("unreachable");
         const copy = structuredClone(body) as never as Record<string, unknown>;
+        if (drop.when(type, copy)) throw new Error("dropped");
         if (older.has(to)) delete copy.preVote;
         const reply = type === "vote" ? target.raft.handleVote(copy as never) : target.raft.handleAppend(copy as never);
         return structuredClone(reply);
@@ -59,7 +62,7 @@ function testCluster(ids: string[], { snapshotEvery = 300, older = new Set<strin
   }
 
   for (const id of ids) start(id);
-  return { nodes, disks, cutOff, start, run, orchestrator, elect, kill: (id: string) => nodes.delete(id), at: () => time };
+  return { nodes, disks, cutOff, drop, start, run, orchestrator, elect, kill: (id: string) => nodes.delete(id), at: () => time };
 }
 
 const job = (name: string) => ({ type: "job", name, steps: ["a", "b"], at: 0 });
@@ -210,6 +213,22 @@ test("a pre-vote changes nothing on the node asked, and is refused while it hear
   assert.equal(ask(quiet.lastIndex - 1).granted, false, "its log is newer than the candidate's");
   const after = worker.status();
   assert.deepEqual([after.term, after.votedFor], [quiet.term, quiet.votedFor]);
+});
+
+test("boards left as candidates after a failed election still elect an orchestrator", async () => {
+  const cluster = testCluster(["Q-01", "Q-02", "Q-03"]);
+  const first = await cluster.elect();
+  await cluster.run(500);
+  cluster.kill(first.status().id);
+  // Pre-votes get through, real votes are lost: every election fails and both boards stay candidates.
+  cluster.drop.when = (type, body) => type === "vote" && !body.preVote;
+  await cluster.run(20_000);
+  assert.equal(cluster.orchestrator(), undefined);
+  assert.ok([...cluster.nodes.values()].some(({ raft }) => raft.status().role === "candidate"));
+
+  cluster.drop.when = () => false;
+  const orchestrator = await cluster.elect();
+  assert.notEqual(orchestrator.status().id, first.status().id);
 });
 
 test("a node from before pre-votes still helps elect an orchestrator: its real vote counts", async () => {
