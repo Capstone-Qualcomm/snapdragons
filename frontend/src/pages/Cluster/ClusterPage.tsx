@@ -1,6 +1,6 @@
 import { ago, Stat } from "../../components/ui";
 import { Activity } from "./Activity";
-import { AgentCommands } from "./AgentCommands";
+import { BoardCommands } from "./BoardCommands";
 import { boardName, lastRefresh, refreshes, send, stalled } from "./cluster";
 import type { ClusterState } from "./cluster";
 import { ClusterPanel } from "./ClusterPanel";
@@ -47,7 +47,7 @@ export function ClusterPage({ cluster, failed, reload, serverNow }: { cluster: C
       </ul>
 
       <div className="page-body">
-        <AgentCommands cluster={cluster} run={run} />
+        <BoardCommands cluster={cluster} run={run} />
         <ClusterPanel cluster={cluster} failed={failed} />
         {cluster && <Timeline cluster={cluster} serverNow={serverNow} />}
         {cluster && (

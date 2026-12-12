@@ -118,27 +118,28 @@ describe("Cluster boards", () => {
     expect(document.querySelectorAll(".handoff")).toHaveLength(1);
   });
 
-  it("has no per-row commands; they are all in Agent Commands", async () => {
+  it("has no per-row commands; they are all in Board commands", async () => {
     mockCluster(cluster());
     renderCluster();
     await boardsLoaded();
 
     expect(within(row("Board 2")).queryByRole("button", { name: /Kill|Terminate|Remove|Restart/ })).toBeNull();
-    expect(screen.getByRole("region", { name: "Agent Commands" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Board commands" })).toBeTruthy();
+    expect(screen.queryByText(/agent/i)).toBeNull();
   });
 });
 
-const commands = () => within(screen.getByRole("region", { name: "Agent Commands" }));
+const commands = () => within(screen.getByRole("region", { name: "Board commands" }));
 const target = (name: string) => commands().getByRole("button", { name: new RegExp(`^${name},`) });
 
-describe("Agent Commands", () => {
-  it("runs a refresh, adds an agent and turns auto refresh off", async () => {
+describe("Board commands", () => {
+  it("runs a refresh, adds a board and turns auto refresh off", async () => {
     const posts = mockCluster(cluster());
     renderCluster();
     await boardsLoaded();
-    fireEvent.click(commands().getByRole("button", { name: "Run Refresh" }));
+    fireEvent.click(commands().getByRole("button", { name: "Run refresh" }));
     await act(async () => {});
-    fireEvent.click(commands().getByRole("button", { name: "Add Agent" }));
+    fireEvent.click(commands().getByRole("button", { name: "Add board" }));
     await act(async () => {});
     fireEvent.click(commands().getByLabelText("Auto refresh"));
     await act(async () => {});
@@ -146,19 +147,19 @@ describe("Agent Commands", () => {
     expect(posts()).toEqual([["/api/cluster/refresh", {}], ["/api/cluster/nodes", {}], ["/api/cluster/auto", { on: false }]]);
   });
 
-  it("terminates the picked agent only after a second, confirming click", async () => {
+  it("terminates the picked board only after a second, confirming click", async () => {
     const posts = mockCluster(cluster({ tasks: [task("T-1", "Fetch Jira issues", { status: "claimed", worker: "Q-03", runs: [run("Q-03")] })] }));
     renderCluster();
     await boardsLoaded();
 
     fireEvent.click(target("Board 3"));
-    fireEvent.click(commands().getByRole("button", { name: "Terminate Agent" }));
+    fireEvent.click(commands().getByRole("button", { name: /^Terminate Board/ }));
     expect(posts()).toEqual([]);
-    fireEvent.click(commands().getByRole("button", { name: "Confirm Terminate" }));
+    fireEvent.click(commands().getByRole("button", { name: "Confirm terminate" }));
     await act(async () => {});
 
     expect(posts()).toEqual([["/api/cluster/nodes/Q-03/kill", {}]]);
-    expect(commands().getByRole("status").textContent).toBe("Terminated Board 3. Its step moves to another board once its 2 s lease runs out.");
+    expect(commands().getByRole("status").textContent).toBe("Terminated Board 3. Its step moves to another board once its lease runs out.");
   });
 
   it("sends nothing when a terminate is cancelled or the target changes", async () => {
@@ -166,24 +167,24 @@ describe("Agent Commands", () => {
     renderCluster();
     await boardsLoaded();
 
-    fireEvent.click(commands().getByRole("button", { name: "Terminate Agent" }));
+    fireEvent.click(commands().getByRole("button", { name: /^Terminate Board/ }));
     fireEvent.click(commands().getByRole("button", { name: "Cancel" }));
-    fireEvent.click(commands().getByRole("button", { name: "Terminate Agent" }));
+    fireEvent.click(commands().getByRole("button", { name: /^Terminate Board/ }));
     fireEvent.click(target("Board 2"));
     await act(async () => {});
 
-    expect(commands().queryByRole("button", { name: "Confirm Terminate" })).toBeNull();
+    expect(commands().queryByRole("button", { name: "Confirm terminate" })).toBeNull();
     expect(posts()).toEqual([]);
   });
 
-  it("says when the terminated agent was the orchestrator", async () => {
+  it("says when the terminated board was the orchestrator", async () => {
     mockCluster(cluster());
     renderCluster();
     await boardsLoaded();
 
     fireEvent.click(target("Board 2"));
-    fireEvent.click(commands().getByRole("button", { name: "Terminate Agent" }));
-    fireEvent.click(commands().getByRole("button", { name: "Confirm Terminate" }));
+    fireEvent.click(commands().getByRole("button", { name: /^Terminate Board/ }));
+    fireEvent.click(commands().getByRole("button", { name: "Confirm terminate" }));
     await act(async () => {});
 
     expect(commands().getByRole("status").textContent).toBe("Terminated Board 2. The other boards will elect a new orchestrator.");
@@ -195,9 +196,9 @@ describe("Agent Commands", () => {
     await boardsLoaded();
 
     fireEvent.click(target("Board 2"));
-    fireEvent.click(commands().getByRole("button", { name: "Terminate Agent" }));
+    fireEvent.click(commands().getByRole("button", { name: /^Terminate Board/ }));
     expect(commands().getByText("Only 1 of 3 boards would be up and Raft needs 2, so the cluster stops until you restart a board.")).toBeTruthy();
-    fireEvent.click(commands().getByRole("button", { name: "Confirm Terminate" }));
+    fireEvent.click(commands().getByRole("button", { name: "Confirm terminate" }));
     await act(async () => {});
 
     expect(commands().getByRole("status").textContent).toBe("Terminated Board 2. Only 1 of 3 boards are up and Raft needs 2, so the cluster stops until you restart a board.");
@@ -210,27 +211,28 @@ describe("Agent Commands", () => {
     await boardsLoaded();
 
     fireEvent.click(target("Board 3"));
-    fireEvent.click(commands().getByRole("button", { name: "Terminate Agent" }));
+    fireEvent.click(commands().getByRole("button", { name: /^Terminate Board/ }));
     // Someone else removes Board 3 before the second click; the next poll no longer has it.
     state.nodes = state.nodes.filter((board) => board.id !== "Q-03");
     await waitFor(() => expect(screen.queryByRole("row", { name: "Board 3" })).toBeNull());
 
-    expect(commands().queryByRole("button", { name: "Confirm Terminate" })).toBeNull();
+    expect(commands().queryByRole("button", { name: "Confirm terminate" })).toBeNull();
     expect(posts()).toEqual([]);
   });
 
-  it("offers restart for a down agent and remove for a live one, each for the picked board", async () => {
+  it("offers restart for a down board and remove for a live one, each for the picked board", async () => {
     const posts = mockCluster(cluster({ nodes: [node("Q-01", { up: false }), node("Q-02", { role: "orchestrator" })] }));
     renderCluster();
     await boardsLoaded();
 
     fireEvent.click(target("Board 1"));
-    expect((commands().getByRole("button", { name: "Terminate Agent" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(commands().getByRole("button", { name: "Restart Agent" }));
+    expect((commands().getByRole("button", { name: "Terminate Board 1" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(commands().getByRole("button", { name: "Restart Board 1" }));
     await act(async () => {});
     fireEvent.click(target("Board 2"));
-    expect((commands().getByRole("button", { name: "Restart Agent" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(commands().getByRole("button", { name: "Remove Agent" }));
+    expect((commands().getByRole("button", { name: "Restart Board 2" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(commands().getByRole("button", { name: "Remove Board 2 from the cluster" }));
+    fireEvent.click(commands().getByRole("button", { name: "Confirm remove" }));
     await act(async () => {});
 
     expect(posts().map(([url]) => url)).toEqual(["/api/cluster/nodes/Q-01/start", "/api/cluster/nodes/Q-02/remove"]);
@@ -239,9 +241,9 @@ describe("Agent Commands", () => {
   it("shows why the cluster turned a request away", async () => {
     mockCluster(cluster(), () => Response.json({ error: "All 6 nodes are in use." }, { status: 409 }));
     renderCluster();
-    // Add Agent stays disabled until the first state arrives.
+    // Add board stays disabled until the first state arrives.
     await boardsLoaded();
-    fireEvent.click(commands().getByRole("button", { name: "Add Agent" }));
+    fireEvent.click(commands().getByRole("button", { name: "Add board" }));
 
     expect((await screen.findByRole("alert")).textContent).toBe("All 6 nodes are in use.");
   });
@@ -299,6 +301,29 @@ describe("Agent Commands", () => {
     renderCluster();
     expect((await screen.findByText(/No orchestrator:/)).textContent).toBe("No orchestrator: 1 of 3 boards are up, and an election needs 2. Restart a board to carry on.");
     expect(screen.getByText("2 boards needed to elect one")).toBeTruthy();
+  });
+});
+
+describe("Board commands: remove", () => {
+  it("keeps Remove apart from Restart, says it can't be undone, and asks again before removing", async () => {
+    const posts = mockCluster(cluster());
+    renderCluster();
+    await boardsLoaded();
+
+    fireEvent.click(target("Board 3"));
+    const remove = commands().getByRole("button", { name: "Remove Board 3 from the cluster" });
+    expect(remove.closest(".command-apart")?.textContent).toContain("Can’t be undone");
+    expect(commands().getByRole("button", { name: "Restart Board 3" }).closest(".command-apart")).toBeNull();
+    fireEvent.click(remove);
+    expect(posts()).toEqual([]);
+    expect(commands().getByText(/leaves the cluster for good/).textContent).toBe("Board 3 finishes its step and leaves the cluster for good. This can’t be undone; it would have to join again as a new board.");
+    fireEvent.click(commands().getByRole("button", { name: "Cancel" }));
+    expect(commands().queryByRole("button", { name: "Confirm remove" })).toBeNull();
+    fireEvent.click(commands().getByRole("button", { name: "Remove Board 3 from the cluster" }));
+    fireEvent.click(commands().getByRole("button", { name: "Confirm remove" }));
+    await act(async () => {});
+
+    expect(posts()).toEqual([["/api/cluster/nodes/Q-03/remove", {}]]);
   });
 });
 
