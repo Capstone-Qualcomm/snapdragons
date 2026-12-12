@@ -100,3 +100,13 @@ test("changing what a store returned does not change what it holds", () => {
   store.get(4, user, "jira")!.items.push("changed");
   assert.deepEqual(store.get(4, user, "jira")?.items, ["JIRA-1"]);
 });
+
+test("a store ignores a list timed further ahead than its clock allows, so it cannot pin a key", () => {
+  const store = createPartitionStore({ maxAheadMs: 50, now: () => 1000 });
+  assert.equal(store.plausible(1040), true);
+  assert.equal(store.plausible(2000), false);
+  store.put(entry(1_000_000, ["future"]));
+  assert.equal(store.get(4, user, "jira"), undefined);
+  store.put(entry(1000, ["now"]));
+  assert.deepEqual(store.get(4, user, "jira")?.items, ["now"]);
+});

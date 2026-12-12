@@ -198,8 +198,9 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
       return entry ? [200, entry] : [404, { error: "Not held here." }];
     }
     if (req.method !== "PUT") return [405, { error: "Only GET or PUT." }];
-    const { items, at } = await readBody(req);
-    if (!Array.isArray(items) || typeof at !== "number" || !Number.isFinite(at)) return [400, { error: "Send items as a list and at as a time." }];
+    const body: unknown = await readBody(req).catch(() => null);
+    const { items, at } = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+    if (!Array.isArray(items) || typeof at !== "number" || !partitions.plausible(at)) return [400, { error: "Send items as a list and at as a time that has passed." }];
     if (!partitions.put({ partition: number, user, source, items, at })) return [507, { error: "This board holds as many lists as it can." }];
     return [200, { stored: true }];
   }
@@ -254,7 +255,7 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
   // loopback on one laptop, the boards' tailnet on a board (its container has no other network).
   server.listen(port, host);
 
-  const timers = [setInterval(() => off || raft.tick(), 50), setInterval(checkLeases, 250)];
+  const timers = [setInterval(() => off || raft.tick(), 50), setInterval(checkLeases, 250), setInterval(partitions.prune, 60_000)];
   let worker = new AbortController();
   let stopped = false;
 
