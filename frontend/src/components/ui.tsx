@@ -62,10 +62,11 @@ export function RelativeTime({ value }: { value: string | number }) {
 }
 
 // A stat card: a plain label, one big value with its unit, and a line saying what it counts.
-export function Stat({ label, value, note, tone = "" }: { label: string; value: string; note: string; tone?: string }) {
+// tag marks a value that is not the person's own, such as "Sample".
+export function Stat({ label, value, note, tone = "", tag }: { label: string; value: string; note: string; tone?: string; tag?: string }) {
   return (
     <li className={`stat ${tone}`}>
-      <span className="stat-label">{label}</span>
+      <span className="stat-label">{label}{tag && <span className="stat-tag">{tag}</span>}</span>
       <strong className="stat-value">{value}</strong>
       <span className="stat-note">{note}</span>
     </li>

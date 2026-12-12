@@ -21,12 +21,26 @@
 }
 
 .stat-label {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
   color: var(--ink-soft);
   font-size: 13px;
 }
 
+/* Marks a value that is not the person's own, such as sample rows. */
+.stat-tag {
+  padding: 0 6px;
+  border: 1px dashed var(--rule-strong);
+  border-radius: 4px;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
 .stat-value {
-  font-size: 28px;
+  font-size: clamp(22px, 0.8vw + 14px, 28px);
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.2;

@@ -534,7 +534,8 @@ function withMentions(text: string) {
 const sampleAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 // Illustrative only: these are never written anywhere, and never counted as real work.
-function sampleItems(): Item[] {
+// The stat cards count them too while they are shown, marked Sample.
+export function sampleItems(): Item[] {
   const at = (minutes: number) => Date.now() - minutes * 60_000;
   return [
     {
