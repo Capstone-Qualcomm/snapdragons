@@ -23,6 +23,9 @@
 .boards-table .col-task { min-width: 220px; }
 .boards-table .link.is-off { color: var(--fail); }
 
+/* The orchestrator's row carries a thin ember edge, so the leader is found at a glance. */
+.board-row.is-orchestrator td:first-child { box-shadow: inset 3px 0 0 var(--ember); }
+
 .board-toggle {
   display: inline-flex;
   align-items: center;
@@ -86,9 +89,15 @@ td.col-role .crown { margin-right: 6px; vertical-align: -1px; }
 }
 
 .took-over {
-  color: var(--fail);
+  color: var(--ember-ink);
   font-size: 12px;
+  font-weight: 500;
 }
+
+/* A dead board: the step it lost, struck through, and where that step went. */
+.step-lost { display: grid; gap: 2px; }
+.step-lost .step-name { color: var(--ink-faint); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--fail) 60%, transparent); }
+.step-lost .moved { color: var(--ember-ink); font-size: 12px; font-weight: 500; }
 
 .step-meta {
   margin-left: auto;
@@ -162,8 +171,6 @@ td.col-role .crown { margin-right: 6px; vertical-align: -1px; }
   .boards-table td.col-seen { grid-area: beat; font-size: 12px; text-align: right; }
   .boards-table td.col-seen::before { content: "Last seen: "; }
   .boards-table td.col-link { grid-column: 1 / -1; font-size: 12px; }
-  .boards-table .board-row.is-dead .col-role,
-  .boards-table .board-row.is-dead .col-task,
   .boards-table .board-row.is-left .col-role,
   .boards-table .board-row.is-left .col-task { display: none; }
   .boards-table .detail-row { display: block; }

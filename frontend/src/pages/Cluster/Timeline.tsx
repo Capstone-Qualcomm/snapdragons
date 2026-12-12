@@ -5,6 +5,7 @@ import type { ClusterState, Task } from "./cluster";
 
 const labelOf = (task: Task) => (task.skill ? task.skill[0].toUpperCase() + task.skill.slice(1) : shortName(task.input));
 import { SourceIcon } from "./Boards";
+import { Icon } from "../../components/Icon";
 
 // How far back the timeline goes.
 const WINDOW_MS = 45_000;
@@ -42,7 +43,15 @@ export function Timeline({ cluster, serverNow }: { cluster: ClusterState; server
       </header>
       <div className="timeline" role="region" aria-label="Timeline" style={{ "--rows": Math.max(ids.length, 1) } as CSSProperties}>
         <div className="lane-names" aria-hidden="true">
-          {ids.map((id) => <span key={id}>{boardName(id)}</span>)}
+          {ids.map((id) => {
+            const node = cluster.nodes.find((candidate) => candidate.id === id);
+            return (
+              <span key={id} className={`${node?.up ? "" : "is-down"}${id === cluster.orchestrator ? " is-orchestrator" : ""}`}>
+                {boardName(id)}
+                {id === cluster.orchestrator && <Icon name="crown" size={12} className="crown-icon" />}
+              </span>
+            );
+          })}
         </div>
         <div className="lanes" ref={width.ref}>
           {ids.map((id) => (

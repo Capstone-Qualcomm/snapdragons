@@ -3,7 +3,7 @@ import type { CSSProperties } from "react";
 import { ago, SourceLogo, stamp } from "../../components/ui";
 import "./Boards.css";
 import { boardName, majority, seconds, sourceOf, stalled, stepLabel, waitingFor } from "./cluster";
-import type { ClusterState, RaftNode, Task } from "./cluster";
+import type { ClusterState, RaftNode, Run, Task } from "./cluster";
 
 type BoardState = "dead" | "left" | "joining" | "leaving" | "working" | "idle";
 
@@ -23,6 +23,51 @@ const status: Record<BoardState, { label: string; tone: string }> = {
   working: { label: "Online", tone: "is-ok" },
   idle: { label: "Online", tone: "is-ok" },
 };
+
+// The step a board lost when it went down, newest first, and who has it now.
+export type Handoff = { task: Task; lost: Run; next: Run | null };
+
+export function handoffs(cluster: ClusterState): Handoff[] {
+  return cluster.tasks
+    .flatMap((task) => task.runs.flatMap((run, index) => (run.outcome === "lost" ? [{ task, lost: run, next: task.runs[index + 1] ?? null }] : [])))
+    .sort((a, b) => (b.lost.end ?? b.lost.heardAt) - (a.lost.end ?? a.lost.heardAt));
+}
+
+// The board that led before the current one, if it is down now.
+function formerOrchestrator(cluster: ClusterState) {
+  const terms = cluster.terms;
+  const last = terms.at(-1);
+  if (!last) return null;
+  // No orchestrator now: the last one to lead is the former one.
+  if (!cluster.orchestrator) return { id: last.orchestrator, next: null };
+  const before = terms.at(-2);
+  return before && before.orchestrator !== last.orchestrator ? { id: before.orchestrator, next: last } : null;
+}
+
+// The newest failover, if a board went down in the last five minutes: who died, what it was
+// doing, where that step went, and who took over as orchestrator if it led.
+export function Failover({ cluster }: { cluster: ClusterState }) {
+  const newest = handoffs(cluster)[0];
+  const at = newest ? newest.lost.end ?? newest.lost.heardAt : 0;
+  if (!newest || cluster.now - at > 5 * 60_000) return null;
+  const dead = boardName(newest.lost.worker);
+  const step = `“${newest.task.label ?? newest.task.input}”`;
+  const checkpoint = `${Math.round(newest.lost.to * 100)}%`;
+  const former = formerOrchestrator(cluster);
+  const led = former?.id === newest.lost.worker && former.next && former.next.at >= at ? former.next : null;
+  return (
+    <div className="failover" role="status">
+      <span className="failover-mark" aria-hidden="true" />
+      <p>
+        <strong>{dead} went down {ago(cluster.now - at)}</strong> while running {step}.{" "}
+        {newest.next
+          ? <>{boardName(newest.next.worker)} picked it up at {checkpoint}, where {dead}’s last checkpoint left it.</>
+          : <>The step goes back in the queue at {checkpoint} once {dead}’s lease runs out.</>}
+        {led && <> {boardName(led.orchestrator)} was elected orchestrator {seconds(Math.max(0, led.at - at))} later.</>}
+      </p>
+    </div>
+  );
+}
 
 // One row per board: whether it is up, its role, what it is doing, how much it
 // has done and when it last answered. A board's Raft numbers open under it on a
@@ -96,7 +141,7 @@ function BoardRow({ node, cluster, lastSeen, links, open, onToggle }: { node: Ra
         {roleOf(node, cluster, isOrchestrator)}
       </td>
       <td className="col-task">
-        <Work task={task} node={node} />
+        <Work task={task} node={node} cluster={cluster} />
       </td>
       <td className="col-done-count num">{worker?.done ?? 0}</td>
       <td className="col-seen num">{seen(node, cluster, lastSeen)}</td>
@@ -108,7 +153,11 @@ function BoardRow({ node, cluster, lastSeen, links, open, onToggle }: { node: Ra
 // A board's part in Raft, in words. While there is no orchestrator and too few boards are up
 // to elect one, every board is only waiting, so it says that rather than an election countdown.
 function roleOf(node: RaftNode, cluster: ClusterState, isOrchestrator: boolean) {
-  if (!node.up) return "—";
+  if (!node.up) {
+    const former = formerOrchestrator(cluster);
+    if (node.member && former?.id === node.id) return former.next ? `Was orchestrator, ${boardName(former.next.orchestrator)} took over` : "Was orchestrator";
+    return "—";
+  }
   if (!node.member) return "Joining";
   if (isOrchestrator) return "Orchestrator";
   const stuck = stalled(cluster);
@@ -154,8 +203,21 @@ function Link({ node, now }: { node: RaftNode; now: number }) {
 
 // The step a board is on, in words, with its progress. A step taken over from
 // a dead board says so, and its bar starts where that board's checkpoint was.
-function Work({ task, node }: { task?: Task; node: RaftNode }) {
-  if (!node.up) return <span className="muted">—</span>;
+// A dead board says what it lost and where that step went.
+function Work({ task, node, cluster }: { task?: Task; node: RaftNode; cluster: ClusterState }) {
+  if (!node.up) {
+    const lost = handoffs(cluster).find((handoff) => handoff.lost.worker === node.id);
+    if (!lost) return <span className="muted">—</span>;
+    return (
+      <span className="step-lost" title={lost.task.input}>
+        <span className="step-title">
+          <SourceIcon step={lost.task.input} />
+          <span className="step-name">Lost {stepLabel(lost.task.input).replace(/^\w/, (letter) => letter.toLowerCase())} at {Math.round(lost.lost.to * 100)}%</span>
+        </span>
+        <span className="moved">{lost.next ? `Moved to ${boardName(lost.next.worker)}` : "Back in the queue once its lease runs out"}</span>
+      </span>
+    );
+  }
   if (!task) return <span className="muted">Idle</span>;
   const run = task.runs.at(-1)!;
   const from = task.lostBy.at(-1);
@@ -170,7 +232,7 @@ function Work({ task, node }: { task?: Task; node: RaftNode }) {
         <i className="bar-before" />
         <i className="bar-now" />
       </span>
-      {from && <span className="took-over">Taken over from {boardName(from)}</span>}
+      {from && <span className="took-over">Taken over from {boardName(from)} at {Math.round(run.from * 100)}%</span>}
     </span>
   );
 }

@@ -10,7 +10,30 @@
 
 .notice strong { font-weight: 600; }
 
-/* Agent Commands: a labelled row per group, cluster-wide first, then one agent picked from the chips. */
+/* The newest failover, said in one sentence above the boards. */
+.failover {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 var(--s5) var(--s3);
+  padding: 10px var(--s4);
+  border: 1px solid color-mix(in srgb, var(--ember) 30%, var(--rule));
+  border-radius: var(--radius);
+  background: var(--ember-wash);
+}
+
+.failover strong { font-weight: 600; }
+
+.failover-mark {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ember);
+  transform: translateY(-1px);
+}
+
+/* Board commands: a labelled row per group, cluster-wide first, then one board picked from the chips. */
 
 .command-groups {
   display: grid;
@@ -140,7 +163,7 @@
 .timeline {
   --row: 46px;
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
+  grid-template-columns: 112px minmax(0, 1fr);
   grid-template-rows: calc(var(--rows) * var(--row)) 24px;
   padding-top: 22px;
   overflow: hidden;
@@ -150,17 +173,22 @@
   display: grid;
   grid-auto-rows: var(--row);
   align-items: center;
-  padding-left: var(--s3);
+  padding-left: var(--s5);
   color: var(--ink-soft);
   font-size: 12px;
   white-space: nowrap;
 }
 
+.lane-names span { display: inline-flex; align-items: center; gap: 4px; }
+.lane-names .is-orchestrator { color: var(--ink); font-weight: 600; }
+.lane-names .is-down { color: var(--fail); }
+.lane-names .crown-icon { color: var(--ember); }
+
 .lanes {
   position: relative;
   display: grid;
   grid-auto-rows: var(--row);
-  margin-right: var(--s3);
+  margin-right: var(--s5);
 }
 
 .lane {
@@ -244,7 +272,7 @@
 .axis {
   position: relative;
   grid-column: 2;
-  margin-right: var(--s3);
+  margin-right: var(--s5);
   color: var(--ink-faint);
   font-family: var(--mono);
   font-size: 10px;

@@ -161,10 +161,31 @@ describe("Cluster boards", () => {
     await boardsLoaded();
 
     expect(within(row("Board 1")).getByText("Down")).toBeTruthy();
+    expect(within(row("Board 1")).getByText("Lost fetching Slack at 40%")).toBeTruthy();
+    expect(within(row("Board 1")).getByText("Moved to Board 3")).toBeTruthy();
     expect(within(row("Board 3")).getByText("Fetching Slack")).toBeTruthy();
-    expect(within(row("Board 3")).getByText("Taken over from Board 1")).toBeTruthy();
+    expect(within(row("Board 3")).getByText("Taken over from Board 1 at 40%")).toBeTruthy();
+    expect(screen.getByText(/went down/).parentElement?.textContent).toBe("Board 1 went down 6 s ago while running “Fetch Slack messages”. Board 3 picked it up at 40%, where Board 1’s last checkpoint left it.");
+    expect(within(screen.getByRole("list", { name: "Summary" })).getByText("Last: Board 1 → Board 3")).toBeTruthy();
     expect(document.querySelectorAll(".run.is-lost")).toHaveLength(1);
     expect(document.querySelectorAll(".handoff")).toHaveLength(1);
+  });
+
+  it("says when the board that went down was the orchestrator, and who was elected after it", async () => {
+    const resumed = task("T-5", "Fetch Slack messages", {
+      status: "claimed",
+      worker: "Q-03",
+      lostBy: ["Q-02"],
+      progress: 0.5,
+      runs: [run("Q-02", { end: now - 6000, to: 0.3, outcome: "lost" }), run("Q-03", { start: now - 3000, from: 0.3, to: 0.5 })],
+    });
+    const terms = [{ term: 2, orchestrator: "Q-02", at: now - 60_000 }, { term: 3, orchestrator: "Q-01", at: now - 3500 }];
+    mockCluster(cluster({ tasks: [resumed], terms, orchestrator: "Q-01", nodes: [node("Q-01", { role: "orchestrator" }), node("Q-02", { up: false }), node("Q-03")] }));
+    renderCluster();
+    await boardsLoaded();
+
+    expect(within(row("Board 2")).getByText("Was orchestrator, Board 1 took over")).toBeTruthy();
+    expect(screen.getByText(/went down/).parentElement?.textContent).toContain("Board 1 was elected orchestrator 2.5 s later.");
   });
 
   it("has no per-row commands; they are all in Board commands", async () => {

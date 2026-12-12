@@ -1,4 +1,4 @@
-import { BoardsTable } from "./Boards";
+import { BoardsTable, Failover } from "./Boards";
 import { stalled, waitingFor } from "./cluster";
 import type { ClusterState } from "./cluster";
 import "./Cluster.css";
@@ -25,6 +25,7 @@ export function ClusterPanel({ cluster, failed, lastSeen }: { cluster: ClusterSt
           <strong>No orchestrator.</strong> {stuck.up} of {stuck.members} boards are up, and electing one takes {stuck.needed}. Waiting for {waitingFor(stuck)}: restart one in Board commands.
         </p>
       )}
+      {cluster && <Failover cluster={cluster} />}
       {cluster && <BoardsTable cluster={cluster} lastSeen={lastSeen} />}
     </section>
   );

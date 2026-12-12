@@ -608,7 +608,7 @@ describe("Today boards", () => {
     const board = await screen.findByRole("row", { name: "Board 1" });
     expect(within(board).getByText("Orchestrator")).toBeTruthy();
     expect(within(board).getByText("Fetching Slack")).toBeTruthy();
-    expect(within(board).getByText("Taken over from Board 2")).toBeTruthy();
+    expect(within(board).getByText("Taken over from Board 2 at 40%")).toBeTruthy();
     expect(within(screen.getByRole("row", { name: "Board 2" })).getByText("Down")).toBeTruthy();
   });
 });
