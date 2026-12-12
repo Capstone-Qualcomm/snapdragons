@@ -75,7 +75,12 @@ describe("Assistant: ask", () => {
     await screen.findByRole("button", { name: /Engineer/ });
     expect(within(screen.getByRole("navigation", { name: "Pages" })).getByRole("link", { name: "Assistant" }).getAttribute("aria-current")).toBe("page");
     expect((screen.getByRole("textbox", { name: "Job" }) as HTMLTextAreaElement).value).toBe("");
+    expect((screen.getByRole("textbox", { name: "Job" }) as HTMLTextAreaElement).placeholder).toMatch(/^Ask for anything/);
     expect(screen.getAllByText("Demo data")).toHaveLength(2);
+    // Which data a job runs on is small text, not a pill.
+    expect(document.querySelector(".scenario-card .badge")).toBeNull();
+    // The boards that would run it are beside the prompt.
+    expect(within(screen.getByRole("complementary", { name: "Boards" })).getByText("3 of 4")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Student/ }));
     expect(screen.getByText("Running on a demo inbox and calendar")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Engineer/ }));
@@ -279,8 +284,12 @@ describe("Assistant: ask", () => {
 
   it("says why Run is off while too few boards are up", async () => {
     mock(cluster({ jobs: [], tasks: [], orchestrator: null, nodes: [node("Q-01", { up: false }), node("Q-02"), node("Q-03"), node("Q-04", { up: false })] }));
-    expect(await screen.findByText("Only 2 of 4 boards are up. Restart a board to run a job.")).toBeTruthy();
+    // It says what a job needs, and links to Cluster, where a board can be restarted.
+    const link = await screen.findByRole("link", { name: "Restart a board on Cluster" });
+    expect(link.parentElement?.textContent).toBe("A job needs 3 of 4 boards up, and 2 are. Restart a board on Cluster");
     expect(screen.getByRole("button", { name: "Run" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(link);
+    expect(screen.getByRole("heading", { name: "Cluster", level: 1 })).toBeTruthy();
   });
 });
 

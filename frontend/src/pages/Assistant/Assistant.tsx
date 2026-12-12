@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { ReactNode } from "react";
-import { ErrorBanner, SourceLogo, ago } from "../../components/ui";
+import { ErrorBanner, SourceLogo, StatusDot, ago } from "../../components/ui";
 import { Icon, IconTile } from "../../components/Icon";
 import { api, ApiError } from "../../lib/api";
 import { appPath } from "../../lib/urls";
@@ -81,7 +81,12 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
   const scenario = scenarios.find((entry) => entry.id === (job?.plan!.scenario ?? selected));
   // Why Run is off while the cluster answers but has no orchestrator to plan the job.
   const stuck = cluster && stalled(cluster);
-  const waiting = stuck ? `Only ${stuck.up} of ${stuck.members} boards are up. Restart a board to run a job.` : cluster && !cluster.orchestrator ? "Waiting for the boards to elect an orchestrator." : null;
+  const waiting: ReactNode = stuck ? (
+    <>
+      A job needs {stuck.needed} of {stuck.members} boards up, and {stuck.up} {stuck.up === 1 ? "is" : "are"}.{" "}
+      <a href={appPath("cluster")} data-page="cluster">Restart a board on Cluster</a>
+    </>
+  ) : cluster && !cluster.orchestrator ? "Waiting for the boards to elect an orchestrator." : null;
 
   function stopStarting() {
     runToken.current += 1;
@@ -211,6 +216,7 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
         onPrompt={setPrompt}
         onPace={setPace}
         onRun={() => void run()}
+        aside={<BoardsAside cluster={cluster} failed={failed} />}
       />
     );
   }
@@ -251,7 +257,7 @@ export function AssistantPage({ cluster, failed, reload, serverNow, shown, setSh
   );
 }
 
-function Ask({ scenarios, selected, prompt, pace, error, onRetry, action, canRun, waiting, onPick, onPrompt, onPace, onRun, onStop, compact = false, showWorking = false, loading = false, working = "Working" }: {
+function Ask({ scenarios, selected, prompt, pace, error, onRetry, action, canRun, waiting, onPick, onPrompt, onPace, onRun, onStop, aside, compact = false, showWorking = false, loading = false, working = "Working" }: {
   scenarios: ScenarioInfo[];
   selected: string;
   prompt: string;
@@ -260,12 +266,14 @@ function Ask({ scenarios, selected, prompt, pace, error, onRetry, action, canRun
   onRetry?: () => void;
   action?: ReactNode;
   canRun: boolean;
-  waiting: string | null;
+  waiting: ReactNode;
   onPick: (id: string) => void;
   onPrompt: (prompt: string) => void;
   onPace: (pace: string) => void;
   onRun: () => void;
   onStop?: () => void;
+  // Beside the prompt on the ask page: the boards that will run the job.
+  aside?: ReactNode;
   compact?: boolean;
   showWorking?: boolean;
   loading?: boolean;
@@ -275,14 +283,18 @@ function Ask({ scenarios, selected, prompt, pace, error, onRetry, action, canRun
   const [browsing, setBrowsing] = useState(false);
   const scenario = scenarios.find((entry) => entry.id === selected);
   return (
-    <div className={`ask${compact ? " is-compact" : ""}`}>
-      {!compact && <div className="ask-hero">
-        <h1>What should I take care of?</h1>
-      </div>}
+    <div className={`ask${compact ? " is-compact" : ""}${aside ? " has-aside" : ""}`}>
+      {!compact && <header className="page-head ask-hero">
+        <div className="page-title">
+          <h1>What should I take care of?</h1>
+          <p className="lede">Describe a job, or start from an example. The orchestrator splits it into steps and the boards work on them at the same time.</p>
+        </div>
+      </header>}
+      <div className="ask-main">
       {error && <ErrorBanner message={error} onRetry={onRetry} action={action} />}
       <div className="prompt-card">
         <label className="sr-only" htmlFor="prompt">Job</label>
-        <textarea id="prompt" value={prompt} rows={3} readOnly={compact} onChange={(event) => onPrompt(event.target.value)} />
+        <textarea id="prompt" value={prompt} rows={3} readOnly={compact} placeholder={compact ? undefined : "Ask for anything across your apps, for example: what changed in Jira and GitHub since yesterday, and what needs me first?"} onChange={(event) => onPrompt(event.target.value)} />
         <div className="prompt-foot">
           {!compact && scenario && (
             <span className="prompt-data" title={scenario.data.items.join("\n")}>
@@ -314,24 +326,62 @@ function Ask({ scenarios, selected, prompt, pace, error, onRetry, action, canRun
           </button>}
         </div>
       </div>
-      {!compact && <div className="scenario-grid" role="group" aria-label="Example jobs">
-        {scenarios.map((entry) => (
-          <button key={entry.id} type="button" className="scenario-card" aria-pressed={entry.id === selected} onClick={() => onPick(entry.id)}>
-            <IconTile name={entry.icon} size={16} />
-            <span className="scenario-text">
-              <strong>{entry.audience}</strong>
-              <span>{entry.title}</span>
-            </span>
-            <DataBadge scenario={entry} />
-          </button>
-        ))}
-      </div>}
+      {!compact && scenarios.length > 0 && <section className="examples" aria-labelledby="examples-title">
+        <h2 className="section-title" id="examples-title">Examples</h2>
+        <div className="scenario-grid" role="group" aria-label="Example jobs">
+          {scenarios.map((entry) => (
+            <button key={entry.id} type="button" className="scenario-card" aria-pressed={entry.id === selected} onClick={() => onPick(entry.id)}>
+              <IconTile name={entry.icon} size={16} />
+              <span className="scenario-text">
+                <strong>{entry.audience}</strong>
+                <span>{entry.title}</span>
+              </span>
+              <DataBadge scenario={entry} />
+            </button>
+          ))}
+        </div>
+      </section>}
+      </div>
+      {!compact && aside}
     </div>
   );
 }
 
+// Beside the ask page's prompt: every board, whether it is up and what it is doing, so it is
+// plain before Run whether there are enough of them to take a job.
+function BoardsAside({ cluster, failed }: { cluster: ClusterState | null; failed: boolean }) {
+  const up = cluster?.nodes.filter((node) => node.up).length ?? 0;
+  return (
+    <aside className="panel ask-boards" aria-labelledby="ask-boards-title">
+      <header className="panel-head">
+        <h2 id="ask-boards-title">Boards</h2>
+        {cluster && <span className="panel-meta"><b className="num">{up} of {cluster.nodes.length}</b> online</span>}
+      </header>
+      {!cluster ? (
+        <p className="panel-empty">{failed ? "The cluster is not reachable." : "Connecting…"}</p>
+      ) : (
+        <ul className="ask-board-list">
+          {cluster.nodes.map((node) => {
+            const task = cluster.tasks.find((candidate) => candidate.status === "claimed" && candidate.worker === node.id);
+            const leads = node.id === cluster.orchestrator;
+            return (
+              <li key={node.id} className={node.up ? "" : "is-down"}>
+                <StatusDot tone={!node.up ? "bad" : task ? "busy" : "ok"} />
+                <span className="ask-board-name">{boardName(node.id)}</span>
+                {leads && <Icon name="crown" size={12} className="crown-icon" />}
+                <span className="ask-board-state">{!node.up ? "Down" : leads ? "Orchestrator" : task ? "Working" : "Idle"}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <a className="ask-boards-link" href={appPath("cluster")} data-page="cluster">Open Cluster</a>
+    </aside>
+  );
+}
+
 // Who is in the cluster right now: each board with a dot for up or down and a crown on the orchestrator.
-function BoardsStrip({ cluster, waiting }: { cluster: ClusterState; waiting: string | null }) {
+function BoardsStrip({ cluster, waiting }: { cluster: ClusterState; waiting: ReactNode }) {
   const up = cluster.nodes.filter((node) => node.up).length;
   return (
     <section className="boards-strip" aria-label="Boards">
@@ -351,9 +401,10 @@ function BoardsStrip({ cluster, waiting }: { cluster: ClusterState; waiting: str
   );
 }
 
-// Says what a job runs on: canned demo data, or the model live.
+// Says what a job runs on, quietly: canned demo data, or the model live.
 function DataBadge({ scenario }: { scenario: ScenarioInfo }) {
-  return /^Live/.test(scenario.data.label) ? <span className="badge is-ok">Live AI</span> : <span className="badge is-sample">Demo data</span>;
+  const live = /^Live/.test(scenario.data.label);
+  return <span className={`data-kind${live ? " is-live" : ""}`}>{live ? "Live model" : "Demo data"}</span>;
 }
 
 function RunHeader({ job, scenario, onStop, onAgain }: { job: Job; scenario?: ScenarioInfo; onStop: () => void; onAgain: () => void }) {
