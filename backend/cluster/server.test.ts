@@ -134,6 +134,39 @@ test("a board that never answers holds up only the first read of the state, not 
   assert.ok(second < 500, `the next read answers without waiting, took ${second} ms`);
 });
 
+test("with the relay's hub, each board's entry says whether it is connected, since when, and its round trip", async () => {
+  // A board that answers as the orchestrator of two members, the other of which is not connected.
+  const board = createServer((req, res) => {
+    if (req.url !== "/status") return void res.writeHead(404).end("{}");
+    res.end(JSON.stringify({ id: "127.0.0.1", role: "orchestrator", term: 3, orchestrator: "127.0.0.1", votedFor: "127.0.0.1", votes: [], members: ["127.0.0.1", "q-gone"], commitIndex: 1, lastIndex: 1 }));
+  });
+  const hub = createServer((req, res) => res.end(JSON.stringify({ nodes: ["127.0.0.1"], links: { "127.0.0.1": { since: 1_700_000_000_000, lastBeatAgeMs: 40, rttMs: 210 } } })));
+  for (const server of [board, hub]) {
+    servers.add(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  }
+  const nodesOf = async (relayStatusUrl?: string) => {
+    const { server } = createClusterServer({ port: 0, boards: ["127.0.0.1"], nodePort: (board.address() as AddressInfo).port, relayStatusUrl });
+    servers.add(server);
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const state = await (await fetch(`http://localhost:${(server.address() as AddressInfo).port}/api/cluster/state`)).json();
+    return Object.fromEntries(state.nodes.map((node: { id: string; up: boolean; link: unknown }) => [node.id, { up: node.up, link: node.link }]));
+  };
+
+  assert.deepEqual(await nodesOf(`http://127.0.0.1:${(hub.address() as AddressInfo).port}/status`), {
+    "127.0.0.1": { up: true, link: { via: "relay", connected: true, since: 1_700_000_000_000, lastBeatAgeMs: 40, rttMs: 210 } },
+    "q-gone": { up: false, link: { via: "relay", connected: false, since: null, lastBeatAgeMs: null, rttMs: null } },
+  });
+  // A hub that does not answer is down, so no board is connected through it.
+  const closed = createServer();
+  await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+  const closedUrl = `http://127.0.0.1:${(closed.address() as AddressInfo).port}/status`;
+  await new Promise((resolve) => closed.close(resolve));
+  assert.equal((await nodesOf(closedUrl))["127.0.0.1"].link.connected, false);
+  // Without a hub there is nothing to say.
+  assert.equal((await nodesOf())["127.0.0.1"].link, null);
+});
+
 // One node that answers as the orchestrator and fails every membership change, like a request that timed out.
 // The add lands in its log only if logsTheAdd, as Raft keeps a change it could not commit in time.
 async function addThatFails(logsTheAdd: boolean) {
