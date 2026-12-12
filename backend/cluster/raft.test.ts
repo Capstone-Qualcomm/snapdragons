@@ -6,7 +6,8 @@ import type { Persisted, Raft } from "./raft.ts";
 
 // A whole cluster in one process: a clock the test moves by hand, a network
 // that can drop a node, and storage that survives a node being restarted.
-function testCluster(ids: string[], { snapshotEvery = 300 } = {}) {
+// Nodes in `older` answer as a node from before pre-votes did: every vote request is a real vote.
+function testCluster(ids: string[], { snapshotEvery = 300, older = new Set<string>() } = {}) {
   let time = 0;
   const nodes = new Map<string, { raft: Raft; queue: ReturnType<typeof createQueue> }>();
   const disks = new Map<string, Persisted>();
@@ -24,7 +25,9 @@ function testCluster(ids: string[], { snapshotEvery = 300 } = {}) {
       send: async (to, type, body) => {
         const target = nodes.get(to);
         if (!target || cutOff.has(id) || cutOff.has(to)) throw new Error("unreachable");
-        const reply = type === "vote" ? target.raft.handleVote(structuredClone(body) as never) : target.raft.handleAppend(structuredClone(body) as never);
+        const copy = structuredClone(body) as never as Record<string, unknown>;
+        if (older.has(to)) delete copy.preVote;
+        const reply = type === "vote" ? target.raft.handleVote(copy as never) : target.raft.handleAppend(copy as never);
         return structuredClone(reply);
       },
     });
@@ -155,6 +158,67 @@ test("an orchestrator cut off from the others steps down, and the others' new or
   await cluster.run(1000);
   assert.equal(old.status().orchestrator, fresh.status().id);
   assert.equal(fresh.isOrchestrator(), true);
+});
+
+test("a node cut off from the others keeps its term, and once it is back the orchestrator stays", async () => {
+  const cluster = testCluster(["Q-01", "Q-02", "Q-03"]);
+  const orchestrator = await cluster.elect();
+  await cluster.run(500);
+  const { id, term } = orchestrator.status();
+  const cut = ["Q-01", "Q-02", "Q-03"].find((node) => node !== id)!;
+  cluster.cutOff.add(cut);
+  // Many election timeouts (1.5 to 3 s each) on its own.
+  await cluster.run(30_000);
+  assert.equal(cluster.nodes.get(cut)!.raft.status().term, term);
+
+  cluster.cutOff.delete(cut);
+  await cluster.run(2000);
+  assert.deepEqual([orchestrator.isOrchestrator(), orchestrator.status().term], [true, term]);
+  assert.equal(cluster.nodes.get(cut)!.raft.status().orchestrator, id);
+});
+
+test("two nodes of five keep their term while the other three are down, and elect one once a third is back", async () => {
+  const ids = ["Q-01", "Q-02", "Q-03", "Q-04", "Q-05"];
+  const cluster = testCluster(ids);
+  await cluster.elect();
+  await cluster.run(500);
+  for (const id of ids.slice(2)) cluster.kill(id);
+  await cluster.run(4000);
+  const terms = ids.slice(0, 2).map((id) => cluster.nodes.get(id)!.raft.status().term);
+  await cluster.run(60_000);
+  assert.deepEqual(ids.slice(0, 2).map((id) => cluster.nodes.get(id)!.raft.status().term), terms);
+  assert.equal(cluster.orchestrator(), undefined);
+
+  cluster.start("Q-03");
+  const orchestrator = await cluster.elect();
+  assert.ok(orchestrator.status().term <= Math.max(...terms) + 2, `term ${orchestrator.status().term} after ${terms}`);
+});
+
+test("a pre-vote changes nothing on the node asked, and is refused while it hears from an orchestrator or has a newer log", async () => {
+  const cluster = testCluster(["Q-01", "Q-02", "Q-03"]);
+  const orchestrator = await cluster.elect();
+  await cluster.run(500);
+  const worker = [...cluster.nodes.values()].map(({ raft }) => raft).find((raft) => raft !== orchestrator)!;
+  const before = worker.status();
+  const ask = (lastIndex = before.lastIndex) => worker.handleVote({ term: before.term + 1, candidate: "Q-09", lastIndex, lastTerm: before.term, preVote: true });
+  assert.equal(ask().granted, false, "it heard from the orchestrator moments ago");
+
+  for (const id of ["Q-01", "Q-02", "Q-03"]) cluster.cutOff.add(id);
+  await cluster.run(1600);
+  const quiet = worker.status();
+  assert.equal(ask(quiet.lastIndex).granted, true);
+  assert.equal(ask(quiet.lastIndex - 1).granted, false, "its log is newer than the candidate's");
+  const after = worker.status();
+  assert.deepEqual([after.term, after.votedFor], [quiet.term, quiet.votedFor]);
+});
+
+test("a node from before pre-votes still helps elect an orchestrator: its real vote counts", async () => {
+  const cluster = testCluster(["Q-01", "Q-02", "Q-03"], { older: new Set(["Q-02", "Q-03"]) });
+  const orchestrator = await cluster.elect();
+  await cluster.run(500);
+  await orchestrator.submit(job("mixed"));
+  await cluster.run(500);
+  for (const { queue } of cluster.nodes.values()) assert.deepEqual(jobNames(queue), ["mixed"]);
 });
 
 test("a node with an out-of-date log cannot become orchestrator", async () => {

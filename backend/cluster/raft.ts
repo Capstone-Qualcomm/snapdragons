@@ -13,7 +13,10 @@ export type Role = "worker" | "candidate" | "orchestrator";
 export type Snapshot = { index: number; term: number; members: string[]; state: unknown };
 export type Persisted = { term: number; votedFor: string | null; log: Entry[]; snapshot: Snapshot };
 
-export type VoteRequest = { term: number; candidate: string; lastIndex: number; lastTerm: number };
+// preVote asks only whether this node would vote for the candidate at that term, and changes nothing on it.
+// A node from before pre-votes ignores the flag and votes for real, which is safe: the candidate then runs
+// for that very term, and that node's vote is already its own.
+export type VoteRequest = { term: number; candidate: string; lastIndex: number; lastTerm: number; preVote?: boolean };
 export type VoteReply = { term: number; granted: boolean };
 export type AppendRequest = {
   term: number;
@@ -77,6 +80,8 @@ export function createRaft(options: RaftOptions) {
   let role: Role = "worker";
   let orchestrator: string | null = null;
   let votes = new Set<string>();
+  // Each pre-vote round's number, so the answers of an earlier round are not counted.
+  let preVoteRound = 0;
   let electionAt = now() + electionTimeout();
   let heardFromOrchestratorAt = -Infinity;
   let heartbeatAt = 0;
@@ -131,6 +136,32 @@ export function createRaft(options: RaftOptions) {
     if (role !== "worker") electionAt = now() + electionTimeout();
     role = "worker";
     votes = new Set();
+  }
+
+  // Before raising its term, a node asks the others whether they would vote for it (a pre-vote, Raft
+  // thesis section 9.6), and runs only once a majority would. A node that cannot reach a majority, such as
+  // a board cut off from the rest or two boards of five, keeps its term instead of raising it every election
+  // timeout, so a board coming back does not unseat a working orchestrator with a higher term.
+  function preCampaign(): void {
+    electionAt = now() + electionTimeout();
+    const round = ++preVoteRound;
+    const startTerm = term;
+    const startedAt = now();
+    const granted = new Set(members().includes(id) ? [id] : []);
+    if (granted.size >= majority()) return campaign();
+    const request: VoteRequest = { term: term + 1, candidate: id, lastIndex: lastIndex(), lastTerm: termAt(lastIndex()), preVote: true };
+    for (const peer of others()) {
+      send(peer, "vote", request)
+        .then((reply: VoteReply) => {
+          if (round !== preVoteRound || role !== "worker" || term !== startTerm || heardFromOrchestratorAt >= startedAt) return;
+          if (!reply.granted) return void (reply.term > term && becomeWorker(reply.term));
+          granted.add(peer);
+          if (granted.size < majority()) return;
+          preVoteRound += 1;
+          campaign();
+        })
+        .catch(() => {});
+    }
   }
 
   function campaign(): void {
@@ -284,7 +315,7 @@ export function createRaft(options: RaftOptions) {
       }
       if (now() >= heartbeatAt) replicateAll();
     } else if (now() >= electionAt && members().length) {
-      campaign();
+      preCampaign();
     }
   }
 
@@ -292,11 +323,13 @@ export function createRaft(options: RaftOptions) {
     // The orchestrator, and a node that heard from it moments ago, ignore candidates, so a
     // node that was cut off or removed cannot unseat an orchestrator that is still working.
     if (role === "orchestrator" || now() - heardFromOrchestratorAt < electionMs[0]) return { term, granted: false };
-    if (request.term > term) becomeWorker(request.term);
     const myLastTerm = termAt(lastIndex());
     // Only vote for a candidate whose log has everything this node has, so a new
     // orchestrator always has every committed entry.
     const upToDate = request.lastTerm > myLastTerm || (request.lastTerm === myLastTerm && request.lastIndex >= lastIndex());
+    // A pre-vote: whether this node would vote at that term. Its term, vote and timer stay as they are.
+    if (request.preVote) return { term, granted: request.term > term && upToDate };
+    if (request.term > term) becomeWorker(request.term);
     const granted = request.term === term && (votedFor === null || votedFor === request.candidate) && upToDate;
     if (granted) {
       votedFor = request.candidate;
