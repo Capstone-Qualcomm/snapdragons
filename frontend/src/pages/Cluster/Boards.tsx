@@ -170,13 +170,13 @@ function roleOf(node: RaftNode, cluster: ClusterState, isOrchestrator: boolean) 
 }
 
 // When the gateway last got an answer from the board. An up board answered the poll this state
-// came from. For a down one: when this page last saw it up, when the orchestrator last heard from
-// it mid-step, or when the cluster logged it stopped responding, whichever is newest.
+// came from. For a down one: when this page last saw it up, or when the orchestrator last heard
+// from it mid-step, whichever is newer. The log's "stopped responding" is not used: it is when the
+// orchestrator gave up on the board, a lease or an election after it was last heard from.
 function seen(node: RaftNode, cluster: ClusterState, lastSeen: Record<string, number>) {
   if (node.up) return "Now";
   const heard = cluster.tasks.flatMap((task) => task.runs.filter((run) => run.worker === node.id).map((run) => run.heardAt));
-  const logged = cluster.events.filter((event) => event.text === `${node.id} stopped responding`).map((event) => event.at);
-  const times = [lastSeen[node.id], ...heard, ...logged].filter((time): time is number => Number.isFinite(time));
+  const times = [lastSeen[node.id], ...heard].filter((time): time is number => Number.isFinite(time));
   return times.length ? ago(cluster.now - Math.max(...times)) : "Unknown";
 }
 

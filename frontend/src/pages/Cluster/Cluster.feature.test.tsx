@@ -122,6 +122,10 @@ describe("Cluster boards", () => {
 
     expect(within(row("Board 1")).getByText("2 min ago")).toBeTruthy();
     expect(within(row("Board 3")).getByText("3 min ago")).toBeTruthy();
+    // When the orchestrator gave up on a board is later than when it last heard from it, so it is not "last seen".
+    state.events = [{ at: now + 100_000, text: "Q-03 stopped responding" }] as never[];
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+    expect(within(row("Board 3")).getByText("3 min ago")).toBeTruthy();
     expect(within(row("Board 2")).getByText("Now")).toBeTruthy();
   });
 
