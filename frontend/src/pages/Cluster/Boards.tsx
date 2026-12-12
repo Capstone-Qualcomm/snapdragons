@@ -1,9 +1,8 @@
 import { Fragment, useState } from "react";
 import type { CSSProperties } from "react";
-import { ago } from "../../components/ui";
-import { appPath } from "../../lib/urls";
+import { ago, SourceLogo, stamp } from "../../components/ui";
 import "./Boards.css";
-import { boardName, majority, seconds, sourceOf, stepLabel } from "./cluster";
+import { boardName, majority, seconds, sourceOf, stalled, stepLabel, waitingFor } from "./cluster";
 import type { ClusterState, RaftNode, Task } from "./cluster";
 
 type BoardState = "dead" | "left" | "joining" | "leaving" | "working" | "idle";
@@ -25,11 +24,14 @@ const status: Record<BoardState, { label: string; tone: string }> = {
   idle: { label: "Online", tone: "is-ok" },
 };
 
-// One row per board: whether it is up, its role, what it is doing and how much
-// it has done. Its Raft numbers open under it on a click. Commands for a board
-// are in Agent Commands.
-export function BoardsTable({ cluster }: { cluster: ClusterState }) {
+// One row per board: whether it is up, its role, what it is doing, how much it
+// has done and when it last answered. A board's Raft numbers open under it on a
+// click. Commands for a board are in Board commands above.
+export function BoardsTable({ cluster, lastSeen = {} }: { cluster: ClusterState; lastSeen?: Record<string, number> }) {
   const [open, setOpen] = useState<string | null>(null);
+  // Only real boards reach the gateway through the relay; on one machine there is nothing to show.
+  const links = cluster.nodes.some((node) => node.link);
+  const columns = links ? 7 : 6;
 
   return (
     <table className="table boards-table" aria-label="Boards">
@@ -38,18 +40,19 @@ export function BoardsTable({ cluster }: { cluster: ClusterState }) {
           <th>Board</th>
           <th>Status</th>
           <th>Role</th>
-          <th>Current task</th>
-          <th className="num">Tasks done</th>
-          <th className="num">Last heartbeat</th>
+          <th>Current step</th>
+          <th className="num">Steps done</th>
+          <th className="num" title="When the gateway last got an answer from the board">Last seen</th>
+          {links && <th>Link</th>}
         </tr>
       </thead>
       <tbody>
         {cluster.nodes.map((node) => (
           <Fragment key={node.id}>
-            <BoardRow node={node} cluster={cluster} open={open === node.id} onToggle={() => setOpen(open === node.id ? null : node.id)} />
+            <BoardRow node={node} cluster={cluster} lastSeen={lastSeen} links={links} open={open === node.id} onToggle={() => setOpen(open === node.id ? null : node.id)} />
             {open === node.id && (
               <tr className="detail-row">
-                <td colSpan={6}>
+                <td colSpan={columns}>
                   <span className="raft">
                     <span>Network id {node.id}</span>
                     {node.up && (
@@ -57,6 +60,7 @@ export function BoardsTable({ cluster }: { cluster: ClusterState }) {
                         <span>term {node.term}</span>
                         <span>log {node.lastIndex}</span>
                         <span>commit {node.commitIndex}</span>
+                        {node.quietFor != null && <span>heard from an orchestrator {quiet(node.quietFor)}</span>}
                       </>
                     )}
                   </span>
@@ -70,13 +74,8 @@ export function BoardsTable({ cluster }: { cluster: ClusterState }) {
   );
 }
 
-function BoardRow({ node, cluster, open, onToggle }: { node: RaftNode; cluster: ClusterState; open: boolean; onToggle: () => void }) {
+function BoardRow({ node, cluster, lastSeen, links, open, onToggle }: { node: RaftNode; cluster: ClusterState; lastSeen: Record<string, number>; links: boolean; open: boolean; onToggle: () => void }) {
   const { task, state, worker, isOrchestrator } = boardOf(node, cluster);
-  const needed = majority(node.members?.length ?? 0);
-  // While there is no orchestrator, each worker counts down its own random
-  // timeout; the first to reach zero asks the others for their votes.
-  const electing = node.up && node.member && !cluster.orchestrator;
-  const role = !node.up || !node.member ? "—" : node.role === "candidate" ? `Candidate, ${node.votes?.length ?? 0} of ${needed} votes` : isOrchestrator ? "Orchestrator" : electing ? `Worker, election in ${((node.electionIn ?? 0) / 1000).toFixed(1)} s` : "Worker";
 
   return (
     <tr className={`board-row is-${state}${isOrchestrator ? " is-orchestrator" : ""}`} aria-label={boardName(node.id)}>
@@ -94,24 +93,63 @@ function BoardRow({ node, cluster, open, onToggle }: { node: RaftNode; cluster: 
       </td>
       <td className={`col-role${isOrchestrator ? " is-orchestrator" : ""}`}>
         {isOrchestrator && <Crown />}
-        {role}
+        {roleOf(node, cluster, isOrchestrator)}
       </td>
       <td className="col-task">
         <Work task={task} node={node} />
       </td>
       <td className="col-done-count num">{worker?.done ?? 0}</td>
-      <td className="col-heartbeat num">{heartbeat(node, isOrchestrator)}</td>
+      <td className="col-seen num">{seen(node, cluster, lastSeen)}</td>
+      {links && <td className="col-link"><Link node={node} now={cluster.now} /></td>}
     </tr>
   );
 }
 
-// Workers hear the orchestrator's heartbeat every 300 ms; the orchestrator sends it.
-// With no orchestrator the silence can run to hours, so past a minute it reads like the rest of the app.
-function heartbeat(node: RaftNode, isOrchestrator: boolean) {
+// A board's part in Raft, in words. While there is no orchestrator and too few boards are up
+// to elect one, every board is only waiting, so it says that rather than an election countdown.
+function roleOf(node: RaftNode, cluster: ClusterState, isOrchestrator: boolean) {
   if (!node.up) return "—";
-  if (isOrchestrator) return "Sending";
-  if (node.quietFor == null) return "—";
-  return node.quietFor < 1000 ? `${node.quietFor} ms ago` : node.quietFor < 60_000 ? `${seconds(node.quietFor)} ago` : ago(node.quietFor);
+  if (!node.member) return "Joining";
+  if (isOrchestrator) return "Orchestrator";
+  const stuck = stalled(cluster);
+  if (stuck) return `Waiting for ${waitingFor(stuck)}`;
+  // While there is no orchestrator, each worker counts down its own random
+  // timeout; the first to reach zero asks the others for their votes.
+  if (node.role === "candidate") return `Candidate, ${node.votes?.length ?? 0} of ${majority(node.members?.length ?? 0)} votes`;
+  if (!cluster.orchestrator) return `Worker, election in ${((node.electionIn ?? 0) / 1000).toFixed(1)} s`;
+  return "Worker";
+}
+
+// When the gateway last got an answer from the board. An up board answered the poll this state
+// came from. For a down one: when this page last saw it up, when the orchestrator last heard from
+// it mid-step, or when the cluster logged it stopped responding, whichever is newest.
+function seen(node: RaftNode, cluster: ClusterState, lastSeen: Record<string, number>) {
+  if (node.up) return "Now";
+  const heard = cluster.tasks.flatMap((task) => task.runs.filter((run) => run.worker === node.id).map((run) => run.heardAt));
+  const logged = cluster.events.filter((event) => event.text === `${node.id} stopped responding`).map((event) => event.at);
+  const times = [lastSeen[node.id], ...heard, ...logged].filter((time): time is number => Number.isFinite(time));
+  return times.length ? ago(cluster.now - Math.max(...times)) : "Unknown";
+}
+
+// Past a minute the silence reads like the rest of the app.
+function quiet(ms: number) {
+  return ms < 1000 ? `${ms} ms ago` : ms < 60_000 ? `${seconds(ms)} ago` : ago(ms);
+}
+
+// How a real board reaches the gateway: "Relay · 310 ms", or since when it has been cut off.
+function Link({ node, now }: { node: RaftNode; now: number }) {
+  const link = node.link;
+  if (!link) return <span className="muted">—</span>;
+  const via = link.via.charAt(0).toUpperCase() + link.via.slice(1);
+  const since = link.since ? stamp(link.since, now) : null;
+  if (!link.connected) {
+    return <span className="link is-off" title={since ? `Not connected through the ${link.via} since ${new Date(link.since!).toLocaleString()}` : undefined}>{via} · not connected{since ? `, ${since}` : ""}</span>;
+  }
+  return (
+    <span className="link" title={`Connected through the ${link.via} on orsat${since ? `, since ${new Date(link.since!).toLocaleString()}` : ""}`}>
+      {via}{link.rttMs != null && <> · <span className="num">{Math.round(link.rttMs)} ms</span></>}
+    </span>
+  );
 }
 
 // The step a board is on, in words, with its progress. A step taken over from
@@ -139,7 +177,7 @@ function Work({ task, node }: { task?: Task; node: RaftNode }) {
 
 export function SourceIcon({ step }: { step: string }) {
   const source = sourceOf(step);
-  return source ? <img className={`logo logo-${source}`} src={appPath(`${source}-logo.png`)} alt="" /> : (
+  return source ? <SourceLogo name={source} /> : (
     <svg className="logo logo-rank" viewBox="0 0 16 16" aria-hidden="true">
       <path d="M2.5 4h11M2.5 8h7.5M2.5 12h4" />
     </svg>

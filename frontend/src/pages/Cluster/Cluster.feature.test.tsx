@@ -90,13 +90,62 @@ describe("Cluster boards", () => {
     expect(within(row("Board 3")).getByText("Candidate, 1 of 2 votes")).toBeTruthy();
   });
 
-  it("gives a long wait for a heartbeat in hours, a short one in seconds", async () => {
+  it("says a board that answered is seen now, and keeps how long ago a board last heard an orchestrator in its Raft details", async () => {
     mockCluster(cluster({ orchestrator: null, nodes: [node("Q-01", { quietFor: 65_524_400 }), node("Q-02", { quietFor: 1500 })] }));
     renderCluster();
     await boardsLoaded();
 
-    expect(within(row("Board 1")).getByText("18 h ago")).toBeTruthy();
-    expect(within(row("Board 2")).getByText("1.5 s ago")).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Last seen" })).toBeTruthy();
+    expect(screen.queryByRole("columnheader", { name: "Last heartbeat" })).toBeNull();
+    expect(within(row("Board 1")).getByText("Now")).toBeTruthy();
+    expect(within(row("Board 1")).queryByText("18 h ago")).toBeNull();
+    fireEvent.click(within(row("Board 1")).getByRole("button", { name: "Board 1" }));
+    expect(screen.getByText("heard from an orchestrator 18 h ago")).toBeTruthy();
+    fireEvent.click(within(row("Board 2")).getByRole("button", { name: "Board 2" }));
+    expect(screen.getByText("heard from an orchestrator 1.5 s ago")).toBeTruthy();
+  });
+
+  it("says when a down board was last seen: when this page saw it up, or when the orchestrator last heard from it", async () => {
+    const state = cluster({
+      tasks: [task("T-5", "Fetch Slack messages", { status: "queued", lostBy: ["Q-03"], progress: 0.4, runs: [run("Q-03", { end: now - 90_000, heardAt: now - 90_000, to: 0.4, outcome: "lost" })] })],
+      nodes: [node("Q-01"), node("Q-02", { role: "orchestrator" }), node("Q-03", { up: false })],
+    });
+    mockCluster(state);
+    renderCluster();
+    await boardsLoaded();
+    expect(within(row("Board 1")).getByText("Now")).toBeTruthy();
+
+    // Board 1 goes down 2 minutes later; Board 3 was never up while the page was open.
+    state.now = now + 120_000;
+    state.nodes = [node("Q-01", { up: false }), node("Q-02", { role: "orchestrator" }), node("Q-03", { up: false })];
+    await waitFor(() => expect(within(row("Board 1")).getByText("Down")).toBeTruthy());
+
+    expect(within(row("Board 1")).getByText("2 min ago")).toBeTruthy();
+    expect(within(row("Board 3")).getByText("3 min ago")).toBeTruthy();
+    expect(within(row("Board 2")).getByText("Now")).toBeTruthy();
+  });
+
+  it("shows how each board reaches the relay when the cluster says, and no Link column when it does not", async () => {
+    mockCluster(cluster({
+      nodes: [
+        node("Q-01", { link: { via: "relay", connected: true, since: now - 60_000, rttMs: 310 } }),
+        node("Q-02", { role: "orchestrator", link: { via: "relay", connected: false, since: now - 180_000, rttMs: null } }),
+        node("Q-03"),
+      ],
+    }));
+    renderCluster();
+    await boardsLoaded();
+
+    expect(screen.getByRole("columnheader", { name: "Link" })).toBeTruthy();
+    expect(within(row("Board 1")).getByText(/Relay/).textContent).toBe("Relay · 310 ms");
+    expect(within(row("Board 2")).getByText(/Relay/).textContent).toBe("Relay · not connected, 3 min ago");
+    cleanup();
+
+    mockCluster(cluster());
+    renderCluster();
+    await boardsLoaded();
+    expect(screen.queryByRole("columnheader", { name: "Link" })).toBeNull();
+    expect(screen.queryByText(/Relay/)).toBeNull();
   });
 
   it("shows a step picked up from a dead board continuing from its checkpoint", async () => {
@@ -299,8 +348,20 @@ describe("Board commands", () => {
   it("says why no orchestrator can be elected while too few boards are up", async () => {
     mockCluster(cluster({ orchestrator: null, nodes: [node("Q-01"), node("Q-02", { up: false }), node("Q-03", { up: false })] }));
     renderCluster();
-    expect((await screen.findByText(/No orchestrator:/)).textContent).toBe("No orchestrator: 1 of 3 boards are up, and an election needs 2. Restart a board to carry on.");
-    expect(screen.getByText("2 boards needed to elect one")).toBeTruthy();
+    expect((await screen.findByText(/No orchestrator\./)).parentElement?.textContent).toBe("No orchestrator. 1 of 3 boards are up, and electing one takes 2. Waiting for a second board: restart one in Board commands.");
+    expect(within(screen.getByRole("list", { name: "Summary" })).getByText("Waiting for a second board")).toBeTruthy();
+    // Each board that is up says it is waiting, not that an election is a second away.
+    expect(within(row("Board 1")).getByText("Waiting for a second board")).toBeTruthy();
+    expect(within(row("Board 1")).queryByText(/election in/)).toBeNull();
+  });
+
+  it("says how many more boards a stalled cluster waits for when it needs more than one", async () => {
+    const members = ["Q-01", "Q-02", "Q-03", "Q-04", "Q-05"];
+    mockCluster(cluster({ orchestrator: null, members, nodes: [node("Q-01", { role: "candidate", votes: ["Q-01"] }), ...members.slice(1).map((id) => node(id, { up: false }))] }));
+    renderCluster();
+    await boardsLoaded();
+    expect(within(row("Board 1")).getByText("Waiting for 2 more boards")).toBeTruthy();
+    expect(within(row("Board 1")).queryByText(/Candidate/)).toBeNull();
   });
 });
 

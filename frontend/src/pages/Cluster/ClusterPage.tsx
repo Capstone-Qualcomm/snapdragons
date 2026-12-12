@@ -1,14 +1,14 @@
 import { ago, Stat } from "../../components/ui";
 import { Activity } from "./Activity";
 import { BoardCommands } from "./BoardCommands";
-import { boardName, lastRefresh, refreshes, send, stalled } from "./cluster";
+import { boardName, lastRefresh, refreshes, send, stalled, waitingFor } from "./cluster";
 import type { ClusterState } from "./cluster";
 import { ClusterPanel } from "./ClusterPanel";
 import { RefreshChart } from "./Refresh";
 import { Timeline } from "./Timeline";
 
 // The boards: who is up, who is orchestrator, what each is doing, how long refreshes take, and what happened.
-export function ClusterPage({ cluster, failed, reload, serverNow }: { cluster: ClusterState | null; failed: boolean; reload: () => Promise<void>; serverNow: () => number }) {
+export function ClusterPage({ cluster, failed, reload, serverNow, lastSeen }: { cluster: ClusterState | null; failed: boolean; reload: () => Promise<void>; serverNow: () => number; lastSeen?: Record<string, number> }) {
   async function run(path: string, body?: unknown) {
     const error = await send(path, body);
     void reload();
@@ -39,16 +39,16 @@ export function ClusterPage({ cluster, failed, reload, serverNow }: { cluster: C
         <Stat
           label="Orchestrator"
           value={cluster?.orchestrator ? boardName(cluster.orchestrator) : cluster ? "None" : "—"}
-          note={cluster?.orchestrator ? (term ? `Elected ${ago(now - term.at)}` : "Hands out the steps") : stuck ? `${stuck.needed} boards needed to elect one` : cluster ? "Boards are electing one" : missing}
+          note={cluster?.orchestrator ? (term ? `Elected ${ago(now - term.at)}` : "Hands out the steps") : stuck ? `Waiting for ${waitingFor(stuck)}` : cluster ? "Boards are electing one" : missing}
           tone={cluster && !cluster.orchestrator ? "is-warn" : ""}
         />
         <Stat label="Last refresh" value={last ? `${((last.doneAt! - last.queuedAt) / 1000).toFixed(1)} s` : "—"} note={last ? `On ${last.nodes} ${last.nodes === 1 ? "board" : "boards"}, ${ago(now - last.doneAt!)}` : "None finished yet"} />
-        <Stat label="Steps done" value={cluster ? String(cluster.workers.reduce((sum, worker) => sum + worker.done, 0)) : "—"} note="By every board since it joined" />
+        <Stat label="Steps done" value={cluster ? String(cluster.workers.reduce((sum, worker) => sum + worker.done, 0)) : "—"} note="Since each board joined" />
       </ul>
 
       <div className="page-body">
         <BoardCommands cluster={cluster} run={run} />
-        <ClusterPanel cluster={cluster} failed={failed} />
+        <ClusterPanel cluster={cluster} failed={failed} lastSeen={lastSeen} />
         {cluster && <Timeline cluster={cluster} serverNow={serverNow} />}
         {cluster && (
           <div className="pair">

@@ -1,10 +1,14 @@
 /* The cluster's charts and its activity feed. */
 
 .notice {
-  margin: var(--s3) var(--s4) 0;
+  margin: 0 var(--s5) var(--s3);
+  padding: 10px var(--s4);
+  border-radius: var(--radius);
+  background: var(--waiting-wash);
   color: var(--waiting);
-  font-weight: 600;
 }
+
+.notice strong { font-weight: 600; }
 
 /* Agent Commands: a labelled row per group, cluster-wide first, then one agent picked from the chips. */
 

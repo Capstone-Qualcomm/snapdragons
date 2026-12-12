@@ -1,10 +1,10 @@
 import { BoardsTable } from "./Boards";
-import { stalled } from "./cluster";
+import { stalled, waitingFor } from "./cluster";
 import type { ClusterState } from "./cluster";
 import "./Cluster.css";
 
-// The boards and what each is doing. The commands that act on them are in Agent Commands above.
-export function ClusterPanel({ cluster, failed }: { cluster: ClusterState | null; failed: boolean }) {
+// The boards and what each is doing. The commands that act on them are in Board commands.
+export function ClusterPanel({ cluster, failed, lastSeen }: { cluster: ClusterState | null; failed: boolean; lastSeen?: Record<string, number> }) {
   const nodes = cluster?.nodes ?? [];
   const up = nodes.filter((node) => node.up).length;
   const stuck = cluster && stalled(cluster);
@@ -22,10 +22,10 @@ export function ClusterPanel({ cluster, failed }: { cluster: ClusterState | null
       )}
       {stuck && (
         <p className="notice" role="status">
-          No orchestrator: {stuck.up} of {stuck.members} boards are up, and an election needs {stuck.needed}. Restart a board to carry on.
+          <strong>No orchestrator.</strong> {stuck.up} of {stuck.members} boards are up, and electing one takes {stuck.needed}. Waiting for {waitingFor(stuck)}: restart one in Board commands.
         </p>
       )}
-      {cluster && <BoardsTable cluster={cluster} />}
+      {cluster && <BoardsTable cluster={cluster} lastSeen={lastSeen} />}
     </section>
   );
 }
