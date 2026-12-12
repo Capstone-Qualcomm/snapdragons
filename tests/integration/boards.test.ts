@@ -111,7 +111,7 @@ function compose() {
       working_dir: "/repo/backend/cluster",
       command: "node server.ts",
       // As deploy/start.sh runs it when RELAY_KEY is set: the gateway reaches the boards through the hub's proxy.
-      environment: { CLUSTER_BOARDS: BOARDS.join(","), APP_URL: APP, CLUSTER_DATA: "/data", NODE_USE_ENV_PROXY: "1", HTTP_PROXY: "http://127.0.0.1:4180", NO_PROXY: "127.0.0.1,localhost" },
+      environment: { CLUSTER_BOARDS: BOARDS.join(","), APP_URL: APP, CLUSTER_DATA: "/data", NODE_USE_ENV_PROXY: "1", HTTP_PROXY: "http://127.0.0.1:4180", NO_PROXY: "127.0.0.1,localhost", RELAY_STATUS_URL: "http://127.0.0.1:4199/status" },
       volumes: [`${ROOT}:/repo:ro`],
       ports: ["127.0.0.1:13003:8080", "127.0.0.1:13099:3099"],
       networks: { internet: { ipv4_address: "172.29.0.10" } },
@@ -139,7 +139,7 @@ const docker = (...args: string[]) => execFileSync("docker", ["compose", "-p", P
 type State = {
   orchestrator: string | null;
   members: string[];
-  nodes: Array<{ id: string; up: boolean }>;
+  nodes: Array<{ id: string; up: boolean; link: { via: string; connected: boolean; since: number | null; lastBeatAgeMs: number | null; rttMs: number | null } | null }>;
   tasks: Array<{ id: string; job: string; source?: string; status: string; worker: string | null; lostBy: string[]; runs: Array<{ worker: string }>; output?: { summary: string } | null }>;
   jobs: Array<{ id: string; queuedAt: number; doneAt: number | null }>;
 };
@@ -189,6 +189,19 @@ after(() => {
     if (existsSync(composeFile)) docker("down", "-v", "--remove-orphans");
   } finally {
     rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("each board's entry says it is connected through the relay, since when, and its round trip", { timeout: 60_000 }, async () => {
+  const current = await until((state) => BOARDS.every((id) => state.nodes.find((node) => node.id === id)?.link?.rttMs != null), "every board's round trip is measured", 30);
+  for (const id of BOARDS) {
+    const link = current.nodes.find((node) => node.id === id)!.link!;
+    assert.equal(link.via, "relay");
+    assert.equal(link.connected, true);
+    assert.ok(link.since! <= Date.now() && link.since! > Date.now() - 600_000, `${id} connected at ${link.since}`);
+    assert.ok(link.lastBeatAgeMs! >= 0 && link.lastBeatAgeMs! < 16_000, `${id} last heard ${link.lastBeatAgeMs} ms ago`);
+    // About 200 ms of delay on the way, as set up above.
+    assert.ok(link.rttMs! >= 100 && link.rttMs! < 5000, `${id} round trip ${link.rttMs} ms`);
   }
 });
 
@@ -243,8 +256,12 @@ test("a board that loses power mid-fetch: another board fetches the source again
   assert.equal((await asked()).filter((request) => request.path === "/api/slack/messages").length, before + 2);
   assert.deepEqual(await (await post(`/api/cluster/refresh/${job}/slack`, asker)).json(), { messages: [{ text: "Can you review my PR?" }, { text: "Demo is at 2" }] });
 
+  // The hub notices the dead board's link at most 15 s after it went silent.
+  await until((current) => current.nodes.find((node) => node.id === board)?.link?.connected === false, `${board} shows as not connected`, 60);
+
   // Power back on: the board comes back from its saved log and rejoins.
   docker("up", "-d", board);
   docker("up", "-d", "--force-recreate", `${board}-node`, `${board}-link`);
-  await until(allUp, `${board} rejoins`, 180);
+  const back = await until(allUp, `${board} rejoins`, 180);
+  assert.equal(back.nodes.find((node) => node.id === board)?.link?.connected, true);
 });

@@ -95,6 +95,19 @@ test("boards reach each other and the services by name, through the hub only", a
   assert.equal(JSON.parse(echoed.slice(echoed.indexOf("\r\n\r\n") + 4)).length, big.length);
 });
 
+test("the hub's status lists each connected node with when it connected, when it last heard from it, and its round trip", async () => {
+  await until(() => ["q-ann", "q-bo"].every((id) => hub.links()[id]?.rttMs != null), "both round trips are measured");
+  const status = (await (await fetch(`http://127.0.0.1:${hub.port}/status`)).json()) as { nodes: string[]; links: ReturnType<Hub["links"]> };
+  assert.deepEqual(status.nodes, ["q-ann", "q-bo"]);
+  assert.deepEqual(Object.keys(status.links), ["q-ann", "q-bo"]);
+  for (const id of ["q-ann", "q-bo"]) {
+    const link = status.links[id];
+    assert.ok(link.since <= Date.now() && link.since > Date.now() - 60_000);
+    assert.ok(link.lastBeatAgeMs >= 0 && link.lastBeatAgeMs < 15_000);
+    assert.ok(link.rttMs! >= 0 && link.rttMs! < 1000, `round trip ${link.rttMs} ms on loopback`);
+  }
+});
+
 test("only a node's port and the services port can be reached, and only nodes that are connected", async () => {
   assert.equal((await fetchThrough(agents["q-ann"].proxyPort, "http://q-bo:22/")).status, 0);
   assert.equal((await fetchThrough(agents["q-ann"].proxyPort, "http://q-orsat:3003/api/cluster/state")).status, 0);

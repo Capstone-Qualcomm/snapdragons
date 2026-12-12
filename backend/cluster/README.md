@@ -111,7 +111,7 @@ What the agent needs from a model: each turn it asks for one JSON object in the 
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/cluster/state` | The queue, recent jobs and events, and each node's Raft status |
+| GET | `/api/cluster/state` | The queue, recent jobs and events, and each node's Raft status. With the relay's hub (`RELAY_STATUS_URL`), each entry of `nodes` has `link`: `{ via: "relay", connected, since, lastBeatAgeMs, rttMs }` (since in ms since 1970, the round trip hub to board and back; nulls when not connected or not yet measured); without a hub, `link` is null |
 | POST | `/api/cluster/refresh` | Queue one morning refresh: a fetch for each of Jira, Slack, GitHub, Outlook and Teams, then a ranking step that waits for them |
 | POST | `/api/cluster/refresh/:job/:source` | The list the boards loaded from one source in that refresh, for the browser that asked for it |
 | GET/POST | `/api/cluster/reminders` | Read or save reminders for the current browser session; each session is limited to 100 reminders and the replicated queue to 10,000 total. Saves and clears prune reminders older than 180 days or more than 30 days past due |

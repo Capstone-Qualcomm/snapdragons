@@ -101,7 +101,17 @@ type ServerOptions = {
   nodeEnv?: Record<string, string>;
   // Where each source backend is, by name: http://127.0.0.1:<its port> unless given.
   sourceUrls?: Record<string, string>;
+  // The relay hub's status on this machine (relay.ts, http://127.0.0.1:4199/status), when the boards connect
+  // through it: each node's entry in the state then says how its board is connected (link).
+  relayStatusUrl?: string;
 };
+
+// How a node's board reaches the cluster, on its entry in the state's nodes, from the relay hub; null when the
+// gateway runs without a hub (one laptop, or boards on some other network). since is when its current link
+// opened (ms since 1970), lastBeatAgeMs how long since the hub last heard from it, rttMs its last measured round
+// trip from the hub to the board and back (null until measured). A board that is not connected has nulls.
+export type NodeLink = { via: "relay"; connected: boolean; since: number | null; lastBeatAgeMs: number | null; rttMs: number | null };
+type HubLinks = Record<string, { since: number; lastBeatAgeMs: number; rttMs: number | null }>;
 
 type NodeStatus = {
   id: string;
@@ -212,6 +222,7 @@ export function createClusterServer(options: ServerOptions = {}) {
   const nodeFile = fileURLToPath(new URL("./node.ts", import.meta.url));
   const boards = options.boards ?? process.env.CLUSTER_BOARDS?.split(",").filter(Boolean);
   const appUrl = (options.appUrl ?? process.env.APP_URL ?? "http://localhost:5173").replace(/\/$/, "");
+  const relayStatusUrl = options.relayStatusUrl ?? process.env.RELAY_STATUS_URL;
   // Every board name seen so far: the ones given, then each member any board reports.
   const known = new Set(boards ?? NODE_IDS);
   const ids = () => [...known];
@@ -646,8 +657,24 @@ export function createClusterServer(options: ServerOptions = {}) {
     return result.reminders;
   }
 
+  // The hub is on this machine, so it answers at once; one that does not is down, and no board is connected.
+  async function hubLinks(): Promise<HubLinks | null> {
+    if (!relayStatusUrl) return null;
+    try {
+      const response = await fetch(relayStatusUrl, { signal: AbortSignal.timeout(1000) });
+      return ((await response.json()) as { links?: HubLinks }).links ?? {};
+    } catch {
+      return {};
+    }
+  }
+  const linkOf = (links: HubLinks | null, id: string): NodeLink | null => {
+    if (!links) return null;
+    const link = links[id];
+    return link ? { via: "relay", connected: true, since: link.since, lastBeatAgeMs: link.lastBeatAgeMs, rttMs: link.rttMs } : { via: "relay", connected: false, since: null, lastBeatAgeMs: null, rttMs: null };
+  };
+
   async function readState() {
-    const nodes = await statuses();
+    const [nodes, links] = await Promise.all([statuses(), hubLinks()]);
     const orchestrator = orchestratorOf(nodes);
     const source = queueSource(nodes);
     // Nodes still running code from before agent jobs keep no actions.
@@ -658,7 +685,8 @@ export function createClusterServer(options: ServerOptions = {}) {
     const members = lastMembers;
     const raft = ids().filter((id) => members.includes(id) || nodes.some((node) => node.id === id) || children.has(id)).map((id) => {
       const status = nodes.find((node) => node.id === id);
-      return status ? { ...status, up: true, member: members.includes(id) } : { id, up: false, member: members.includes(id) };
+      const link = linkOf(links, id);
+      return status ? { ...status, up: true, member: members.includes(id), link } : { id, up: false, member: members.includes(id), link };
     });
     return { ...queue, now: Date.now(), auto, maxNodes: boards ? 99 : NODE_IDS.length, orchestrator: orchestrator?.id ?? null, term: orchestrator?.term ?? null, members, nodes: raft, ...(boards && { boards: true, join: joinCommand }) };
   }

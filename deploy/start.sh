@@ -16,7 +16,8 @@ NOTION_PORT=3007 node notion/server.ts &
 GATEWAY_ENV=""
 if [ -n "${CLUSTER_BOARDS:-}" ] && [ -n "${RELAY_KEY:-}" ]; then
   RELAY_PORT=4199 node cluster/relay.ts hub &
-  GATEWAY_ENV="NODE_USE_ENV_PROXY=1 HTTP_PROXY=http://127.0.0.1:4180 NO_PROXY=127.0.0.1,localhost"
+  # RELAY_STATUS_URL: the Cluster page shows how each board is connected (the hub's /status, on loopback).
+  GATEWAY_ENV="NODE_USE_ENV_PROXY=1 HTTP_PROXY=http://127.0.0.1:4180 NO_PROXY=127.0.0.1,localhost RELAY_STATUS_URL=http://127.0.0.1:4199/status"
 fi
 # Without CLUSTER_BOARDS the gateway starts the nodes itself (ports 4101+) and keeps their logs in /tmp.
 env $GATEWAY_ENV CLUSTER_PORT=3003 CLUSTER_NODES=5 CLUSTER_AUTO=1 node cluster/server.ts &

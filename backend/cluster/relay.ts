@@ -26,7 +26,9 @@ const BEAT_MS = 5_000;
 // A link that has carried nothing, not even a beat, for this long is given up: a hub or board that vanished
 // (power cut, NAT mapping dropped) never sends a close.
 const DEAD_MS = 15_000;
-const OPEN = 1, OPENED = 2, DATA = 3, END = 4, RESET = 5, BEAT = 6;
+// PING carries the hub's clock and the agent sends it back as PONG, so the hub knows each link's round trip.
+// An agent from before PING ignores it (any frame keeps a link alive), and its round trip stays unknown.
+const OPEN = 1, OPENED = 2, DATA = 3, END = 4, RESET = 5, BEAT = 6, PING = 7, PONG = 8;
 const log = (...args: unknown[]) => console.log(new Date().toISOString(), ...args);
 export const ID_PATTERN = /^q-[a-z0-9-]{1,40}$/;
 
@@ -67,6 +69,9 @@ class Link {
   next: number;
   streams = new Map<number, Endpoint>();
   seen = Date.now();
+  // When the WebSocket opened, and the last round trip a PING measured (hub side only).
+  since = Date.now();
+  rttMs: number | null = null;
   onOpen: (ep: Endpoint, to: { to: string; port: number }) => void = () => {};
   send: (data: Buffer) => void;
   constructor(send: (data: Buffer) => void, first: number) {
@@ -99,6 +104,11 @@ class Link {
     const id = message.readUInt32BE(1);
     const body = message.subarray(5);
     if (type === BEAT) return;
+    if (type === PING) return void this.send(frame(PONG, id, body));
+    if (type === PONG) {
+      if (body.length === 8) this.rttMs = Math.max(0, Math.round(Date.now() - body.readDoubleBE(0)));
+      return;
+    }
     if (type === OPEN) {
       let target: { to: string; port: number };
       try {
@@ -114,6 +124,11 @@ class Link {
     else if (type === DATA) ep.onData(body);
     else if (type === END) ep.onEnd();
     else if (type === RESET) { this.streams.delete(id); ep.onReset(); }
+  }
+  ping() {
+    const at = Buffer.alloc(8);
+    at.writeDoubleBE(Date.now());
+    this.send(frame(PING, 0, at));
   }
   close() {
     for (const ep of this.streams.values()) ep.onReset();
@@ -218,7 +233,11 @@ function acceptWebSocket(req: IncomingMessage, socket: Duplex, onMessage: (data:
   return { send, close: () => socket.destroy() };
 }
 
-export type Hub = { port: number; proxyPort: number; nodes: () => string[]; close: () => Promise<void> };
+// What the hub knows about each connected node's link: when it connected, how long since anything came over
+// it (a beat at least every 5 s), and its last measured round trip, hub to board and back, through Caddy and
+// Cloudflare (board to board is about the two boards' round trips added).
+export type LinkInfo = { since: number; lastBeatAgeMs: number; rttMs: number | null };
+export type Hub = { port: number; proxyPort: number; nodes: () => string[]; links: () => Record<string, LinkInfo>; close: () => Promise<void> };
 
 // self is the hub machine's own name (q-orsat): q-orsat on a services port is this machine. A board may
 // still run as q-orsat (the fifth board, from when it was bridged under that name); it is reached on the node port.
@@ -243,8 +262,14 @@ export async function startHub(options: Options & { self?: string; port?: number
     return true;
   };
 
+  const linkInfo = () =>
+    Object.fromEntries([...links.keys()].sort().map((id) => {
+      const link = links.get(id)!;
+      return [id, { since: link.since, lastBeatAgeMs: Math.max(0, Date.now() - link.seen), rttMs: link.rttMs }];
+    }));
+  // The gateway reads this for the Cluster page (server.ts, RELAY_STATUS_URL); it listens on loopback only.
   const server = createServer((req, res) => {
-    if (req.url === "/status") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ nodes: [...links.keys()].sort() }));
+    if (req.url === "/status") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ nodes: [...links.keys()].sort(), links: linkInfo() }));
     res.writeHead(404).end();
   });
   server.on("upgrade", (req: IncomingMessage, socket: Duplex) => {
@@ -267,6 +292,7 @@ export async function startHub(options: Options & { self?: string; port?: number
     };
     links.set(id, link);
     old?.ws.close();
+    link.ping();
     log(`hub: ${id} joined from ${req.headers["cf-connecting-ip"] ?? req.headers["x-forwarded-for"] ?? req.socket.remoteAddress}`);
   });
   // 4199, not 4190: fetch refuses 4190 (a blocked port in the Fetch standard), which would break checks run with it.
@@ -275,7 +301,7 @@ export async function startHub(options: Options & { self?: string; port?: number
   const beat = setInterval(() => {
     for (const [id, link] of links) {
       if (Date.now() - link.seen > DEAD_MS) { log(`hub: ${id} silent, dropped`); link.ws.close(); continue; }
-      link.send(frame(BEAT, 0));
+      link.ping();
     }
   }, BEAT_MS);
 
@@ -290,6 +316,7 @@ export async function startHub(options: Options & { self?: string; port?: number
     port: (server.address() as { port: number }).port,
     proxyPort: (proxyServer.address() as { port: number }).port,
     nodes: () => [...links.keys()].sort(),
+    links: linkInfo,
     close: async () => {
       clearInterval(beat);
       for (const link of links.values()) link.ws.close();
