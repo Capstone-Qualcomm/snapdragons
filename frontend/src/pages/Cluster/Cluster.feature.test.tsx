@@ -325,6 +325,22 @@ describe("Cluster summary and charts", () => {
     expect(screen.getByText("12.7 s")).toBeTruthy();
   });
 
+  it("cuts off refreshes that stalled, labels them, and leaves them out of the average and the axis", async () => {
+    const job = (id: number, seconds: number) => ({ id: `J-${id}`, name: "Morning refresh", queuedAt: 0, doneAt: seconds * 1000, nodes: 2 });
+    // Two refreshes sat for days while too few boards were up.
+    mockCluster(cluster({ jobs: [job(1, 20), job(2, 600_000), job(3, 10), job(4, 250_000), job(5, 12)] }));
+    renderCluster();
+    const chart = await screen.findByRole("figure", { name: "Seconds per refresh, last 5" });
+
+    expect(screen.getByText("14.0 s")).toBeTruthy();
+    expect(document.querySelector(".refresh-panel .panel-meta")?.textContent).toBe("Average 14.0 s · last 5 refreshes, 2 stalled");
+    expect([...chart.querySelectorAll(".y-ticks span")].map((tick) => tick.textContent)).toEqual(["20", "10", "0"]);
+    const stalled = [...chart.querySelectorAll(".plot li.is-stalled")];
+    expect(stalled.map((bar) => bar.querySelector(".column-value")?.textContent)).toEqual(["7 d", "3 d"]);
+    expect(stalled.every((bar) => (bar as HTMLElement).style.getPropertyValue("--h") === "1")).toBe(true);
+    expect(chart.textContent).toContain("Stalled: took over 2 min.");
+  });
+
   it("leaves agent jobs out of the refresh chart", async () => {
     const job = (id: number, seconds: number) => ({ id: `J-${id}`, name: "Morning refresh", queuedAt: 0, doneAt: seconds * 1000, nodes: 2 });
     const agent = { prompt: "What is blocking me?", tools: [], limits: { turns: 40, stepTurns: 12, steps: 8, fanout: 6, deadlineMs: 900_000 }, turns: 3, steps: 1, waitingSince: null, result: "Nothing." };

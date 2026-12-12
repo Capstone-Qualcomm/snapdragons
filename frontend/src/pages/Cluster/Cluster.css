@@ -249,12 +249,12 @@
 
 /* Refresh time: one column per refresh, seconds up the side. */
 .column-chart {
-  --plot: 150px;
+  --plot: 180px;
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr);
   grid-template-rows: auto var(--plot) auto auto;
   margin: 0;
-  padding: var(--s3) var(--s4) var(--s3) var(--s3);
+  padding: var(--s3) var(--s5) var(--s4) var(--s4);
 }
 
 .axis-title {
@@ -321,6 +321,31 @@
 .plot li:hover i,
 .plot li:focus-visible i { background: var(--ink-soft); }
 .plot li.is-latest i { background: var(--ember); }
+
+/* A stalled refresh: hatched, and cut off by a break near the top, since its real height is off the chart. */
+.plot li.is-stalled i,
+.key-stalled {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--waiting) 45%, var(--paper)) 0 3px, var(--waiting-wash) 3px 6px);
+}
+
+.plot li.is-stalled i {
+  -webkit-mask: linear-gradient(#000, #000) 0 0 / 100% 8px no-repeat, linear-gradient(#000, #000) 0 12px / 100% 100% no-repeat;
+  mask: linear-gradient(#000, #000) 0 0 / 100% 8px no-repeat, linear-gradient(#000, #000) 0 12px / 100% 100% no-repeat;
+}
+
+.plot li.is-stalled .column-value { color: var(--waiting); font-weight: 500; font-size: 10px; }
+
+.chart-note {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: var(--s2);
+  margin-top: var(--s3);
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.key-stalled { width: 14px; height: 10px; flex: none; border-radius: 2px; }
 
 .column-value {
   position: absolute;
