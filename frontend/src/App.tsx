@@ -78,7 +78,7 @@ function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [page, setPage] = useState<Page>(() => pageFromPath(window.location.pathname));
   // One poll of the cluster and one load of each source, shared by every page.
-  const { cluster, failed, reload, serverNow } = useCluster();
+  const { cluster, failed, reload, serverNow, lastSeen } = useCluster();
   // The Assistant job being followed, kept here so leaving the Assistant page does not lose it.
   const [shownJob, setShownJob] = useState<string | null>(null);
   // Keep the Assistant draft when its page unmounts during navigation.
@@ -168,7 +168,7 @@ function App() {
         {page === "assistant" && <PageBoundary><AssistantPage cluster={cluster} failed={failed} reload={reload} serverNow={serverNow} shown={shownJob} setShown={setShownJob} prompt={assistantPrompt} setPrompt={setAssistantPrompt} sources={connectionSources} /></PageBoundary>}
         <PageBoundary active={page === "today"}><TodayPage sources={sources} cluster={cluster} failed={failed} offset={serverNow() - Date.now()} active={page === "today"} /></PageBoundary>
         {page === "documents" && <PageBoundary><DocumentsPage notion={notion} /></PageBoundary>}
-        {page === "cluster" && <PageBoundary><ClusterPage cluster={cluster} failed={failed} reload={reload} serverNow={serverNow} /></PageBoundary>}
+        {page === "cluster" && <PageBoundary><ClusterPage cluster={cluster} failed={failed} reload={reload} serverNow={serverNow} lastSeen={lastSeen} /></PageBoundary>}
         {page === "connections" && <PageBoundary><ConnectionsPage sources={connectionSources} counts={counts} /></PageBoundary>}
       </main>
     </div>

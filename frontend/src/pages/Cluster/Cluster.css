@@ -1,12 +1,39 @@
 /* The cluster's charts and its activity feed. */
 
 .notice {
-  margin: var(--s3) var(--s4) 0;
+  margin: 0 var(--s5) var(--s3);
+  padding: 10px var(--s4);
+  border-radius: var(--radius);
+  background: var(--waiting-wash);
   color: var(--waiting);
-  font-weight: 600;
 }
 
-/* Agent Commands: a labelled row per group, cluster-wide first, then one agent picked from the chips. */
+.notice strong { font-weight: 600; }
+
+/* The newest failover, said in one sentence above the boards. */
+.failover {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 var(--s5) var(--s3);
+  padding: 10px var(--s4);
+  border: 1px solid color-mix(in srgb, var(--ember) 30%, var(--rule));
+  border-radius: var(--radius);
+  background: var(--ember-wash);
+}
+
+.failover strong { font-weight: 600; }
+
+.failover-mark {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ember);
+  transform: translateY(-1px);
+}
+
+/* Board commands: a labelled row per group, cluster-wide first, then one board picked from the chips. */
 
 .command-groups {
   display: grid;
@@ -48,6 +75,18 @@
 .target-chips .crown-icon { color: var(--ember); }
 
 .command-hint { color: var(--ink-soft); font-size: 13px; }
+
+/* Remove stands apart from Terminate and Restart, past a hairline: it can't be undone. */
+.command-apart {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-left: var(--s2);
+  padding-left: var(--s3);
+  border-left: 1px solid var(--rule-strong);
+}
+
+.command-apart .command-hint { color: var(--ink-faint); font-size: 12px; }
 .command-hint.is-warn { color: var(--waiting); font-weight: 600; }
 
 .command-status {
@@ -124,7 +163,7 @@
 .timeline {
   --row: 46px;
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
+  grid-template-columns: 112px minmax(0, 1fr);
   grid-template-rows: calc(var(--rows) * var(--row)) 24px;
   padding-top: 22px;
   overflow: hidden;
@@ -134,17 +173,22 @@
   display: grid;
   grid-auto-rows: var(--row);
   align-items: center;
-  padding-left: var(--s3);
+  padding-left: var(--s5);
   color: var(--ink-soft);
   font-size: 12px;
   white-space: nowrap;
 }
 
+.lane-names span { display: inline-flex; align-items: center; gap: 4px; }
+.lane-names .is-orchestrator { color: var(--ink); font-weight: 600; }
+.lane-names .is-down { color: var(--fail); }
+.lane-names .crown-icon { color: var(--ember); }
+
 .lanes {
   position: relative;
   display: grid;
   grid-auto-rows: var(--row);
-  margin-right: var(--s3);
+  margin-right: var(--s5);
 }
 
 .lane {
@@ -228,7 +272,7 @@
 .axis {
   position: relative;
   grid-column: 2;
-  margin-right: var(--s3);
+  margin-right: var(--s5);
   color: var(--ink-faint);
   font-family: var(--mono);
   font-size: 10px;
@@ -249,12 +293,12 @@
 
 /* Refresh time: one column per refresh, seconds up the side. */
 .column-chart {
-  --plot: 150px;
+  --plot: 180px;
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr);
   grid-template-rows: auto var(--plot) auto auto;
   margin: 0;
-  padding: var(--s3) var(--s4) var(--s3) var(--s3);
+  padding: var(--s3) var(--s5) var(--s4) var(--s4);
 }
 
 .axis-title {
@@ -322,6 +366,31 @@
 .plot li:focus-visible i { background: var(--ink-soft); }
 .plot li.is-latest i { background: var(--ember); }
 
+/* A stalled refresh: hatched, and cut off by a break near the top, since its real height is off the chart. */
+.plot li.is-stalled i,
+.key-stalled {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--waiting) 45%, var(--paper)) 0 3px, var(--waiting-wash) 3px 6px);
+}
+
+.plot li.is-stalled i {
+  -webkit-mask: linear-gradient(#000, #000) 0 0 / 100% 8px no-repeat, linear-gradient(#000, #000) 0 12px / 100% 100% no-repeat;
+  mask: linear-gradient(#000, #000) 0 0 / 100% 8px no-repeat, linear-gradient(#000, #000) 0 12px / 100% 100% no-repeat;
+}
+
+.plot li.is-stalled .column-value { color: var(--waiting); font-weight: 500; font-size: 10px; }
+
+.chart-note {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: var(--s2);
+  margin-top: var(--s3);
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.key-stalled { width: 14px; height: 10px; flex: none; border-radius: 2px; }
+
 .column-value {
   position: absolute;
   bottom: calc(var(--h) * 100% + 4px);
@@ -353,12 +422,12 @@
 
 .activity-rows li {
   display: grid;
-  grid-template-columns: 76px 16px minmax(0, 1fr);
+  grid-template-columns: 124px 16px minmax(0, 1fr);
   align-items: center;
   gap: var(--s2);
-  padding: 7px var(--s4);
+  padding: 7px var(--s5);
   border-bottom: 1px solid var(--rule);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .activity-rows li:last-child { border-bottom: 0; }

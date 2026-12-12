@@ -49,9 +49,20 @@ Open `backend/.env` and set the values as follows:
 
 The repository's `backend/.env.example` already contains the local values for all entries other than the client ID and secret. Replace the two placeholders and save the file. Do not add quotes around values or put commas between scopes.
 
-The Assistant can create reviewed tickets with `POST /api/jira/issues/create`. It uses the connected user's Jira permissions and the existing `write:jira-work` scope. The request contains `projectKey`, `summary`, `description`, and optional `issueType` (defaults to `Task`).
+The Assistant can create reviewed tickets with `POST /api/jira/issues/create`. It uses the connected user's Jira permissions and the existing `write:jira-work` scope. The request contains `projectKey`, `summary`, `description`, and optional `issueType` (defaults to `Task`), `assignee` (an account id), `priority`, `dueDate` (YYYY-MM-DD), `labels`, `storyPointEstimate` and `parentKey`.
 
 `GET /api/jira/projects` returns the projects visible to the connected user so the Assistant can resolve or clarify a ticket destination.
+
+The Assistant's agent also uses these routes, with the same permissions and scopes:
+
+- `GET /api/jira/search?jql=` returns the issues a JQL search finds, and `more` when there are others.
+- `GET /api/jira/issues/{key}` returns one issue with its description, comments, links, subtasks and attachments.
+- `GET /api/jira/people?query=` returns the people whose name matches, each with their email when Jira shows it, and who the connected user is.
+- `GET /api/jira/api?path=` reads one path under `/rest/api/3/` or `/rest/agile/1.0/` in Jira's API with a GET and returns Jira's JSON as `answer`, for an agent's last-resort read. The path is checked first; `updateHistory` is refused, and an answer that is not JSON or is over 1 MB is not passed on.
+- `POST /api/jira/issues/{key}` changes an issue: any of `transitionId`, `summary`, `assignee` (`null` unassigns), `priority`, `labels`, `dueDate` (`null` clears it), `storyPointEstimate` (`null` removes it) and `description`.
+- `POST /api/jira/issues/{key}/comments` adds a comment (`{ "body": "..." }`) and returns its link.
+
+The routes under `/api/jira/issues/{key}` also take `?site=`, the site of the link the agent was given: a link to a site other than the connected one is refused with a 400 before Jira is asked.
 
 For a deployed setup, set `APP_URL` to the app's public address (for the live site, `https://qualcomm.sanyamgarg.com/snapdragons`) and `ATLASSIAN_REDIRECT_URI` to the backend's public HTTPS callback URL. Register that same HTTPS callback in the Atlassian app's **Authorization** settings. Keep `PORT` aligned with the backend hosting configuration. Never use the local callback URL for a deployed backend.
 

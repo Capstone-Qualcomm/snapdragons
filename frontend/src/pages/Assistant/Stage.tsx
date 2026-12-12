@@ -164,8 +164,10 @@ function OrchestratorNode({ id, stuck, job, tasks, act, style }: { id: string | 
   const stageTasks = tasks.filter((task) => task.stage === plan.stage);
   const own = stageTasks.find((task) => task.role === "orchestrator");
   const back = stageTasks.filter((task) => task.status === "done");
-  // What boards have sent back. A person decides an approval, so it has no run and is not one.
-  const results = tasks.filter((task) => task.status === "done" && task.role !== "orchestrator" && task.runs.at(-1)?.outcome === "done").length;
+  // What boards have sent back. A person decides an approval, so it has no run and is not one, and an
+  // agent step that split the work sent back parts to hand out, not a result.
+  const splitter = (task: Task) => !task.child && tasks.some((other) => other.child && other.stage === task.stage! + 1);
+  const results = tasks.filter((task) => task.status === "done" && task.role !== "orchestrator" && task.runs.at(-1)?.outcome === "done" && !splitter(task)).length;
 
   const previous = tasks.filter((task) => task.stage === plan.stage - 1);
   const pieces = own ? previous : stageTasks;
@@ -267,7 +269,8 @@ function WorkerNode({ node, job, tasks, cluster, act, style }: { node: RaftNode;
         <>
           <div className="holding is-idle">
             <span className="idle-ring" />
-            <span>{last ? `Sent ${last.output?.short ?? "result"}` : "Waiting for work"}</span>
+            {/* Words from a step's answer are quoted, so they read as what it said. */}
+            <span>{last ? (last.output?.quoted ? `Sent “${last.output.short}”` : `Sent ${last.output?.short ?? "result"}`) : "Waiting for work"}</span>
           </div>
           <p className="node-caption">{last ? last.label : "Idle"}</p>
           {last && <Preview task={last} progress={1} />}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiPath } from "../../lib/urls";
+import { titles } from "../Today/sources";
 import type { SourceName } from "../Today/sources";
 
 // The shape of GET /api/cluster/state, from backend/cluster/server.ts.
@@ -11,7 +12,8 @@ export type Preview =
   | { kind: "page"; look: string; pages: Array<{ url: string; lines: string[] }> }
   | { kind: "calendar"; days: string[]; busy: Array<[number, number, number]> };
 export type Found = { marks?: Array<[number, string]>; chips?: string[]; pages?: string[][]; slots?: Array<[number, number, number]> };
-export type StepOutput = { summary: string; short: string; data: unknown; found?: Found };
+// quoted is set by the Assistant when short is the start of what an agent step answered.
+export type StepOutput = { summary: string; short: string; data: unknown; found?: Found; quoted?: boolean };
 export type Task = {
   id: string;
   input: string;
@@ -72,6 +74,14 @@ export function stalled(cluster: ClusterState) {
   return members > 0 && up < needed ? { up, members, needed } : null;
 }
 
+const ordinals = ["", "first", "second", "third", "fourth", "fifth", "sixth", "seventh"];
+
+// What a stalled cluster is waiting for, in words: "a third board", or "2 more boards".
+export function waitingFor({ up, needed }: { up: number; needed: number }) {
+  const missing = needed - up;
+  return missing === 1 && ordinals[needed] ? `a ${ordinals[needed]} board` : `${missing} more ${missing === 1 ? "board" : "boards"}`;
+}
+
 // Today's refreshes, without the Assistant's plans and agent jobs.
 export const refreshes = (jobs: Job[]) => jobs.filter((job) => !job.plan && !job.agent);
 // The newest refresh that finished, for the Last refresh stat.
@@ -91,6 +101,9 @@ export type RaftNode = {
   // Milliseconds until this node would ask for votes, and since it last heard from an orchestrator.
   electionIn?: number;
   quietFor?: number | null;
+  // How a real board reaches the gateway: through the relay on orsat, how long a round trip
+  // takes, and since when it has been connected (or not). Absent for nodes on one machine.
+  link?: { via: string; connected: boolean; since: number | null; rttMs: number | null };
 };
 export type ClusterEvent = { at: number; text: string };
 export type ClusterState = {
@@ -135,6 +148,8 @@ export function useCluster() {
   const offset = useRef(0);
   // Only the newest request's answer is kept, so a slow poll cannot undo a reload.
   const latest = useRef(0);
+  // When this page last saw each node answer the gateway, in the gateway's clock.
+  const [lastSeen, setLastSeen] = useState<Record<string, number>>({});
 
   const load = useCallback(async (signal?: AbortSignal) => {
     const id = ++latest.current;
@@ -145,6 +160,7 @@ export function useCluster() {
       if (!response.ok || !isClusterState(state)) throw new Error("Cluster unavailable");
       offset.current = state.now - Date.now();
       setCluster({ ...state, events: Array.isArray(state.events) ? state.events : [] });
+      setLastSeen((seen) => ({ ...seen, ...Object.fromEntries(state.nodes.filter((node) => node.up).map((node) => [node.id, state.now])) }));
       setFailed(false);
     } catch {
       if (id === latest.current && !signal?.aborted) setFailed(true);
@@ -168,7 +184,7 @@ export function useCluster() {
 
   // Stable, so the clocks that read it are not restarted after every poll.
   const serverNow = useCallback(() => Date.now() + offset.current, []);
-  return { cluster, failed, reload: load, serverNow };
+  return { cluster, failed, reload: load, serverNow, lastSeen };
 }
 
 // The cluster's time, re-read a few times a second so the timeline's blocks and
@@ -203,7 +219,7 @@ export function sourceOf(step: string): SourceName | null {
 // The short name drawn on a timeline block: "Slack", or "Rank".
 export function shortName(step: string): string {
   const source = step.match(/\b(Jira|Slack|GitHub|Outlook|Teams)\b/i);
-  return source ? source[1][0].toUpperCase() + source[1].slice(1).toLowerCase() : step.startsWith("Rank") ? "Rank" : step;
+  return source ? titles[source[1].toLowerCase() as SourceName] : step.startsWith("Rank") ? "Rank" : step;
 }
 
 // A step in words while it runs: "Fetching Slack", "Ranking the list".

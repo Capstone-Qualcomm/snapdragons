@@ -1,7 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { MAX_OBSERVATION, MAX_REPLY } from "./agent.ts";
 import type { Action, AgentContext, LoopDeps, ToolSpec, TurnCommand, TurnRec, Yield } from "./agent.ts";
-import { buildMessages, cut, parseAction, turnSha } from "./agentProtocol.ts";
+import { buildMessages, cut, openApps, parseAction, turnSha } from "./agentProtocol.ts";
+import { TITLES } from "./tools/shared.ts";
 
 // One agent step, turn by turn: ask the model for an action, check it, run it if it is a read,
 // and commit the turn before taking the next one. The step ends on the turn that carries its
@@ -21,7 +22,7 @@ export class Gone extends Error {}
 type Waits = { signal: AbortSignal; backoffMs: number };
 type Step = Waits & { context: AgentContext; deps: LoopDeps; manifest: ToolSpec[] };
 // What a turn did: the parts of its record that depend on the reply, and how the step ends if it ends here.
-type Outcome = Pick<TurnRec, "kind" | "tool" | "ok" | "observation"> & { yield?: Yield };
+type Outcome = Pick<TurnRec, "kind" | "tool" | "apps" | "ok" | "observation"> & { yield?: Yield };
 
 const REFUSAL = "That tool changes something, so propose it instead.";
 const GONE = "This request can no longer use your apps: its access ran out, or the gateway restarted. Ask again.";
@@ -31,6 +32,9 @@ const MAX_REPAIRS = 2;
 // default pace the pauses are 0.25, 0.5 and 1 s, then 2 s each: about a minute in all, so a step
 // outlasts the gateway restarting (it deploys on every merge) instead of ending the job.
 const RETRIES = 32;
+
+// What an apps turn tells the model. The brief it is sent next lists these apps' tools in full.
+const opened = (apps: string[]) => `Open now: ${apps.map((app) => TITLES[app] ?? app).join(", ")}. Their tools are listed in full under "## Tools" in the first message.`;
 
 const backoff = (attempt: number, baseMs: number) => Math.min(baseMs * 2 ** attempt, baseMs * 8);
 const finish = (answer: string): Outcome => ({ kind: "final", yield: { kind: "final", answer } });
@@ -84,7 +88,7 @@ async function use(action: Extract<Action, { type: "tool" }>, step: Step): Promi
   return result.error instanceof Gone ? failed(GONE) : { kind: "tool", tool: action.tool, ok: false, observation: result.error.message };
 }
 
-function yielded(action: Exclude<Action, { type: "tool" }>): Outcome {
+function yielded(action: Exclude<Action, { type: "tool" | "apps" }>): Outcome {
   switch (action.type) {
     case "final":
       return finish(action.answer);
@@ -110,7 +114,7 @@ function ranOut(turns: TurnRec[]): Outcome {
 
 async function outcomeOf(reply: string, step: Step, turns: TurnRec[], lastTurn: boolean, repairs: number): Promise<Outcome> {
   const { manifest, context } = step;
-  const parsed = parseAction(reply, { manifest, child: context.child, toolsAllowed: context.tools, stepsLeft: context.stepsLeft, turnsSpare: context.turnsSpare });
+  const parsed = parseAction(reply, { manifest, child: context.child, toolsAllowed: context.tools, open: openApps(context, turns, manifest), stepsLeft: context.stepsLeft, turnsSpare: context.turnsSpare });
   // The last turn must answer, whatever the reply asked for: the step has no turn left to act on it.
   if (lastTurn && !(parsed.ok && parsed.action.type === "final")) return ranOut(turns);
   if (!parsed.ok) {
@@ -118,7 +122,10 @@ async function outcomeOf(reply: string, step: Step, turns: TurnRec[], lastTurn: 
     const found = soFar(turns);
     return failed(`I could not work out a valid next step: ${parsed.error}${found ? `\n${found}` : ""}`);
   }
-  return parsed.action.type === "tool" ? use(parsed.action, step) : yielded(parsed.action);
+  if (parsed.action.type === "tool") return use(parsed.action, step);
+  // Opening apps is a turn like a read: the step goes on, shown the tools it chose.
+  if (parsed.action.type === "apps") return { kind: "apps", apps: parsed.action.apps, observation: opened(parsed.action.apps) };
+  return yielded(parsed.action);
 }
 
 // Runs a claimed agent step from after its last committed turn until it yields, the queue says it
@@ -143,6 +150,7 @@ export async function runStep(task: ClaimedStep, context: AgentContext, deps: Lo
       worker: task.worker ?? "",
       kind: outcome.kind,
       ...(outcome.tool !== undefined && { tool: outcome.tool }),
+      ...(outcome.apps !== undefined && { apps: outcome.apps }),
       ...(outcome.ok !== undefined && { ok: outcome.ok }),
       reply,
       ...(observation !== undefined && { observation }),
@@ -167,11 +175,11 @@ export async function runStep(task: ClaimedStep, context: AgentContext, deps: Lo
       const startedAt = now();
       const lastTurn = context.turnsLeft - taken <= 1;
       // Each turn taken since the claim is one the job can no longer give a split or a proposal.
-      const step: Step = { ...waits, context: { ...context, turnsSpare: context.turnsSpare - taken }, deps, manifest: listed.value };
-      const messages = buildMessages(step.context, turns, step.manifest, { lastTurn });
+      const step: Step = { ...waits, context: { ...context, turnsSpare: context.turnsSpare - taken }, deps, manifest: listed.value.tools };
+      const messages = buildMessages(step.context, turns, step.manifest, { lastTurn, about: listed.value.about });
       const asked = await patiently(() => deps.model(messages, signal), step);
       const reply = cut("value" in asked ? asked.value : "", MAX_REPLY);
-      const outcome = "error" in asked ? failed(`The model could not be reached: ${asked.error.message}`) : await outcomeOf(asked.value, step, turns, lastTurn, repairs);
+      const outcome = "error" in asked ? failed(`Could not get an answer from the model: ${asked.error.message}`) : await outcomeOf(asked.value, step, turns, lastTurn, repairs);
       if (!(await take(reply, outcome, startedAt)) || outcome.yield) return;
       repairs = outcome.kind === "repair" ? repairs + 1 : 0;
     }

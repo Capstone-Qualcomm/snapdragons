@@ -1,32 +1,32 @@
-/* Tokens. A soft near-white canvas, white cards with a hairline and a whisper
-   of shadow, two text grays, and ember as the one accent, used sparingly.
+/* Tokens. A warm near-white canvas, white cards with a hairline and a whisper
+   of shadow, ink and two softer inks, and ember as the one accent, used sparingly.
    Status colors are muted tints, never bright outlines. Dark follows the
    system and swaps the values, never the names. */
 :root {
   color-scheme: light dark;
-  --canvas: #fafaf9;
+  --canvas: #fafaf8;
   --paper: #ffffff;
   --raised: #ffffff;
-  --wash: #f4f4f2;
-  --hover: #f6f6f4;
-  --ink: #171717;
-  --ink-soft: #6b6b6b;
-  --ink-faint: #a3a3a0;
-  --rule: #ededeb;
-  --rule-strong: #e2e2df;
+  --wash: #f3f2ef;
+  --hover: #f7f6f3;
+  --ink: #1a1714;
+  --ink-soft: #6b655f;
+  --ink-faint: #a39d96;
+  --rule: #ebe9e4;
+  --rule-strong: #dfdcd6;
   --ember: #ff4b14;
   --ember-ink: #d93d0b;
-  --ember-wash: #fff3ee;
+  --ember-wash: #fff2ec;
   --live: #2f8a57;
   --live-wash: #eaf5ee;
   --waiting: #a8680a;
   --waiting-wash: #fbf2df;
   --fail: #c2412d;
   --fail-wash: #fbebe7;
-  --solid: #171717;
+  --solid: #1a1714;
   --on-solid: #ffffff;
-  --shadow: 0 1px 2px rgb(0 0 0 / 4%);
-  --shadow-lift: 0 4px 16px rgb(0 0 0 / 6%), 0 1px 2px rgb(0 0 0 / 4%);
+  --shadow: 0 1px 2px rgb(40 24 10 / 4%);
+  --shadow-lift: 0 4px 16px rgb(40 24 10 / 7%), 0 1px 2px rgb(40 24 10 / 4%);
   --logo-filter: none;
 
   --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
@@ -44,31 +44,33 @@
   --snappy: 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* Dark is the same warm paper at night: ink-brown surfaces, a cream ink, hairlines
+   that are a tint of the ink rather than grey, and the same ember. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --canvas: #0e0f11;
-    --paper: #16171a;
-    --raised: #1c1d21;
-    --wash: #1f2024;
-    --hover: #1b1c20;
-    --ink: #ededed;
-    --ink-soft: #8b8b8b;
-    --ink-faint: #5f6066;
-    --rule: rgb(255 255 255 / 7%);
-    --rule-strong: rgb(255 255 255 / 11%);
-    --ember-ink: #ff6a3d;
-    --ember-wash: rgb(255 75 20 / 12%);
-    --live: #5cc28a;
-    --live-wash: rgb(92 194 138 / 12%);
-    --waiting: #e0a443;
-    --waiting-wash: rgb(224 164 67 / 13%);
-    --fail: #ef7a66;
-    --fail-wash: rgb(239 122 102 / 13%);
-    --solid: #ededed;
-    --on-solid: #16171a;
-    --shadow: 0 1px 2px rgb(0 0 0 / 30%);
-    --shadow-lift: 0 6px 20px rgb(0 0 0 / 40%);
-    --logo-filter: invert(0.9);
+    --canvas: #13110f;
+    --paper: #1b1815;
+    --raised: #221e1a;
+    --wash: #27221e;
+    --hover: #201c19;
+    --ink: #f2ede6;
+    --ink-soft: #a99f94;
+    --ink-faint: #6f665d;
+    --rule: rgb(255 236 214 / 8%);
+    --rule-strong: rgb(255 236 214 / 13%);
+    --ember-ink: #ff7246;
+    --ember-wash: rgb(255 75 20 / 14%);
+    --live: #62c690;
+    --live-wash: rgb(98 198 144 / 13%);
+    --waiting: #e4a94a;
+    --waiting-wash: rgb(228 169 74 / 14%);
+    --fail: #f08069;
+    --fail-wash: rgb(240 128 105 / 14%);
+    --solid: #f2ede6;
+    --on-solid: #1b1815;
+    --shadow: 0 1px 2px rgb(0 0 0 / 35%);
+    --shadow-lift: 0 6px 20px rgb(0 0 0 / 45%);
+    --logo-filter: invert(0.92) sepia(0.15);
   }
 }
 
@@ -104,9 +106,9 @@ a { color: inherit; }
 
 ::selection { background: var(--ember-wash); color: var(--ink); }
 
+/* Reduce Motion tones movement down but never stops it: a pulse or a spinner says
+   something is working, so it keeps running, only slower. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation: none !important;
-    transition: none !important;
-  }
+  .tone-busy::after { animation-duration: 2.6s !important; }
+  .loading-spinner { animation-duration: 1.4s !important; }
 }

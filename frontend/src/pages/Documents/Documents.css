@@ -6,6 +6,7 @@
 
 .documents-search {
   display: flex;
+  margin-bottom: var(--s2);
   min-height: 46px;
   align-items: center;
   gap: var(--s3);
@@ -198,6 +199,44 @@
 }
 
 .documents-state strong { color: var(--ink); }
+
+/* Nothing to list yet: Notion named, what the page is for, and what to do. */
+.documents-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s4);
+  margin-top: var(--s2);
+  padding: var(--s5);
+  border: 1px dashed var(--rule-strong);
+  border-radius: var(--card-radius);
+  background: var(--paper);
+}
+
+.documents-empty-logo {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.documents-empty-logo .logo { width: 26px; height: 26px; }
+
+.documents-empty-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  max-width: 72ch;
+}
+
+.documents-empty-text h2 { flex-basis: 100%; font-size: 16px; font-weight: 600; }
+.documents-empty-text p { flex-basis: 100%; margin-bottom: var(--s2); color: var(--ink-soft); }
+.text-link { color: var(--ember-ink); font-size: 13px; font-weight: 500; text-decoration: none; }
+.text-link:hover { text-decoration: underline; }
 
 @media (max-width: 1050px) {
   .documents-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }

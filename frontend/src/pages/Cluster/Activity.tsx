@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { SourceLogo } from "../../components/ui";
+import { SourceLogo, stamp } from "../../components/ui";
 import { api } from "../../lib/api";
 import { titles } from "../Today/sources";
 import type { SourceName } from "../Today/sources";
@@ -42,9 +42,13 @@ function useSyncEvents() {
   return { events, unreachable };
 }
 
-// What the cluster and the sources did, newest first, in plain sentences.
+// What the cluster and the sources did, newest first, in plain sentences. Each says
+// when: how long ago within the hour, then the day and time, so last week's events
+// cannot pass for today's.
 export function Activity({ events, tasks, offset }: { events: ClusterEvent[]; tasks: Task[]; offset: number }) {
   const { events: syncs, unreachable } = useSyncEvents();
+  // Re-read on every poll of the cluster, so "12 s ago" keeps counting.
+  const now = Date.now();
   const entries: Entry[] = [
     // Cluster times are the gateway's clock; offset turns them into this browser's.
     ...events.map((event, index) => ({ key: `c${index}-${event.at}`, at: event.at - offset, text: describeEvent(event.text, tasks), source: null })),
@@ -71,7 +75,7 @@ export function Activity({ events, tasks, offset }: { events: ClusterEvent[]; ta
         <ol className="activity-rows" aria-label="Activity">
           {entries.map((entry) => (
             <li key={entry.key}>
-              <time className="num" dateTime={new Date(entry.at).toISOString()}>{new Date(entry.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}</time>
+              <time className="num" dateTime={new Date(entry.at).toISOString()} title={new Date(entry.at).toLocaleString()}>{stamp(entry.at, now)}</time>
               {entry.source ? <SourceLogo name={entry.source} /> : <span className="logo logo-cluster" aria-hidden="true" />}
               <span>{entry.source ? `${titles[entry.source]}: ${entry.text}` : entry.text}</span>
             </li>

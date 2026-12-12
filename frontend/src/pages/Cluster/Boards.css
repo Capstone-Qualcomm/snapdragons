@@ -14,12 +14,17 @@
   stroke-width: 1.8;
 }
 
-.boards-table .col-board { width: 110px; }
+.boards-table .col-board { width: 120px; }
 .boards-table .col-status { width: 100px; }
-.boards-table .col-role { width: 150px; }
-.boards-table .col-done-count { width: 90px; }
-.boards-table .col-heartbeat { width: 110px; color: var(--ink-soft); }
-.boards-table .col-task { min-width: 200px; }
+.boards-table .col-role { width: 220px; }
+.boards-table .col-done-count { width: 100px; }
+.boards-table .col-seen { width: 110px; color: var(--ink-soft); }
+.boards-table .col-link { width: 170px; color: var(--ink-soft); white-space: nowrap; }
+.boards-table .col-task { min-width: 220px; }
+.boards-table .link.is-off { color: var(--fail); }
+
+/* The orchestrator's row carries a thin ember edge, so the leader is found at a glance. */
+.board-row.is-orchestrator td:first-child { box-shadow: inset 3px 0 0 var(--ember); }
 
 .board-toggle {
   display: inline-flex;
@@ -84,9 +89,17 @@ td.col-role .crown { margin-right: 6px; vertical-align: -1px; }
 }
 
 .took-over {
-  color: var(--fail);
+  color: var(--ember-ink);
   font-size: 12px;
+  font-weight: 500;
 }
+
+/* A dead board: the step it lost, struck through, and where that step went. */
+.step-lost { display: grid; gap: 2px; }
+.step-lost .step-name { color: var(--ink-faint); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--fail) 60%, transparent); }
+.step-lost .moved { color: var(--ember-ink); font-size: 12px; font-weight: 500; }
+.step-lost.is-held .step-name { color: var(--ink-soft); text-decoration: none; }
+.step-lost.is-held .moved { color: var(--waiting); }
 
 .step-meta {
   margin-left: auto;
@@ -156,11 +169,10 @@ td.col-role .crown { margin-right: 6px; vertical-align: -1px; }
   .boards-table .col-role { grid-area: role; }
   .boards-table .col-task { grid-area: task; }
   .boards-table td.col-done-count { grid-area: done; color: var(--ink-soft); font-size: 12px; }
-  .boards-table td.col-done-count::before { content: "Tasks done: "; }
-  .boards-table td.col-heartbeat { grid-area: beat; font-size: 12px; text-align: right; }
-  .boards-table td.col-heartbeat::before { content: "Heartbeat: "; }
-  .boards-table .board-row.is-dead .col-role,
-  .boards-table .board-row.is-dead .col-task,
+  .boards-table td.col-done-count::before { content: "Steps done: "; }
+  .boards-table td.col-seen { grid-area: beat; font-size: 12px; text-align: right; }
+  .boards-table td.col-seen::before { content: "Last seen: "; }
+  .boards-table td.col-link { grid-column: 1 / -1; font-size: 12px; }
   .boards-table .board-row.is-left .col-role,
   .boards-table .board-row.is-left .col-task { display: none; }
   .boards-table .detail-row { display: block; }

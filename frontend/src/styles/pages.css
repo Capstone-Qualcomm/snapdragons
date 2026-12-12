@@ -11,6 +11,7 @@
 
 .stat {
   display: grid;
+  align-content: start;
   gap: 4px;
   padding: var(--s4) var(--s5);
   border: 1px solid var(--rule);
@@ -20,12 +21,26 @@
 }
 
 .stat-label {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
   color: var(--ink-soft);
   font-size: 13px;
 }
 
+/* Marks a value that is not the person's own, such as sample rows. */
+.stat-tag {
+  padding: 0 6px;
+  border: 1px dashed var(--rule-strong);
+  border-radius: 4px;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
 .stat-value {
-  font-size: 28px;
+  font-size: clamp(22px, 0.8vw + 14px, 28px);
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.2;
@@ -72,6 +87,10 @@
 }
 
 .stats.is-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+@media (max-width: 1240px) {
+  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 
 @media (max-width: 1100px) {
   .stats, .stats.is-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }

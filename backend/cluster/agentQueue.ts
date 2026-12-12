@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { capRefOf, DEFAULT_LIMITS, MAX_ANSWER, MAX_ARGS, MAX_OBSERVATION, MAX_REPLY, MAX_TIME_ZONE, partsPayable } from "./agent.ts";
+import { capRefOf, DEFAULT_LIMITS, MAX_ANSWER, MAX_ARGS, MAX_OBSERVATION, MAX_OUTCOME, MAX_REPLY, MAX_TIME_ZONE, partsPayable } from "./agent.ts";
 import type { ActionCommand, ActionRecord, AgentCommand, AgentContext, DecideCommand, Decision, Limits, PartAnswer, TurnCommand, TurnRec, Yield } from "./agent.ts";
 import type { Json } from "./plan.ts";
 import type { Data, Job, Task } from "./queue.ts";
@@ -17,13 +17,14 @@ const ACTION_TIMEOUT = 120_000;
 // job at the gate for ever, since the deadline does not run while a job waits. After a day the
 // job carries on as if the person had said no, and its next step tells them so.
 const DECISION_TIMEOUT = 24 * 60 * 60_000;
-const MAX_OUTCOME = 2000;
 // A board's word for what it sends is not enough, so a split's parts and a proposal's arguments
 // are held to the sizes the board's own checks allow.
 const MAX_LABEL = 40;
 const MAX_GOAL = 1000;
 const MAX_TOOL_NAME = 64;
-const KINDS: Array<TurnRec["kind"]> = ["tool", "repair", "final", "spawn", "propose"];
+// Far more apps than an agent job can reach.
+const MAX_APPS = 16;
+const KINDS: Array<TurnRec["kind"]> = ["tool", "apps", "repair", "final", "spawn", "propose"];
 
 // What the agent side needs from the queue. data is read on every call, since loading a saved
 // queue replaces it.
@@ -62,13 +63,14 @@ function wellFormedYield(yielded: unknown): boolean {
 
 function wellFormedTurn({ rec, yield: yielded }: TurnCommand): boolean {
   if (!isObject(rec)) return false;
-  const { reply, sha, observation, kind, tool, ok, ms } = rec as Record<string, unknown>;
+  const { reply, sha, observation, kind, tool, apps, ok, ms } = rec as Record<string, unknown>;
   return (
     isString(reply) &&
     isString(sha) &&
     (observation === undefined || isString(observation)) &&
     KINDS.includes(kind as TurnRec["kind"]) &&
     (tool === undefined || (isString(tool) && tool.length <= MAX_TOOL_NAME)) &&
+    (apps === undefined || (isNames(apps) && apps.length <= MAX_APPS && apps.every((app) => app.length <= MAX_TOOL_NAME))) &&
     isFlag(ok) &&
     Number.isFinite(ms) &&
     (yielded === undefined || wellFormedYield(yielded))
@@ -140,7 +142,7 @@ function outcomeOf(record: ActionRecord): string {
 
 // What a step was told about the write it waited on.
 function decisionOf(record: ActionRecord): Decision {
-  return { tool: record.tool, args: record.args, approved: record.status !== "rejected", outcome: outcomeOf(record), ...(record.status === "uncertain" && { unknown: true as const }) };
+  return { tool: record.tool, args: record.args, approved: record.status !== "rejected", outcome: outcomeOf(record), ...(record.status === "uncertain" && { unknown: true as const }), ...(record.status === "failed" && { failed: true as const }) };
 }
 
 export function createAgentQueue({ data, log, workersFor, finishRun, nodesOf }: AgentSeam) {
@@ -284,6 +286,7 @@ export function createAgentQueue({ data, log, workersFor, finishRun, nodesOf }: 
       worker: command.worker,
       kind: rec.kind,
       ...(rec.tool !== undefined && { tool: rec.tool }),
+      ...(rec.apps !== undefined && { apps: [...rec.apps] }),
       ...(rec.ok !== undefined && { ok: rec.ok }),
       reply: cut(rec.reply, MAX_REPLY),
       ...(rec.observation !== undefined && { observation: cut(rec.observation, MAX_OBSERVATION) }),
