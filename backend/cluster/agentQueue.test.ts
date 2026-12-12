@@ -321,6 +321,46 @@ test("a write the person turns down finishes its gate, and the continuation is t
   assert.deepEqual(continuation.agent!.decision, { tool: "jira.update_issue", args: { status: "Done", key: "X-1" }, approved: false, outcome: "The person said no." });
 });
 
+test("a write the app turned down is told to its continuation as failed, and a corrected one waits for the person again", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  q.turn("Q-02", "T-1", 1, { yield: { ...propose, args: { key: "X-1", transitionId: "99" } } });
+  q.decide("A-1", true);
+  q.begin("A-1", "a1");
+  q.end("A-1", "a1", false, "Nothing changed on X-1: Transition id 99 is not valid for this issue.");
+
+  const continuation = q.claim("Q-02");
+  assert.deepEqual(continuation.agent!.decision, { tool: "jira.update_issue", args: { key: "X-1", transitionId: "99" }, approved: true, outcome: "Failed: Nothing changed on X-1: Transition id 99 is not valid for this issue.", failed: true });
+  assert.equal(q.turn("Q-02", "T-3", 1, { yield: { ...propose, args: { key: "X-1", transitionId: "31" } } }), true);
+  // A new proposal with its own gate: nothing runs until the person approves it too.
+  assert.deepEqual([q.action("A-2").status, q.action("A-2").args], ["proposed", { key: "X-1", transitionId: "31" }]);
+  assert.equal(q.action("A-1").status, "failed");
+  assert.equal(q.begin("A-2", "a2"), null);
+  assert.notEqual(q.jobById("J-1")!.agent!.waitingSince, null);
+});
+
+test("a job whose changes keep being turned down stops at its step limit", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  let claimed = { task: { id: "T-1" }, agent: { stepsLeft: 7 } };
+  // The first step and seven proposals' continuations are the eight steps a job may have.
+  for (let n = 1; n <= 7; n++) {
+    assert.equal(q.turn("Q-02", claimed.task.id, 1, { yield: { ...propose, args: { key: "X-1", transitionId: String(n) } } }), true, `proposal ${n}`);
+    q.decide(`A-${n}`, true);
+    q.begin(`A-${n}`, `a${n}`);
+    q.end(`A-${n}`, `a${n}`, false, "Transition is not valid.");
+    const next = q.claim("Q-02");
+    claimed = { task: next.task!, agent: next.agent! };
+  }
+  // The board is told it has no step left, so its prompt no longer offers a proposal; one sent anyway ends the job.
+  assert.equal(claimed.agent.stepsLeft, 0);
+  assert.equal(q.turn("Q-02", claimed.task.id, 1, { yield: { ...propose, args: { key: "X-1", transitionId: "8" } } }), false);
+  assert.equal(q.jobById("J-1")!.agent!.error, "It needed more than 8 steps.");
+  assert.equal(q.queue.state().actions.length, 7);
+});
+
 test("a person who changes their mind after a yes, before the write begins, stops it", () => {
   const q = testQueue();
   q.submit();
@@ -858,6 +898,9 @@ const malformed: Array<[string, Record<string, unknown>]> = [
   ["an observation that is not text", { rec: { observation: 42 } }],
   ["an unknown kind", { rec: { kind: "k".repeat(1_000_000) } }],
   ["a tool name too long", { rec: { tool: "x".repeat(65) } }],
+  ["apps that are not a list of names", { rec: { kind: "apps", apps: "jira" } }],
+  ["an app name too long", { rec: { kind: "apps", apps: ["x".repeat(65)] } }],
+  ["more apps than any job has", { rec: { kind: "apps", apps: Array.from({ length: 17 }, (_, index) => `app${index}`) } }],
   ["ok that is not a flag", { rec: { ok: "yes" } }],
   ["a time that is not a number", { rec: { ms: NaN } }],
 ];
@@ -883,6 +926,15 @@ test("a malformed turn is refused before it changes anything, and so is the same
   q.claim("Q-02");
   q.queue.apply({ type: "turn", at: 0, worker: "Q-02", task: "T-1", n: 1, run: 1, rec: { ...rec(1, 1, "Q-02"), junk: "j".repeat(1_000_000) } });
   assert.deepEqual(Object.keys(q.task("T-1")!.turns![0]).sort(), ["kind", "ms", "n", "observation", "ok", "reply", "run", "sha", "tool", "worker"]);
+});
+
+test("a turn that opens apps keeps which apps it opened, and counts as a turn", () => {
+  const q = testQueue();
+  q.submit();
+  q.claim("Q-02");
+  assert.equal(q.turn("Q-02", "T-1", 1, { rec: { kind: "apps", tool: undefined, ok: undefined, apps: ["slack", "jira"] } }), true);
+  assert.deepEqual(q.task("T-1")!.turns![0].apps, ["slack", "jira"]);
+  assert.equal(q.jobById("J-1")!.agent!.turns, 1);
 });
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -965,11 +1017,11 @@ test("an answer the loop marks failed ends the job as an error on the main line,
   q.claim("Q-02");
   q.turn("Q-02", "T-1", 1, { yield: spawn("a", "b") });
   q.claim("Q-02");
-  q.turn("Q-02", "T-2", 1, { yield: { kind: "final", answer: "The model could not be reached: busy.", failed: true } });
+  q.turn("Q-02", "T-2", 1, { yield: { kind: "final", answer: "Could not get an answer from the model: busy.", failed: true } });
   q.claim("Q-02");
   q.turn("Q-02", "T-3", 1, { yield: final("B found it.") });
   const merge = q.claim("Q-02");
-  assert.deepEqual(merge.agent!.children!.map((child) => child.answer), ["Could not finish: The model could not be reached: busy.", "B found it."]);
+  assert.deepEqual(merge.agent!.children!.map((child) => child.answer), ["Could not finish: Could not get an answer from the model: busy.", "B found it."]);
 
   const secret = "The tool slack.thread could not be reached: secret words";
   q.turn("Q-02", "T-4", 1, { yield: { kind: "final", answer: secret, failed: true } });

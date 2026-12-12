@@ -127,18 +127,21 @@ export function Dispatch({ tasks }: { tasks: Task[] }) {
   return (
     <ol className="dispatch" aria-label="Pieces">
       {tasks.map((task, index) => {
-        const holder = task.status === "claimed" ? task.worker : task.status === "done" ? task.runs.at(-1)?.worker : task.assignee;
+        // A gate is the person's to decide, so no board holds it.
+        const holder = task.kind === "gate" ? null : task.status === "claimed" ? task.worker : task.status === "done" ? task.runs.at(-1)?.worker : task.assignee;
         return (
           <li key={task.id} className={`is-${task.status}${task.lostBy.length && task.status !== "done" ? " is-moved" : ""}`} style={{ animationDelay: `${index * 90}ms` } as CSSProperties} title={task.input}>
             <Icon name={task.icon ?? "doc"} size={12} />
             <span className="dispatch-label">{task.label}</span>
-            <span className="dispatch-to">{holder ? `→ ${boardName(holder).replace("Board ", "B")}` : "waiting"}</span>
+            <span className="dispatch-to">{holder ? `→ ${boardName(holder).replace("Board ", "B")}` : ""}</span>
             {task.status === "done" ? (
               <span className="dispatch-back">✓ {task.output?.short}</span>
             ) : task.status === "claimed" ? (
               <span className="dispatch-bar"><i style={{ width: `${task.progress * 100}%` }} /></span>
             ) : task.lostBy.length ? (
               <span className="dispatch-lost">↺ from {boardName(task.lostBy.at(-1)!).replace("Board ", "B")}</span>
+            ) : task.kind === "gate" ? (
+              <span className="dispatch-you">waiting for you</span>
             ) : (
               <span className="dispatch-wait">queued</span>
             )}

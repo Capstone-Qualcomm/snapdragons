@@ -191,6 +191,33 @@ describe("Assistant: ask", () => {
     expect(posts).toEqual(["/api/assistant/run"]);
   });
 
+  it("says it is deciding how to handle a typed request while the router answers", async () => {
+    let route = () => {};
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = String(url);
+      if (init?.method === "POST") {
+        if (path.endsWith("/api/assistant/route")) {
+          await new Promise<void>((resolve) => (route = resolve));
+          return Response.json({ destination: "agent" });
+        }
+        return new Promise<Response>(() => {});
+      }
+      if (path.endsWith("/api/assistant/scenarios")) return Response.json({ scenarios });
+      const source = path.match(/\/api\/(jira|slack|github)\/connection$/)?.[1];
+      if (source) return Response.json({ [source]: { configured: false, connected: false, enabled: false } });
+      return Response.json(cluster({ jobs: [], tasks: [] }));
+    }));
+    window.history.replaceState({}, "", "/assistant");
+    render(<App />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Job" }), { target: { value: "What is waiting on me?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    expect(await screen.findByText("Deciding how to handle this…")).toBeTruthy();
+    // Once it is an agent job, the line goes while the job starts.
+    await act(async () => route());
+    expect(screen.queryByText("Deciding how to handle this…")).toBeNull();
+    expect(screen.getByRole("button", { name: "Working" })).toBeTruthy();
+  });
+
   it("guards Run before a deferred view transition callback executes", async () => {
     const calls: string[] = [];
     const transitions: Array<() => void> = [];
@@ -418,6 +445,9 @@ describe("Assistant: report", () => {
     expect(screen.getByRole("cell", { name: "Mon Oct 26, 1:30 PM–2:15 PM" })).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Prep briefs" }));
     expect(screen.getByText("Know the product: Pathfinder.")).toBeTruthy();
+    // A demo job's breakdown stays closed, and it read no apps.
+    expect(screen.getByRole("button", { name: "See how the boards split it" }).getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector(".report-read")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Run another job" }));
     expect(screen.getByRole("heading", { name: "What should I take care of?" })).toBeTruthy();
   });
@@ -511,7 +541,8 @@ describe("Assistant: agent jobs", () => {
     const board2 = within(stage).getByRole("group", { name: "Board 2" });
     expect(within(board2).getByText("Work it out")).toBeTruthy();
     expect(within(board2).getByText("Taking turns · 1/12")).toBeTruthy();
-    expect(screen.getByText(`“${PROMPT}”`)).toBeTruthy();
+    // The prompt is the title, shown once, never cut off mid-word.
+    expect(document.querySelector(".run-summary")?.textContent).toBe(PROMPT);
   });
 
   it("draws an agent job from the cluster state alone, when its detail cannot be read", async () => {
@@ -520,6 +551,7 @@ describe("Assistant: agent jobs", () => {
     open();
     await screen.findByRole("region", { name: "Cluster" });
     await waitFor(() => expect(narration()).toBe("Board 2 on work it out"));
+    expect(screen.getByRole("button", { name: "Simulate a failure" })).toBeTruthy();
     expect(detailGets()).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: /Show turns/ })).toBeNull();
   });
@@ -547,6 +579,25 @@ describe("Assistant: agent jobs", () => {
     expect(await screen.findByText("Thought 2")).toBeTruthy();
     expect(screen.getByText("Read your open Jira issues")).toBeTruthy();
     expect(screen.getByText("Failed")).toBeTruthy();
+  });
+
+  it("names each app's searches and reads in words in the turn list", async () => {
+    const tools = ["jira.search", "github.item", "slack.thread", "slack.history", "outlook.recent", "teams.chat", "notion.rows", "notion.api"];
+    state = agentCluster([agentJob({ turns: tools.length })], [agentStep("T-1", { turnCount: tools.length })]);
+    detail = { job: agentJob({ turns: tools.length }), steps: [agentStep("T-1", { turns: tools.map((tool, index) => turn(index + 1, { tool })) })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: `Show turns (${tools.length})` }));
+    const rows = within(screen.getByRole("list", { name: "Turns of Work it out" })).getAllByRole("button");
+    expect(rows.map((row) => row.querySelector(".turn-did")?.textContent)).toEqual([
+      "Search Jira",
+      "Read a GitHub issue or pull request",
+      "Read a Slack thread",
+      "Read a Slack conversation",
+      "Read the newest mail in an Outlook folder",
+      "Read a Teams chat",
+      "Read a Notion database",
+      "Read something else in Notion",
+    ]);
   });
 
   it("keeps the turns on screen when reading them again fails", async () => {
@@ -579,6 +630,55 @@ describe("Assistant: agent jobs", () => {
     expect(["Board 2", "Board 3", "Board 4"].map((name) => within(within(stage).getByRole("group", { name })).getByText(/^(Jira|GitHub|Slack)$/).textContent)).toEqual(["Jira", "GitHub", "Slack"]);
   });
 
+  it("says what a finished part found in a few words, and counts only results the boards sent back", async () => {
+    const part = (id: string, board: string, label: string, fields: Record<string, unknown> = {}) => agentStep(id, { child: true, label, input: label, worker: board, assignee: board, budget: 4, runs: [run(board, { start: now - 9000 })], ...fields });
+    const tasks = [
+      agentStep("T-1", { status: "done", runs: [run("Q-03", { start: now - 15_000, end: now - 10_000, to: 1, outcome: "done" })] }),
+      part("T-2", "Q-02", "Jira", { status: "done", turnCount: 2, runs: [run("Q-02", { start: now - 9000, end: now - 4000, to: 1, outcome: "done" })] }),
+      part("T-3", "Q-03", "GitHub"),
+      part("T-4", "Q-04", "Slack"),
+    ];
+    state = agentCluster([agentJob({ steps: 4 })], tasks);
+    detail = { job: agentJob({ steps: 4 }), steps: [...tasks.slice(0, 1), { ...tasks[1], answer: "Three of your **open** Jira issues are blocked: 1. APP-101 waits on OPS-88." }, ...tasks.slice(2)], actions: [] };
+    open();
+    const stage = await screen.findByRole("region", { name: "Cluster" });
+    const orchestrator = within(stage).getByLabelText("Orchestrator");
+    expect(orchestrator.textContent).toContain("Split into 3 · 1 back");
+    // The step that split the work is not a result; the Jira part is.
+    expect(orchestrator.querySelector(".results-count")?.textContent).toBe("1 result collected");
+    await waitFor(() => expect(within(within(stage).getByRole("group", { name: "Board 2" })).getByText("Sent “Three of your open Jira issues…”")).toBeTruthy());
+    expect(within(within(orchestrator).getByRole("list", { name: "Pieces" })).getByText("✓ Three of your open Jira issues…")).toBeTruthy();
+    const log = within(screen.getByRole("list", { name: "Log" }));
+    expect(log.getByText("Board 3 sent back “3 parts”")).toBeTruthy();
+    expect(log.getByText("Board 2 sent back “Three of your open Jira issues…”")).toBeTruthy();
+  });
+
+  it("quotes a board's result only when it is words from an answer", async () => {
+    state = agentCluster([agentJob({ turns: 2, steps: 3 })], [
+      agentStep("T-1", { status: "done", runs: [run("Q-02", { start: now - 9000, end: now - 2000, to: 1, outcome: "done" })] }),
+      agentStep("T-2", { kind: "gate", label: "Approval", status: "done", worker: null, assignee: null, runs: [], turnCount: undefined, budget: undefined }),
+      agentStep("T-3", { label: "Continue", worker: "Q-03", assignee: "Q-03", after: ["T-2"], turnCount: 0, runs: [run("Q-03", { start: now - 500 })] }),
+    ]);
+    open();
+    const stage = await screen.findByRole("region", { name: "Cluster" });
+    // Without the job's detail there is no answer to quote, only how many turns it took.
+    expect(within(within(stage).getByRole("group", { name: "Board 2" })).getByText("Sent 1 turn")).toBeTruthy();
+  });
+
+  it.each([["done", "approved"], ["rejected", "rejected"]])("says an approval whose change is %s was %s", async (status, word) => {
+    const done = (id: string, fields: Record<string, unknown> = {}) => agentStep(id, { status: "done", runs: [run("Q-02", { start: now - 9000, end: now - 2000, to: 1, outcome: "done" })], ...fields });
+    const gate = agentStep("T-2", { kind: "gate", label: "Approval", status: "done", worker: null, assignee: null, runs: [], turnCount: undefined, budget: undefined });
+    const steps = [done("T-1"), gate, done("T-3", { label: "Continue", after: ["T-2"] })];
+    const finished = agentJob({ result: "Done. Nothing else changed.\n\nThat is all.", turns: 2 }, { doneAt: now - 1000, nodes: 1 });
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    detail = { job: finished, steps, actions: [proposal({ status })] };
+    open();
+    await screen.findByRole("region", { name: "Cluster" });
+    state = agentCluster([finished], steps);
+    const row = (await screen.findByText("Approval", { selector: ".breakdown li span" })).parentElement!;
+    await waitFor(() => expect(row.querySelector(".breakdown-result")?.textContent).toBe(word));
+  });
+
   it("says when another board took a step over from one that died", async () => {
     state = agentCluster([agentJob({ turns: 3 })], [agentStep("T-1", {
       lostBy: ["Q-04"],
@@ -591,18 +691,69 @@ describe("Assistant: agent jobs", () => {
     expect(within(screen.getByRole("list", { name: "Log" })).getByText("Orchestrator gave Board 4's “Work it out” to Board 2")).toBeTruthy();
   });
 
+  it("shows which board took each turn, and where another board took the step over", async () => {
+    const lost = { lostBy: ["Q-04"], turnCount: 3, runs: [run("Q-04", { start: now - 9000, end: now - 6000, outcome: "lost" }), run("Q-02", { start: now - 5000 })] };
+    state = agentCluster([agentJob({ turns: 3 })], [agentStep("T-1", lost)]);
+    detail = { job: agentJob({ turns: 3 }), steps: [agentStep("T-1", { ...lost, turns: [turn(1, { worker: "Q-04" }), turn(2, { run: 2 }), turn(3, { run: 2 })] })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Show turns (3)" }));
+    const rows = [...within(screen.getByRole("list", { name: "Turns of Work it out" })).getAllByRole("button")];
+    expect(rows.map((row) => row.querySelector(".turn-board")?.textContent)).toEqual(["Board 4", "Board 2 took over", "Board 2"]);
+    expect(rows.map((row) => row.querySelector(".turn-board")?.classList.contains("is-takeover"))).toEqual([false, true, true]);
+  });
+
+  it("does not say a board took over a step it picked up again itself", async () => {
+    const again = { turnCount: 3, runs: [run("Q-02", { start: now - 9000, end: now - 6000, outcome: "lost" }), run("Q-02", { start: now - 5000 })] };
+    state = agentCluster([agentJob({ turns: 3 })], [agentStep("T-1", again)]);
+    detail = { job: agentJob({ turns: 3 }), steps: [agentStep("T-1", { ...again, turns: [turn(1), turn(2, { run: 2 }), turn(3, { run: 2 })] })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Show turns (3)" }));
+    const rows = [...within(screen.getByRole("list", { name: "Turns of Work it out" })).getAllByRole("button")];
+    expect(rows.map((row) => row.querySelector(".turn-board")?.textContent)).toEqual(["Board 2", "Board 2", "Board 2"]);
+    expect(rows.map((row) => row.querySelector(".turn-board")?.classList.contains("is-takeover"))).toEqual([false, false, false]);
+  });
+
+  it("says a board took over when the board before it died before taking a turn", async () => {
+    const lost = { lostBy: ["Q-04"], turnCount: 2, runs: [run("Q-04", { start: now - 9000, end: now - 6000, outcome: "lost" }), run("Q-02", { start: now - 5000 })] };
+    state = agentCluster([agentJob({ turns: 2 })], [agentStep("T-1", lost)]);
+    detail = { job: agentJob({ turns: 2 }), steps: [agentStep("T-1", { ...lost, turns: [turn(1, { run: 2 }), turn(2, { run: 2 })] })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Show turns (2)" }));
+    const rows = [...within(screen.getByRole("list", { name: "Turns of Work it out" })).getAllByRole("button")];
+    expect(rows.map((row) => row.querySelector(".turn-board")?.textContent)).toEqual(["Board 2 took over", "Board 2"]);
+    expect(rows.map((row) => row.querySelector(".turn-board")?.classList.contains("is-takeover"))).toEqual([true, true]);
+  });
+
+  it("goes by the earlier turns' boards when the step's runs do not reach back that far", async () => {
+    const old = { turnCount: 3, runs: [] };
+    state = agentCluster([agentJob({ turns: 3 })], [agentStep("T-1", old)]);
+    detail = { job: agentJob({ turns: 3 }), steps: [agentStep("T-1", { ...old, turns: [turn(1, { worker: "Q-04" }), turn(2, { run: 2 }), turn(3, { run: 2 })] })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Show turns (3)" }));
+    const rows = [...within(screen.getByRole("list", { name: "Turns of Work it out" })).getAllByRole("button")];
+    expect(rows.map((row) => row.querySelector(".turn-board")?.textContent)).toEqual(["Board 4", "Board 2 took over", "Board 2"]);
+    expect(rows.map((row) => row.querySelector(".turn-board")?.classList.contains("is-takeover"))).toEqual([false, true, true]);
+  });
+
   it("shows every argument of a proposal as text, and approves it exactly once", async () => {
     state = waitingState();
     detail = waitingDetail();
     open();
-    const card = await screen.findByRole("region", { name: "Comment on a GitHub issue" });
+    const card = await screen.findByRole("region", { name: "Comment on a GitHub issue or pull request" });
     expect(within(card).getByText("Why: Maya asked for an update on the bug.")).toBeTruthy();
     const values = [...within(card).getByLabelText("What will be sent").querySelectorAll("dd")].map((dd) => dd.textContent);
     expect(values).toEqual(["team/app", "15", COMMENT]);
+    expect([...within(card).getByLabelText("What will be sent").querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["Repository, or the issue or pull request's link", "Issue or pull request number", "Comment"]);
     expect(document.querySelector("script")).toBeNull();
     expect(narration()).toBe("Waiting for your approval");
     expect(screen.getByRole("list", { name: "Plan" }).querySelector("[aria-current=step]")?.textContent).toBe("Approve");
     expect(screen.getByRole("button", { name: "Waiting for you" })).toBeTruthy();
+    // The orchestrator's sketch and the log say the person has it, and no board failure is offered.
+    const gateRow = within(within(screen.getByLabelText("Orchestrator")).getByRole("list", { name: "Pieces" })).getByText("Approval").parentElement!;
+    expect(gateRow.querySelector(".dispatch-to")?.textContent).toBe("");
+    expect(within(gateRow).getByText("waiting for you")).toBeTruthy();
+    expect(within(screen.getByRole("list", { name: "Log" })).getByText("Orchestrator asked for your approval")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Simulate a failure" })).toBeNull();
 
     let answer!: (response: Response) => void;
     post = () => new Promise((resolve) => { answer = resolve; });
@@ -620,6 +771,54 @@ describe("Assistant: agent jobs", () => {
     expect(await within(card).findByText("Done: Commented on team/app#15.")).toBeTruthy();
     expect(within(card).queryByRole("button", { name: "Approve" })).toBeNull();
     expect(decisions()).toHaveLength(1);
+  });
+
+  // One change for each app: every argument labelled in words, a list one item per line, and a yes,
+  // a no, a choice or an empty list as what it means there.
+  it.each([
+    ["jira.update_issue", "Change a Jira issue", { key: "https://acme.atlassian.net/browse/APP-12", priority: "High", labels: [], dueDate: "2026-12-18" },
+      ["Jira issue", "Priority", "Labels, replacing the old ones", "Due date"], ["https://acme.atlassian.net/browse/APP-12", "High", "None: all will be removed", "2026-12-18"]],
+    ["github.create_issue", "Create a GitHub issue", { repository: "team/app", title: "Login fails on Safari", labels: ["bug", "safari"], assignees: ["octocat"] },
+      ["Repository", "Title", "Labels", "Assign to (GitHub logins)"], ["team/app", "Login fails on Safari", "bug\nsafari", "octocat"]],
+    ["slack.send", "Send a Slack message", { id: "https://acme.slack.com/archives/C0123ABC/p1712345678000100", text: "On it.", thread: true },
+      ["Where to post (a Slack conversation or message, by id or link)", "Message", "Posted"], ["https://acme.slack.com/archives/C0123ABC/p1712345678000100", "On it.", "As a reply in the thread"]],
+    ["outlook.mark", "Mark an email read, unread or flagged", { id: "AAMkAD=", read: false, flagged: true },
+      ["Email (id or link)", "Read or unread", "Flag"], ["AAMkAD=", "Mark as unread", "Flag for follow-up"]],
+    ["teams.send", "Send a Teams message", { chat: "19:abc@thread.v2", text: "Running late." },
+      ["Teams chat (id or link)", "Message"], ["19:abc@thread.v2", "Running late."]],
+    ["notion.create_page", "Create a Notion page", { parent: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", parentKind: "database", title: "Ship v2" },
+      ["Notion page or database it goes in (id or link)", "Under a", "Title"], ["0f1e2d3c4b5a69788796a5b4c3d2e1f0", "Database, as a new row", "Ship v2"]],
+  ])("shows every argument of %s in words", async (tool, title, args, labels, values) => {
+    state = waitingState();
+    detail = waitingDetail(proposal({ tool, args }));
+    open();
+    const card = await screen.findByRole("region", { name: title });
+    const fields = within(card).getByLabelText("What will be sent");
+    expect([...fields.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(labels);
+    expect([...fields.querySelectorAll("dd")].map((dd) => dd.textContent)).toEqual(values);
+  });
+
+  it("says what a Jira change removes rather than showing null", async () => {
+    state = waitingState();
+    detail = waitingDetail(proposal({ tool: "jira.update_issue", args: { key: "APP-12", assignee: null, dueDate: null, storyPointEstimate: null } }));
+    open();
+    const card = await screen.findByRole("region", { name: "Change a Jira issue" });
+    const fields = within(card).getByLabelText("What will be sent");
+    expect([...fields.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["Jira issue", "Assign to (Jira account id)", "Due date", "Story points"]);
+    expect([...fields.querySelectorAll("dd")].map((dd) => dd.textContent)).toEqual(["APP-12", "Nobody: it will be unassigned", "The due date will be removed", "The estimate will be removed"]);
+    expect(within(card).queryByText("null")).toBeNull();
+  });
+
+  it.each([
+    ["jira.update_issue", "Change a Jira issue", { key: "APP-12", description: "" }, "The description will be removed"],
+    ["github.update_issue", "Change a GitHub issue or pull request", { repository: "https://github.com/team/app/issues/15", body: "" }, "The description will be removed"],
+  ])("says what emptying text in %s removes rather than showing nothing", async (tool, title, args, words) => {
+    state = waitingState();
+    detail = waitingDetail(proposal({ tool, args }));
+    open();
+    const card = await screen.findByRole("region", { name: title });
+    const fields = within(card).getByLabelText("What will be sent");
+    expect([...fields.querySelectorAll("dd")].map((dd) => dd.textContent)[1]).toBe(words);
   });
 
   it("rejects a proposal", async () => {
@@ -672,7 +871,7 @@ describe("Assistant: agent jobs", () => {
     // The job was started from another tab, and now waits for this person.
     state = waitingState();
     detail = waitingDetail();
-    const card = await screen.findByRole("region", { name: "Comment on a GitHub issue" });
+    const card = await screen.findByRole("region", { name: "Comment on a GitHub issue or pull request" });
     expect(within(card).getByRole("button", { name: "Approve" })).toBeTruthy();
     expect(within(screen.getByLabelText("Boards")).getByText("4 of 4")).toBeTruthy();
     expect(narration()).toBe("Waiting for your approval");
@@ -695,7 +894,7 @@ describe("Assistant: agent jobs", () => {
       detail = waitingDetail();
       await act(() => vi.advanceTimersByTimeAsync(2000));
       expect(detailGets()).toBe(2);
-      expect(within(screen.getByRole("region", { name: "Comment on a GitHub issue" })).getByRole("button", { name: "Approve" })).toBeTruthy();
+      expect(within(screen.getByRole("region", { name: "Comment on a GitHub issue or pull request" })).getByRole("button", { name: "Approve" })).toBeTruthy();
 
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(detailGets()).toBe(2);
@@ -722,10 +921,10 @@ describe("Assistant: agent jobs", () => {
     state = waitingState();
     detail = waitingDetail();
     open();
-    await screen.findByRole("region", { name: "Comment on a GitHub issue" });
+    await screen.findByRole("region", { name: "Comment on a GitHub issue or pull request" });
     cleanup();
     open();
-    expect(await screen.findByRole("region", { name: "Comment on a GitHub issue" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "Comment on a GitHub issue or pull request" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
   });
 
@@ -740,35 +939,81 @@ describe("Assistant: agent jobs", () => {
   });
 
   it("reports a finished job's answer as text, what each part found, the changes made, and the turns behind it", async () => {
-    const result = "Two things block you.\nBoth are reviews.\n\n- APP-12 waits on <b>Sam</b>\n- PR #15 needs a second approval";
+    const result = "Two things block you.\nBoth are reviews.\n\n**Reviews** owed, 2 * 1 of them **today\n- APP-12 waits on <b>Sam</b>\n- PR #15 needs a **second** approval";
     const done = (id: string, fields: Record<string, unknown> = {}) => agentStep(id, { status: "done", runs: [run("Q-02", { start: now - 9000, end: now - 2000, to: 1, outcome: "done" })], ...fields });
     const finished = agentJob({ result, turns: 3 }, { doneAt: now - 1000, nodes: 2 });
     // Followed while it runs, as a finished job is only shown to the page that followed it.
     state = agentCluster([agentJob()], [agentStep("T-1")]);
     detail = {
       job: finished,
-      steps: [done("T-1", { turns: [turn(1, { kind: "spawn", tool: undefined, ok: undefined, observation: undefined })] }), done("T-2", { child: true, label: "Jira", goal: "Find what blocks you in Jira", answer: "APP-12 waits on Sam.", turns: [turn(1), turn(2)] })],
+      // It read Jira, tried GitHub and failed, then a part read Slack.
+      steps: [done("T-1", { turns: [turn(1, { tool: "jira.my_issues" }), turn(2, { tool: "github.my_issues", ok: false }), turn(3, { kind: "spawn", tool: undefined, ok: undefined, observation: undefined })] }), done("T-2", { child: true, label: "Jira", goal: "Find what blocks you in Jira", answer: "APP-12 waits on Sam.", turns: [turn(1), turn(2)] })],
       actions: [proposal({ status: "done", outcome: "Commented on team/app#15." })],
     };
     open();
     await screen.findByRole("region", { name: "Cluster" });
-    state = agentCluster([finished], [done("T-1", { turnCount: 1 }), done("T-2", { child: true, label: "Jira", turnCount: 2 })]);
+    state = agentCluster([finished], [done("T-1", { turnCount: 3 }), done("T-2", { child: true, label: "Jira", turnCount: 2 })]);
     expect(await screen.findByText("Two things block you.")).toBeTruthy();
     const answer = screen.getByRole("tabpanel");
     expect(within(answer).getByText("Two things block you.\nBoth are reviews.", { normalizer: (text) => text })).toBeTruthy();
     expect(within(answer).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["APP-12 waits on <b>Sam</b>", "PR #15 needs a second approval"]);
     expect(answer.querySelector("b")).toBeNull();
+    // Starred words are bold; a lone pair of stars stays as written.
+    expect([...answer.querySelectorAll("strong")].map((bold) => bold.textContent)).toEqual(["Reviews", "second"]);
+    expect(within(answer).getByText(/owed, 2 \* 1 of them \*\*today$/).tagName).toBe("P");
     expect(within(screen.getByRole("list", { name: "Summary" })).getByText("changes made").previousElementSibling?.textContent).toBe("1");
+    await waitFor(() => expect(document.querySelector(".report-read")?.textContent).toBe("Read Jira and Slack"));
     await waitFor(() => expect(screen.getByRole("tab", { name: "What each part found" })).toBeTruthy());
     fireEvent.click(screen.getByRole("tab", { name: "What each part found" }));
     expect(screen.getByText("APP-12 waits on Sam.")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Changes" }));
-    expect(screen.getByText("Comment on a GitHub issue: Done: Commented on team/app#15.")).toBeTruthy();
+    // The change says what the comment said, as text.
+    expect(within(screen.getByRole("tabpanel")).getByRole("listitem").textContent).toBe(`Comment on a GitHub issue or pull request: Done: Commented on team/app#15. Comment: “${COMMENT}”`);
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "See how the boards split it" }));
+    // Which board did what is open from the start.
+    expect(screen.getByRole("button", { name: "See how the boards split it" }).getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "2 turns" }));
     expect(within(screen.getByRole("list", { name: "Turns of Jira" })).getByText("Thought 2")).toBeTruthy();
+  });
+
+  it("lists a new email under Changes with its subject and what it said", async () => {
+    const steps = [agentStep("T-1", { status: "done", runs: [run("Q-02", { start: now - 9000, end: now - 2000, to: 1, outcome: "done" })] })];
+    const finished = agentJob({ result: "Sent Lee the date.", turns: 2 }, { doneAt: now - 1000, nodes: 1 });
+    const email = { to: ["lee@example.com"], cc: [], subject: "Demo date", body: "Thursday at 2." };
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    detail = { job: finished, steps, actions: [proposal({ tool: "outlook.send", args: email, status: "done", outcome: "Sent the email \"Demo date\" to lee@example.com." })] };
+    open();
+    await screen.findByRole("region", { name: "Cluster" });
+    state = agentCluster([finished], steps);
+    fireEvent.click(await screen.findByRole("tab", { name: "Changes" }));
+    expect(within(screen.getByRole("tabpanel")).getByRole("listitem").textContent).toBe("Send a new email: Done: Sent the email \"Demo date\" to lee@example.com. Subject: “Demo date” Message: “Thursday at 2.”");
+  });
+
+  it("leads with more than a bare \"Done.\", and says 1 board, not 1 boards", async () => {
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    open();
+    await screen.findByRole("region", { name: "Cluster" });
+    const result = "Done. I posted your comment on team/app#15.\n\nNothing else changed.";
+    state = agentCluster([agentJob({ result }, { doneAt: now - 1000, nodes: 1 })], [agentStep("T-1", { status: "done", runs: [run("Q-02", { end: now - 1000, to: 1, outcome: "done" })] })]);
+    expect((await screen.findByText("Done. I posted your comment on team/app#15.", { selector: ".headline" })).textContent).toBe("Done. I posted your comment on team/app#15.");
+    expect(within(screen.getByRole("list", { name: "Summary" })).getByText("on 1 board")).toBeTruthy();
+  });
+
+  it.each([
+    ["a heading in bold", "**1. Blocked Jira issues (3)**\n- APP-101 waits on OPS-88.", null],
+    ["a heading ending in a colon", "Needs your reply:\n- Ana asks for a date.", null],
+    ["a single line, already shown below", "Done. I commented on team/app#15 with your words.", null],
+    ["a numbered first line in stars", "**1.** Two things block you. Both are reviews.\n\nMore below.", "Two things block you."],
+    ["a bullet with a bold word", "- **APP-12** waits on Sam, and nothing else moves today.\n- PR #15 waits too.", "APP-12 waits on Sam, and nothing else moves today."],
+    ["a sentence starting and ending in bold", "**APP-12** is blocked by **OPS-88**\n\nNothing else blocks it.", "APP-12 is blocked by OPS-88"],
+  ])("leads an answer that opens with %s with a plain headline, or none", async (_, result, headline) => {
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    open();
+    await screen.findByRole("region", { name: "Cluster" });
+    state = agentCluster([agentJob({ result }, { doneAt: now - 1000, nodes: 1 })], [agentStep("T-1", { status: "done", runs: [run("Q-02", { end: now - 1000, to: 1, outcome: "done" })] })]);
+    await screen.findByRole("tabpanel");
+    expect(document.querySelector(".headline")?.textContent ?? null).toBe(headline);
   });
 
   it("says why a job stopped before answering", async () => {
@@ -807,6 +1052,18 @@ describe("Assistant: agent jobs", () => {
     fireEvent.click(row);
     expect(screen.getByText("Why it could not be used")).toBeTruthy();
     expect(screen.getByText("Your reply was not JSON.")).toBeTruthy();
+  });
+
+  it("says which apps a turn opened, by the names the person knows", async () => {
+    state = agentCluster([agentJob()], [agentStep("T-1")]);
+    const opened = (n: number, apps: string[]) => turn(n, { kind: "apps", tool: undefined, ok: undefined, apps, reply: reply("I need these apps."), observation: "Open now." });
+    detail = { job: agentJob({ turns: 3 }), steps: [agentStep("T-1", { turns: [opened(1, ["jira"]), opened(2, ["jira", "outlook"]), opened(3, ["github", "slack", "notion"])] })], actions: [] };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Show turns (3)" }));
+    expect(screen.getByRole("button", { name: /^Turn1Opened JiraI need these apps\./ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Turn2Opened Jira and OutlookI need/ })).toBeTruthy();
+    const three = screen.getByRole("button", { name: /^Turn3Opened GitHub, Slack and NotionI need/ });
+    expect(within(three).queryByText("OK")).toBeNull();
   });
 
   // The link to Connections comes from the gateway's code, never from how its sentence is worded.
