@@ -175,6 +175,18 @@ describe("Cluster boards", () => {
     expect(document.querySelectorAll(".handoff")).toHaveLength(1);
   });
 
+  it("counts a step as moved only when another board took it, not while it waits in the queue or when the same board takes it back", async () => {
+    const stat = () => within(screen.getByRole("list", { name: "Summary" })).getByText("Steps moved").parentElement!;
+    const queued = task("T-6", "Fetch Jira tickets", { status: "queued", lostBy: ["Q-03"], progress: 0.2, runs: [run("Q-03", { end: now - 9000, to: 0.2, outcome: "lost" })] });
+    const again = task("T-7", "Fetch mail", { status: "claimed", worker: "Q-01", lostBy: ["Q-01"], progress: 0.5, runs: [run("Q-01", { end: now - 8000, to: 0.3, outcome: "lost" }), run("Q-01", { start: now - 4000, from: 0.3, to: 0.5 })] });
+    const moved = task("T-5", "Fetch Slack messages", { status: "claimed", worker: "Q-03", lostBy: ["Q-01"], progress: 0.7, runs: [run("Q-01", { end: now - 20_000, to: 0.4, outcome: "lost" }), run("Q-03", { start: now - 15_000, from: 0.4, to: 0.7 })] });
+    mockCluster(cluster({ tasks: [queued, again, moved], nodes: [node("Q-01"), node("Q-02", { role: "orchestrator" }), node("Q-03")] }));
+    renderCluster();
+    await boardsLoaded();
+    expect(stat().querySelector(".stat-value")?.textContent).toBe("1");
+    expect(within(stat()).getByText("Last: Board 1 → Board 3")).toBeTruthy();
+  });
+
   it("says a dead board still holds its step until an orchestrator takes it back, and does not repeat a step it lost in an earlier outage", async () => {
     const held = task("T-6", "Fetch Slack messages", { status: "claimed", worker: "Q-01", progress: 0.4, runs: [run("Q-01", { start: now - 9000, heardAt: now - 5000, to: 0.4 })] });
     const older = task("T-2", "Fetch Jira tickets", { status: "done", lostBy: ["Q-01"], progress: 1, runs: [run("Q-01", { start: now - 600_000, end: now - 590_000, to: 0.2, outcome: "lost" }), run("Q-02", { start: now - 588_000, end: now - 580_000, from: 0.2, to: 1, outcome: "done" })] });
@@ -487,8 +499,9 @@ describe("Cluster activity", () => {
   it("says how long ago within the hour, and the day for anything older", async () => {
     const at = Date.now();
     const today = new Date(at);
-    // Late morning today, so "earlier today" is still today wherever the test runs.
-    const earlier = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 30).getTime();
+    // 00:30 today, or a minute ago when the test runs before then, so it is never in the future and
+    // always sorts between the other two.
+    const earlier = Math.min(new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 30).getTime(), at - 60_000);
     const lastWeek = at - 7 * 86_400_000;
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       const source = sourceRoute(url);

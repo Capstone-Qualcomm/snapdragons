@@ -23,8 +23,9 @@ export function ClusterPage({ cluster, failed, reload, serverNow, lastSeen }: { 
   const last = lastRefresh(cluster);
   const term = cluster?.terms.at(-1);
   const stuck = cluster && stalled(cluster);
-  // Steps another board picked up from a board that went down, newest first.
-  const moved = cluster ? handoffs(cluster) : [];
+  // Steps another board picked up from a board that went down, newest first. A lost step still in the
+  // queue, or claimed again by the same board, has not moved.
+  const moved = cluster ? handoffs(cluster).filter((handoff) => handoff.next && handoff.next.worker !== handoff.lost.worker) : [];
   // Before the first answer the cluster is only unreachable once a poll has failed.
   const missing = failed ? "Cluster not reachable" : "Connecting…";
 
