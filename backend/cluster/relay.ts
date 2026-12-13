@@ -11,6 +11,8 @@
 //                         carries each connection to the named node, and connects q-orsat:4100 (the services)
 //                         to its own 127.0.0.1, so the services check passes unchanged. The gateway reaches the
 //                         boards through the same kind of proxy on 127.0.0.1:4180.
+// Either proxy connects any host that is not a node (an HTTPS API, the app's join URL) directly, since Node
+// sends HTTPS through HTTP_PROXY as well.
 //
 // A node id is a key in the hub's table, not a hostname. RELAY_KEY, the cluster's shared secret, is checked
 // when a WebSocket opens; without it nobody reaches a node's routes. Only a node's port (4101) and the hub's
@@ -161,25 +163,66 @@ function joinStreams(a: Endpoint, b: Endpoint) {
 // A stream to a port on this machine.
 function connectLocal(port: number, ep: Endpoint) {
   const socket = connect(port, "127.0.0.1", () => { ep.opened(); joinSocket(socket, ep); });
+  // The other side may give up before this connects.
+  ep.onReset = () => socket.destroy();
   socket.on("error", () => ep.reset());
 }
 
-// An HTTP CONNECT proxy for the local process (node.ts, or the gateway). open(to, port) returns a stream or null.
+// An HTTP CONNECT proxy for the local process (node.ts, or the gateway). A node (q-name) is reached through
+// open(to, port), which returns a stream or null. Any other host is connected to directly: with only HTTP_PROXY
+// set, Node sends HTTPS through it too, and the gateway's model and Model Armor calls and a board's join request
+// must still reach the internet. The proxy listens on loopback, so only the process beside it can use it.
 function proxy(port: number, open: (to: string, port: number) => Endpoint | null): Promise<Server> {
   const server = createServer((_req, res) => res.writeHead(405).end("CONNECT only\n"));
   server.on("connect", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const at = (req.url ?? "").lastIndexOf(":");
-    const ep = at > 0 ? open((req.url ?? "").slice(0, at), Number((req.url ?? "").slice(at + 1))) : null;
+    const target = req.url ?? "";
+    const at = target.lastIndexOf(":");
+    const host = at > 0 ? target.slice(0, at).replace(/^\[(.*)\]$/, "$1") : "";
+    const to = Number(target.slice(at + 1));
     socket.on("error", () => {});
+    if (host && !ID_PATTERN.test(host)) return direct(host, to, socket, head);
+    const ep = host ? open(host, to) : null;
     if (!ep) return void socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
-    ep.onReset = () => socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    // Waiting for the far side to connect; if the client leaves first, drop the stream so the far side's
+    // connection closes too, and ignore an OPENED that arrives late.
+    // (A client that hangs up shows as end, not close: the server keeps its half of the socket open.)
+    let waiting = true;
+    const cancel = () => {
+      if (!waiting) return;
+      waiting = false;
+      ep.reset();
+      socket.destroy();
+    };
+    socket.once("end", cancel);
+    socket.once("close", cancel);
+    if (socket.destroyed || socket.readableEnded) cancel();
+    ep.onReset = () => { waiting = false; socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n"); };
     ep.onOpened = () => {
+      if (!waiting) return;
+      waiting = false;
+      socket.off("end", cancel);
+      socket.off("close", cancel);
       socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       joinSocket(socket, ep);
       if (head.length) ep.write(head);
     };
   });
   return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));
+}
+
+// A tunnel to a host outside the cluster, straight from this machine.
+function direct(host: string, port: number, socket: Duplex, head: Buffer) {
+  let open = false;
+  const out = connect(port, host, () => {
+    open = true;
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    if (head.length) out.write(head);
+    out.pipe(socket);
+    socket.pipe(out);
+  });
+  out.on("error", () => (open ? socket.destroy() : socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n")));
+  out.on("close", () => socket.destroy());
+  socket.on("close", () => out.destroy());
 }
 
 function sameKey(given: string, key: string) {
