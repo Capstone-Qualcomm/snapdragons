@@ -111,4 +111,8 @@ a { color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   .tone-busy::after { animation-duration: 2.6s !important; }
   .loading-spinner { animation-duration: 1.4s !important; }
+  .wires path.is-busy { animation-duration: 2.4s !important; }
+  .orchestrator.is-electing { animation-duration: 2.6s !important; }
+  .page-draft .caret { animation-duration: 2s !important; }
+  .skeleton-row i { animation-duration: 2.8s !important; }
 }
