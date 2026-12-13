@@ -68,6 +68,8 @@ const MAX_ASKERS = 1000;
 const AUTO_PAUSE_MS = 1500;
 const RANK_REQUESTS_PER_MINUTE = 6;
 const MAX_CONCURRENT_RANKINGS = 2;
+// How long a board's ranking batch waits for a model slot.
+const RANK_SLOT_WAIT_MS = 60_000;
 const ASSISTANT_REQUESTS_PER_MINUTE = 100;
 
 // How fast an Assistant plan runs: each step's time is multiplied by this.
@@ -238,6 +240,18 @@ export function createClusterServer(options: ServerOptions = {}) {
   let submitting = false;
   let activeRankings = 0;
   const rankings = perMinute(RANK_REQUESTS_PER_MINUTE);
+  // Waits up to RANK_SLOT_WAIT_MS for one of the MAX_CONCURRENT_RANKINGS model calls to finish, then takes its
+  // place. False if none finished in time or the caller went away.
+  async function modelSlot(signal: AbortSignal): Promise<boolean> {
+    const deadline = Date.now() + RANK_SLOT_WAIT_MS;
+    while (activeRankings >= MAX_CONCURRENT_RANKINGS) {
+      if (signal.aborted || Date.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    if (signal.aborted) return false;
+    activeRankings++;
+    return true;
+  }
   const assistantCalls = perMinute(ASSISTANT_REQUESTS_PER_MINUTE);
   // Each start asks every source and the cluster, and a person waits for a job's answer, so more than this is a script.
   const agentStarts = perMinute(AGENT_RUNS_PER_MINUTE);
@@ -1213,12 +1227,19 @@ export function createClusterServer(options: ServerOptions = {}) {
       if (req.method !== "POST" || url.pathname !== "/llm") return send(res, 404, { error: "Not found." });
       // Without a model of its own the gateway would forward the call to itself, over and over.
       if (!configuredModel()) return send(res, 503, { error: "The model is not configured on the gateway. Set AI_ENDPOINT and AI_MODEL, or GCP_AI_ENDPOINT, GCP_AI_KEY and GCP_AI_MODEL." });
-      const { messages, maxTokens, stream } = (await readBody(req)) as { messages: Message[]; maxTokens?: number; stream?: boolean };
+      const { messages, maxTokens, stream, purpose } = (await readBody(req)) as { messages: Message[]; maxTokens?: number; stream?: boolean; purpose?: string };
       const tokens = Math.min(Number(maxTokens) || 800, 3000);
       const controller = new AbortController();
       const onClose = () => { if (!res.writableFinished) controller.abort(); };
       if (res.destroyed) controller.abort();
       else res.once("close", onClose);
+      // A board's ranking batch takes one of the model slots the page's ranking and Assistant calls share, so
+      // batches ranked at once on several boards cannot crowd those out. It waits for a slot rather than failing.
+      const ranking = purpose === "rank";
+      if (ranking && !(await modelSlot(controller.signal))) {
+        res.off("close", onClose);
+        return controller.signal.aborted ? undefined : send(res, 429, { error: "The ranking service is busy. Try again shortly." });
+      }
       try {
         if (!stream) {
           const text = await complete(messages, tokens, undefined, controller.signal);
@@ -1236,6 +1257,7 @@ export function createClusterServer(options: ServerOptions = {}) {
         if (!controller.signal.aborted) res.end();
       } finally {
         res.off("close", onClose);
+        if (ranking) activeRankings--;
       }
     } catch (cause) {
       if (res.destroyed) return;

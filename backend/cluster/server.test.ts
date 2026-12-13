@@ -1066,3 +1066,47 @@ test("a cluster whose nodes keep no actions yet still answers the agent routes",
   assert.equal((await ask("/api/assistant/actions/A-1/decide", MINE, { approve: false })).status, 404);
   assert.equal((await ask("/api/cluster/state", MINE)).status, 200);
 });
+
+test("the boards' ranking calls share the gateway's two model slots, and wait for one instead of failing", async () => {
+  // A model that holds every call until the test lets it answer, and counts how many it holds at once.
+  let open = 0;
+  let most = 0;
+  const waiting: Array<() => void> = [];
+  const model = createServer((req, res) => {
+    open++;
+    most = Math.max(most, open);
+    req.resume();
+    waiting.push(() => {
+      open--;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: "{\"order\":[]}" } }] }));
+    });
+  });
+  servers.add(model);
+  await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
+  const names = ["AI_ENDPOINT", "AI_MODEL", "GCP_AI_ARMOR"];
+  const saved = names.map((name) => process.env[name]);
+  process.env.AI_ENDPOINT = `http://127.0.0.1:${(model.address() as AddressInfo).port}`;
+  process.env.AI_MODEL = "test";
+  delete process.env.GCP_AI_ARMOR;
+  const { server, servicesServer } = createClusterServer({ port: 0 });
+  servers.add(server);
+  servers.add(servicesServer);
+  await new Promise<void>((resolve) => servicesServer.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(servicesServer.address() as AddressInfo).port}`;
+  try {
+    const calls = [1, 2, 3].map(() => fetch(base + "/llm", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "rank" }], purpose: "rank" }) }));
+    while (waiting.length < 2) await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assert.equal(open, 2, "the third call waits for a slot");
+    while (waiting.length) {
+      waiting.shift()!();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    const answers = await Promise.all(calls);
+    assert.deepEqual(answers.map((answer) => answer.status), [200, 200, 200]);
+    assert.equal(most, 2);
+  } finally {
+    names.forEach((name, index) => (saved[index] === undefined ? delete process.env[name] : (process.env[name] = saved[index])));
+  }
+});

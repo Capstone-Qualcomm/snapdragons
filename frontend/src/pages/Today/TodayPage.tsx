@@ -29,6 +29,11 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
   const sourceItems = useMemo(() => toItems({ slack: slack.items, jira: jira.items, github: github.items, outlook: outlook.items, teams: teams.items }), [slack.items, jira.items, github.items, outlook.items, teams.items]);
   const signature = rankingSignature(sourceItems);
   const syncingSources = sources.some((source) => source.syncing);
+  // The refresh every list on the page came from, if they all came from one. The boards ranked what they
+  // loaded, so their order fits the page only then: a list the page loaded or kept itself may have changed
+  // an item without changing its key.
+  const listJobs = new Set([slack, jira, github, outlook, teams].filter((source) => source.items.length).map((source) => source.boardJob ?? null));
+  const listsJob = listJobs.size === 1 ? [...listJobs][0] : null;
   const [ranking, setRanking] = useState<{ signature: string; items: Item[]; mode: "local" | "updating" | "gcp" | "boards" }>({ signature: "", items: [], mode: "local" });
   // The refresh whose lists the page is showing, so the ranking its boards made can be used for them.
   const rankedJob = useRef<string | null>(null);
@@ -122,7 +127,7 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
       return;
     }
     setRanking({ signature, items: local, mode: "updating" });
-    const job = rankedJob.current;
+    const job = rankedJob.current && rankedJob.current === listsJob ? rankedJob.current : null;
     rankedJob.current = null;
     const ranked = job
       ? rankOnBoards(sourceItems, job).then((items) => ({ items, mode: "boards" as const }), () => rankWithGcp(sourceItems).then((items) => ({ items, mode: "gcp" as const })))
@@ -136,7 +141,7 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
         requestedSignature.current = "";
       }
     });
-  }, [sourceItems, signature, syncingSources]);
+  }, [sourceItems, signature, syncingSources, listsJob]);
 
   const ranked = (ranking.signature === signature ? ranking.items : rank(sourceItems))
     .filter((item) => item.source !== "outlook" || !handledOutlookIds.has(item.data.id));

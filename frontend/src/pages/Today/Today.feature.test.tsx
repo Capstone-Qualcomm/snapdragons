@@ -465,6 +465,21 @@ describe("Today refresh", () => {
     expect(screen.getByText("GCP ranked")).toBeTruthy();
   });
 
+  it("asks the gateway to rank when a list on the page did not come from the boards, even if every key matches", async () => {
+    await openToday();
+    await waitFor(() => expect(collects).toHaveLength(5));
+    await waitFor(() => expect(rankingCalls).toHaveLength(1));
+    // The boards have no Jira list, so the page loads its own: the issue may have changed since the boards ranked it.
+    boardLists = { slack: { messages: [mention, dm, { ...dm, id: "s3", text: "New on a board" }] }, github: { issues: [pr] }, outlook: { messages: [] }, teams: { messages: [] } };
+    boardRanking = ["slack:s3", `github:${pr.id}`, `jira:${issue.key}`, `slack:${dm.id}`, `slack:${mention.id}`];
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("row", { name: "New on a board" })).toBeTruthy();
+    await waitFor(() => expect(rankingCalls).toHaveLength(2));
+    expect(rankCollects).toEqual([]);
+    expect(screen.getByText("GCP ranked")).toBeTruthy();
+  });
+
   it("loads a source itself when the boards have no list from it", async () => {
     await openToday();
     await waitFor(() => expect(collects).toHaveLength(5));

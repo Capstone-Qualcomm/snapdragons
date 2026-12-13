@@ -389,10 +389,11 @@ export function createQueue() {
 
   // Old finished steps are dropped, all the excess at once, so a burst of steps cannot leave old ones
   // piling up. A running plan's later stages read its earlier steps' outputs, so those are never
-  // dropped, and neither are the steps of a running or recent agent job.
+  // dropped, and neither are the steps of a running or recent agent job. A running refresh plans and merges
+  // its ranking from its finished fetches and batches, so its steps stay too.
   function trimTasks(): void {
     const plans = data.jobs.filter((entry) => entry.plan);
-    const kept = new Set([...plans.slice(-KEEP_PLANS), ...plans.filter((entry) => entry.doneAt === null)].map((entry) => entry.id).concat(agents.kept()));
+    const kept = new Set([...plans.slice(-KEEP_PLANS), ...data.jobs.filter((entry) => entry.doneAt === null)].map((entry) => entry.id).concat(agents.kept()));
     const finished = data.tasks.filter((candidate) => candidate.status === "done" && !kept.has(candidate.job ?? ""));
     for (const old of finished.slice(0, Math.max(0, finished.length - KEEP_DONE))) data.tasks.splice(data.tasks.indexOf(old), 1);
   }

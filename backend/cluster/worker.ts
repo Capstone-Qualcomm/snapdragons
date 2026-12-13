@@ -3,6 +3,7 @@ import { APP_STATES } from "./agent.ts";
 import type { AgentContext, AppState, Listing, LoopDeps, ToolSpec } from "./agent.ts";
 import { Gone, runStep } from "./agentLoop.ts";
 import { complete } from "./llm.ts";
+import type { Message } from "./llm.ts";
 import { plural } from "./plan.ts";
 import type { Found, Json, SkillContext, StepOutput } from "./plan.ts";
 import type { ClaimResult, Task } from "./queue.ts";
@@ -33,6 +34,14 @@ async function fetchOutput(source: string, asker: string | null | undefined): Pr
 // model rank them, through the gateway's /llm since a board has no key. A batch ranks its range; the merge
 // ranks the leaders of every batch and puts the rest after them. Only row numbers go in the result.
 // A board taking over a lost step asks again: the rows stay the same, so it is safe to repeat.
+// Always through the gateway's /llm, even on a node that has a model of its own, so the gateway counts the
+// call against the model slots it shares with the page's ranking and the Assistant.
+const rankModel = async (messages: Message[], maxTokens?: number, _onText?: undefined, signal?: AbortSignal): Promise<string> => {
+  const { status, body } = await ask<{ text?: string; error?: string }>("POST", "/llm", { messages, maxTokens, purpose: "rank" }, signal, 180_000);
+  if (status < 200 || status > 299) throw new Error(body.error ?? `The model call failed (HTTP ${status}).`);
+  return body.text ?? "";
+};
+
 async function rankOutput(task: Task, signal?: AbortSignal): Promise<StepOutput> {
   if (!task.asker) return { summary: "No signed-in browser asked for this refresh, so nothing was ranked", short: "Skipped", data: null };
   const params = (task.params ?? {}) as { from?: number; to?: number; orders?: string[][] | null; leaders?: string[] };
@@ -41,14 +50,14 @@ async function rankOutput(task: Task, signal?: AbortSignal): Promise<StepOutput>
     if (task.rank === "merge") {
       if (!params.orders || !params.leaders) return { summary: "Not ranked: a batch could not be ranked", short: "Not ranked", data: null };
       const { rows } = await query<{ rows: Row[] }>(`/rank/rows?${asker}&ids=${params.leaders.join(",")}`);
-      const order = mergeOrders(params.orders, await rankBatch(rows, complete, signal));
+      const order = mergeOrders(params.orders, await rankBatch(rows, rankModel, signal));
       return { summary: `Ranked ${plural(order.length, "item")} across ${params.orders.length} batches`, short: "Ranked", data: { order } };
     }
     const from = params.from ?? 0;
     const to = params.to ?? 0;
     if (to <= from) return { summary: "Nothing was loaded, so there was nothing to rank", short: "Nothing", data: { order: [] } };
     const { rows } = await query<{ rows: Row[] }>(`/rank/rows?${asker}&from=${from}&to=${to}`);
-    const order = await rankBatch(rows, complete, signal);
+    const order = await rankBatch(rows, rankModel, signal);
     return { summary: `Ranked ${plural(order.length, "item")}`, short: "Ranked", data: { order } };
   } catch (cause) {
     return { summary: `Not ranked: ${(cause as Error).message}`, short: "Not ranked", data: null };

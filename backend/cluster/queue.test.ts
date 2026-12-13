@@ -342,3 +342,21 @@ test("a batch that could not rank leaves the merge nothing to merge", () => {
   }
   assert.deepEqual(r.ranks().find((task) => task.rank === "merge")!.params, { orders: null });
 });
+
+test("a running refresh keeps its finished fetches while many other steps finish, so its ranking can still be planned", () => {
+  const queue = createQueue();
+  let at = 0;
+  const run = (type: string, fields: Record<string, unknown> = {}) => queue.apply({ type, at: ++at, ...fields });
+  run("job", { name: "Morning refresh", steps: ["Fetch jira", "Fetch slack"], then: "Rank today's list", fetch: { sources: ["jira", "slack"], asker: "handle-1" }, rank: true });
+  const jira = (run("claim", { worker: "Q-01" }) as ClaimResult).task!;
+  run("complete", { worker: "Q-01", task: jira.id, output: { summary: "", short: "", data: { source: "jira", count: 150 } } });
+  // 90 one-step jobs finish while Slack is still loading.
+  const slack = (run("claim", { worker: "Q-02" }) as ClaimResult).task!;
+  for (let index = 0; index < 90; index++) {
+    run("job", { name: "Other", steps: ["x"] });
+    const task = (run("claim", { worker: "Q-03" }) as ClaimResult).task!;
+    run("complete", { worker: "Q-03", task: task.id });
+  }
+  run("complete", { worker: "Q-02", task: slack.id, output: { summary: "", short: "", data: { source: "slack", count: 0 } } });
+  assert.deepEqual(queue.state().tasks.filter((task) => task.rank).map((task) => task.params), [{ from: 0, to: 100 }, { from: 100, to: 150 }]);
+});
