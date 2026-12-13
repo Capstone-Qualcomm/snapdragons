@@ -82,3 +82,14 @@ export async function rankWithGcp(items: Item[]): Promise<Item[]> {
   }
   return order.map((id) => byId.get(id)!);
 }
+
+// The order the boards ranked a refresh's list in, as item keys. It is used only if it covers every item on
+// the page: a list the page loaded itself (a board's fetch failed, or the page saved something since) may hold
+// items the boards never saw, and then the gateway ranks the page's own list instead.
+export async function rankOnBoards(items: Item[], job: string): Promise<Item[]> {
+  const { order } = await api<{ order: string[] }>(`/api/cluster/refresh/${job}/rank`, {});
+  const byKey = new Map(items.map((item) => [item.key, item]));
+  const ranked = Array.isArray(order) ? order.flatMap((key) => byKey.get(key) ?? []) : [];
+  if (ranked.length !== items.length || new Set(ranked).size !== items.length) throw new Error("The boards ranked a different list.");
+  return ranked;
+}

@@ -56,6 +56,15 @@ Each fetch step of a refresh really loads its source, on whichever board claims 
 - **When a board dies mid-fetch.** Its step goes back in the queue like any other, and the board that takes it fetches again: a read is safe to repeat.
 - **How Today gets the lists.** The gateway keeps each list a board loaded, in memory and for the same 10 minutes, under the refresh's job. When the job is done, Today asks `POST /api/cluster/refresh/:job/:source` for each source, and only the browser that asked for the refresh gets an answer. A list the gateway does not have (the board's fetch failed, the refresh was automatic, the gateway restarted) Today loads itself, as it does whenever the cluster is down. The first load when the app opens is also Today's own, since it cannot wait for a refresh.
 
+## Refresh ranking
+
+The boards rank Today's list too, as the refresh's last steps. The model still runs on GCP, through the gateway's `/llm`, since boards have no key; the boards do the batching, the checks and the merge.
+
+- **Planning.** The refresh's "Rank today's list" step waits on the fetches. Once they are done, the queue counts what they loaded (each fetch's count, in the log) and gives that step the first 100 rows. Each further 100 rows becomes its own step, handed to the other boards in turn (`Rank items 101–200`, …). With more than one batch, once every batch is done the orchestrator runs "Rank across the batches": the model compares each batch's leading rows, and the rest follow by their place in their own batch. At most 2,000 rows are ranked.
+- **Rows.** A board asks the services for its rows, `GET /rank/rows?asker=<handle>&from=&to=` (or `&ids=` for the merge). The gateway numbers the rows from the lists the boards loaded, in the refresh's source order, and keeps only the fields that decide a row's place (`rankList.ts`). A row's id is its number, so the log holds numbers only, never a source's id, link or text.
+- **Today.** Once the job is done, Today asks `POST /api/cluster/refresh/:job/rank` and gets the order as its own item keys, for the browser that asked and nobody else. It uses it only if it covers every item on the page; otherwise (a board could not rank, a list the page loaded itself, the cluster is down) it asks `/api/today/rank` as before.
+- **Limits.** A refresh from the app's page takes one of the browser's six rankings a minute, the same allowance as `/api/today/rank`. Past it, or for an automatic refresh, the ranking steps say they did not rank and Today falls back.
+
 ## Run it
 
 ```
@@ -112,11 +121,12 @@ What the agent needs from a model: each turn it asks for one JSON object in the 
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/cluster/state` | The queue, recent jobs and events, and each node's Raft status. With the relay's hub (`RELAY_STATUS_URL`), each entry of `nodes` has `link`: `{ via: "relay", connected, since, lastBeatAgeMs, rttMs }` (since in ms since 1970, the round trip hub to board and back; nulls when not connected or not yet measured); without a hub, `link` is null |
-| POST | `/api/cluster/refresh` | Queue one morning refresh: a fetch for each of Jira, Slack, GitHub, Outlook and Teams, then a ranking step that waits for them |
+| POST | `/api/cluster/refresh` | Queue one morning refresh: a fetch for each of Jira, Slack, GitHub, Outlook and Teams, then the boards' ranking of what they loaded |
 | POST | `/api/cluster/refresh/:job/:source` | The list the boards loaded from one source in that refresh, for the browser that asked for it |
+| POST | `/api/cluster/refresh/:job/rank` | The order the boards ranked that refresh's list in, as Today's item keys, for the browser that asked for it |
 | GET/POST | `/api/cluster/reminders` | Read or save reminders for the current browser session; each session is limited to 100 reminders and the replicated queue to 10,000 total. Saves and clears prune reminders older than 180 days or more than 30 days past due |
 | POST | `/api/cluster/reminders/clear` | `{ "id": "teams:<message-id>" }` clears a reminder |
-| POST | `/api/today/rank` | Rank up to 2,000 Today items for a connected browser session; the gateway compares leading items across batches of at most 100, interleaves the remainder by within-batch rank, and limits each session to six requests per minute |
+| POST | `/api/today/rank` | Today's fallback when the boards' ranking cannot be used: rank up to 2,000 Today items for a connected browser session; the gateway compares leading items across batches of at most 100, interleaves the remainder by within-batch rank, and limits each session to six requests per minute |
 | POST | `/api/cluster/auto` | `{ "on": true }` starts the next refresh shortly after each one finishes |
 | POST | `/api/cluster/nodes` | Add the next unused node, up to six. With every node down, start the saved members again |
 | POST | `/api/cluster/nodes/:id/start` | Restart a dead node from what it saved |

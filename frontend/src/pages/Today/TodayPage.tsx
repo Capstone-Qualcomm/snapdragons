@@ -5,7 +5,7 @@ import { api } from "../../lib/api";
 import { lastRefresh, refreshes } from "../Cluster/cluster";
 import type { ClusterState } from "../Cluster/cluster";
 import { signInError } from "./Connections";
-import { rank, rankWithGcp, rankingSignature, toItems } from "./rank";
+import { rank, rankOnBoards, rankWithGcp, rankingSignature, toItems } from "./rank";
 import type { Item } from "./rank";
 import type { Refresh, Source, SourceName } from "./sources";
 import { titles } from "./sources";
@@ -29,7 +29,9 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
   const sourceItems = useMemo(() => toItems({ slack: slack.items, jira: jira.items, github: github.items, outlook: outlook.items, teams: teams.items }), [slack.items, jira.items, github.items, outlook.items, teams.items]);
   const signature = rankingSignature(sourceItems);
   const syncingSources = sources.some((source) => source.syncing);
-  const [ranking, setRanking] = useState<{ signature: string; items: Item[]; mode: "local" | "updating" | "gcp" }>({ signature: "", items: [], mode: "local" });
+  const [ranking, setRanking] = useState<{ signature: string; items: Item[]; mode: "local" | "updating" | "gcp" | "boards" }>({ signature: "", items: [], mode: "local" });
+  // The refresh whose lists the page is showing, so the ranking its boards made can be used for them.
+  const rankedJob = useRef<string | null>(null);
   const requestedSignature = useRef("");
   const rankingRequest = useRef(0);
   const [jobId, setJobId] = useState<string | null>(null);
@@ -106,7 +108,12 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
   }, [active, loadReminders]);
 
   useEffect(() => {
-    if (syncingSources || requestedSignature.current === signature) return;
+    if (syncingSources) return;
+    // A refresh that brought back the same list keeps its ranking, so the boards' order is not needed.
+    if (requestedSignature.current === signature) {
+      rankedJob.current = null;
+      return;
+    }
     requestedSignature.current = signature;
     const request = ++rankingRequest.current;
     const local = rank(sourceItems);
@@ -115,8 +122,13 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
       return;
     }
     setRanking({ signature, items: local, mode: "updating" });
-    void rankWithGcp(sourceItems).then((ordered) => {
-      if (request === rankingRequest.current) setRanking({ signature, items: ordered, mode: "gcp" });
+    const job = rankedJob.current;
+    rankedJob.current = null;
+    const ranked = job
+      ? rankOnBoards(sourceItems, job).then((items) => ({ items, mode: "boards" as const }), () => rankWithGcp(sourceItems).then((items) => ({ items, mode: "gcp" as const })))
+      : rankWithGcp(sourceItems).then((items) => ({ items, mode: "gcp" as const }));
+    void ranked.then(({ items, mode }) => {
+      if (request === rankingRequest.current) setRanking({ signature, items, mode });
     }).catch(() => {
       if (request === rankingRequest.current) {
         setRanking({ signature, items: local, mode: "local" });
@@ -181,6 +193,7 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
     const done = Boolean(job?.doneAt);
     if (done || failed || !cluster?.orchestrator) {
       setJobId(null);
+      rankedJob.current = done ? jobId : null;
       return reloadAll(done ? { job: jobId, since: followedAt.current } : undefined);
     }
     // A job can also be slow without the cluster going away, say a source that takes its time to answer.

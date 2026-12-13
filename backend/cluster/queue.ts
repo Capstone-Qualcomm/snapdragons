@@ -2,6 +2,7 @@ import type { ActionCommand, ActionRecord, AgentCommand, AgentContext, AgentJob,
 import { createAgentQueue } from "./agentQueue.ts";
 import type { Found, Icon, Json, Meter, Preview, StepOutput } from "./plan.ts";
 import type { Command } from "./raft.ts";
+import { leadersOf, MAX_RANK_ROWS, RANK_BATCH } from "./rankList.ts";
 import { scenarioById } from "./scenarios/index.ts";
 import { retiredById } from "./scenarios/retired.ts";
 
@@ -52,6 +53,10 @@ export type Task = {
   // that asked, or null when nobody did. Only the gateway knows whose sign-in a handle stands for.
   source?: string;
   asker?: string | null;
+  // A refresh's ranking step: a batch of rows the board ranks with the model (params { from, to }, set once
+  // the fetches are done), or the orchestrator's merge of the batches (params { orders }). Like a fetch it
+  // carries the asker, since the rows are that browser's; its output holds row numbers only.
+  rank?: "batch" | "merge";
   // A step of an agent job, or the gate where one waits for a person's decision. A step keeps its
   // committed turns, so a board taking it over starts after the last one.
   kind?: "agent" | "gate";
@@ -200,8 +205,10 @@ export function createQueue() {
   }
 
   // With fetch, each step loads the source at the same place in fetch.sources, as fetch.asker. A refresh
-  // saved before boards fetched has no fetch, and replays from a saved log as it was.
-  function addJob(name: string, steps: string[], then: string | undefined, at: number, fetch?: { sources: string[]; asker: string | null }): Job {
+  // saved before boards fetched has no fetch, and replays from a saved log as it was. With rank, the then
+  // step is the first batch of the boards' ranking (planRank); a refresh saved before that has a then step
+  // that only stands in for the work.
+  function addJob(name: string, steps: string[], then: string | undefined, at: number, fetch?: { sources: string[]; asker: string | null }, rank?: boolean): Job {
     const job: Job = { id: `J-${data.nextJob++}`, name, queuedAt: at, doneAt: null, nodes: null };
     const add = (input: string, after: string[] = [], source?: string) => {
       const task: Task = { id: `T-${data.nextTask++}`, input, status: "queued", worker: null, lostBy: [], job: job.id, after, progress: 0, runs: [], ...(source && { source, asker: fetch!.asker }) };
@@ -209,12 +216,48 @@ export function createQueue() {
       return task;
     };
     const fetches = steps.map((step, index) => add(step, [], fetch?.sources[index]));
-    if (then) add(then, fetches.map((task) => task.id));
+    if (then) {
+      const last = add(then, fetches.map((task) => task.id));
+      if (rank && fetch) Object.assign(last, { rank: "batch", asker: fetch.asker });
+    }
     data.jobs.push(job);
     // Only finished jobs are dropped, so a long queue of unfinished ones keeps every record.
     trimJobs();
     log(at, `${job.id} ${name} queued as ${steps.length + (then ? 1 : 0)} steps`);
     return job;
+  }
+
+  // A refresh's ranking, planned from what its fetches loaded. Once the last fetch is done, the waiting batch
+  // gets the first RANK_BATCH rows and each further RANK_BATCH goes to its own batch, handed to the boards in
+  // turn so they rank at once. Once every batch is done, the orchestrator merges them (more than one only).
+  // Pure: only the fetch outputs' counts and the batches' orders, so every copy plans the same steps.
+  function planRank(job: Job, at: number): void {
+    const steps = data.tasks.filter((task) => task.job === job.id);
+    const batches = steps.filter((task) => task.rank === "batch");
+    const first = batches[0];
+    if (!first) return;
+    if (first.params === undefined) {
+      if (steps.some((task) => task.source && task.status !== "done")) return;
+      const loaded = steps.reduce((sum, task) => sum + (task.source ? Number((task.output?.data as { count?: unknown } | null)?.count) || 0 : 0), 0);
+      const total = Math.min(loaded, MAX_RANK_ROWS);
+      first.params = { from: 0, to: Math.min(RANK_BATCH, total) };
+      if (total <= RANK_BATCH) return;
+      const pool = workersFor();
+      const label = (from: number, to: number) => `Rank items ${from + 1}–${to}`;
+      first.input = label(0, RANK_BATCH);
+      first.assignee = pool[0] ?? null;
+      for (let from = RANK_BATCH; from < total; from += RANK_BATCH) {
+        const to = Math.min(from + RANK_BATCH, total);
+        data.tasks.push({ id: `T-${data.nextTask++}`, input: label(from, to), status: "queued", worker: null, lostBy: [], job: job.id, after: [], progress: 0, runs: [], rank: "batch", asker: first.asker, params: { from, to }, assignee: pool.length ? pool[(from / RANK_BATCH) % pool.length] : null });
+      }
+      log(at, `${orchestrator() ?? "The orchestrator"} split ranking ${total} items into ${Math.ceil(total / RANK_BATCH)} batches`);
+      return;
+    }
+    if (batches.length < 2 || steps.some((task) => task.rank === "merge") || batches.some((task) => task.status !== "done")) return;
+    // A batch that could not rank leaves nothing to merge, so the merge says so instead of calling the model.
+    const orders = batches.map((task) => (task.output?.data as { order?: string[] } | null)?.order ?? null);
+    const ranked = orders.every((order) => Array.isArray(order));
+    data.tasks.push({ id: `T-${data.nextTask++}`, input: "Rank across the batches", status: "queued", worker: null, lostBy: [], job: job.id, after: [], progress: 0, runs: [], rank: "merge", asker: first.asker, params: ranked ? { orders: orders as string[][], leaders: leadersOf(orders as string[][]) } : { orders: null }, role: "orchestrator" });
   }
 
   // A scenario a plan can be made of: one the Assistant runs, or a retired one that only a saved log still names.
@@ -411,7 +454,7 @@ export function createQueue() {
     finishRun(task, at);
     // The output holds everything the checkpoint did.
     delete task.partial;
-    if (task.skill || task.source) task.output = output ?? { summary: "Finished without a result", short: "Done", data: null };
+    if (task.skill || task.source || task.rank) task.output = output ?? { summary: "Finished without a result", short: "Done", data: null };
     log(at, `${worker} completed ${task.id}`);
 
     const job = data.jobs.find((candidate) => candidate.id === task.job);
@@ -419,10 +462,15 @@ export function createQueue() {
     if (job?.plan) {
       // The stage is done when its last step is; the orchestrator then plans the next from what came back.
       if (steps.every((step) => step.status === "done")) startStage(job, job.plan.stage + 1, at);
-    } else if (job && steps.every((step) => step.status === "done")) {
-      job.doneAt = at;
-      job.nodes = nodesOf(steps);
-      log(at, `${job.id} done in ${((at - job.queuedAt) / 1000).toFixed(1)} s on ${job.nodes} nodes`);
+    } else if (job) {
+      // A refresh's ranking may add steps now, which then keep the job open.
+      planRank(job, at);
+      const all = data.tasks.filter((candidate) => candidate.job === job.id);
+      if (all.every((step) => step.status === "done")) {
+        job.doneAt = at;
+        job.nodes = nodesOf(all);
+        log(at, `${job.id} done in ${((at - job.queuedAt) / 1000).toFixed(1)} s on ${job.nodes} nodes`);
+      }
     }
 
     trimTasks();
@@ -480,7 +528,7 @@ export function createQueue() {
         if (seen) return data.jobs.find((job) => job.id === seen.job) ?? null;
         const job =
           command.type === "job"
-            ? addJob(command.name as string, command.steps as string[], command.then as string | undefined, at, command.fetch as { sources: string[]; asker: string | null } | undefined)
+            ? addJob(command.name as string, command.steps as string[], command.then as string | undefined, at, command.fetch as { sources: string[]; asker: string | null } | undefined, command.rank === true)
             : command.type === "plan"
               ? addPlan(command.scenario as string, command.prompt as string, (command.pace as number) || 1, at, command.context as Json | undefined)
               : addAgent(command as unknown as AgentCommand, at);

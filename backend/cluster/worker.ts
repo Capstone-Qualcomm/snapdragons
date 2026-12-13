@@ -7,6 +7,8 @@ import { plural } from "./plan.ts";
 import type { Found, Json, SkillContext, StepOutput } from "./plan.ts";
 import type { ClaimResult, Task } from "./queue.ts";
 import { runSkill } from "./scenarios/index.ts";
+import { mergeOrders, rankBatch } from "./rankList.ts";
+import type { Row } from "./rankList.ts";
 import { ask, query } from "./services.ts";
 
 // What one of a source's items is called in a step's result: "Loaded 12 Slack messages".
@@ -27,8 +29,35 @@ async function fetchOutput(source: string, asker: string | null | undefined): Pr
 
 // What a step produced: a refresh step's source list, or a plan step's skill on the scenario's
 // demo data or the model. A skill that throws still finishes the step, with the error as its result.
-async function outputOf(task: Task, context: SkillContext): Promise<StepOutput | undefined> {
+// A refresh's ranking step: this board asks the gateway for its rows (the asker's, by number) and has the
+// model rank them, through the gateway's /llm since a board has no key. A batch ranks its range; the merge
+// ranks the leaders of every batch and puts the rest after them. Only row numbers go in the result.
+// A board taking over a lost step asks again: the rows stay the same, so it is safe to repeat.
+async function rankOutput(task: Task, signal?: AbortSignal): Promise<StepOutput> {
+  if (!task.asker) return { summary: "No signed-in browser asked for this refresh, so nothing was ranked", short: "Skipped", data: null };
+  const params = (task.params ?? {}) as { from?: number; to?: number; orders?: string[][] | null; leaders?: string[] };
+  const asker = `asker=${encodeURIComponent(task.asker)}`;
+  try {
+    if (task.rank === "merge") {
+      if (!params.orders || !params.leaders) return { summary: "Not ranked: a batch could not be ranked", short: "Not ranked", data: null };
+      const { rows } = await query<{ rows: Row[] }>(`/rank/rows?${asker}&ids=${params.leaders.join(",")}`);
+      const order = mergeOrders(params.orders, await rankBatch(rows, complete, signal));
+      return { summary: `Ranked ${plural(order.length, "item")} across ${params.orders.length} batches`, short: "Ranked", data: { order } };
+    }
+    const from = params.from ?? 0;
+    const to = params.to ?? 0;
+    if (to <= from) return { summary: "Nothing was loaded, so there was nothing to rank", short: "Nothing", data: { order: [] } };
+    const { rows } = await query<{ rows: Row[] }>(`/rank/rows?${asker}&from=${from}&to=${to}`);
+    const order = await rankBatch(rows, complete, signal);
+    return { summary: `Ranked ${plural(order.length, "item")}`, short: "Ranked", data: { order } };
+  } catch (cause) {
+    return { summary: `Not ranked: ${(cause as Error).message}`, short: "Not ranked", data: null };
+  }
+}
+
+async function outputOf(task: Task, context: SkillContext, signal?: AbortSignal): Promise<StepOutput | undefined> {
   if (task.source) return fetchOutput(task.source, task.asker);
+  if (task.rank) return rankOutput(task, signal);
   if (!task.skill || !task.scenario) return undefined;
   try {
     return await runSkill(task.scenario, task.skill, task.params, context);
@@ -182,7 +211,7 @@ export async function runWorker({ id, call, workMs = 1000, pollMs = 500, heartbe
         }
         // A live skill can take many seconds, so the node stops waiting on it once the step is dropped.
         const stop = new Promise<never>((_, reject) => stepSignal.addEventListener("abort", () => reject(stepSignal.reason), { once: true }));
-        output = await Promise.race([outputOf(task, { partial: (task.partial as Json) ?? null, report }), stop]);
+        output = await Promise.race([outputOf(task, { partial: (task.partial as Json) ?? null, report }, stepSignal), stop]);
         if (output?.found && !real) pending.found = output.found;
         // Demo data answers at once, so the step then takes the rest of its time for a person to watch.
         await sleep(Math.max(0, total * (1 - from) - (Date.now() - startedAt)), undefined, { signal: stepSignal });
