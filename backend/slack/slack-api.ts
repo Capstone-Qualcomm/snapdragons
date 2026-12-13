@@ -114,6 +114,9 @@ export function createSlackApi({ slackConnection, fetchImpl }: SlackApiOptions) 
     const result = record(read ? await read(response) : answer);
     if (!result.ok) {
       const code = String(result.error ?? "an error");
+      // A server error is a failure whatever code it carries: Slack may have done the work (posted the
+      // message), so it must never read as a refusal that invites a second try.
+      if (response!.status >= 500) throw new SlackError(`Slack failed (${code}).`, 502);
       if (signedOut.includes(code)) throw new SlackError("Slack authorization expired. Reconnect Slack.", 401);
       if (failed.includes(code)) throw new SlackError(`Slack failed (${code}).`, 502);
       const [status, words] = refusals[code] ?? [400, `Slack refused the request (${code}).`];
