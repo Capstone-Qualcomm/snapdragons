@@ -77,6 +77,9 @@ export type Source<T> = {
   loadedAt: number | null;
   // The workspace, user or site it is connected as.
   account: string | null;
+  // The refresh whose boards loaded the list shown, or null when the page loaded it itself. A list the page
+  // kept because it is newer than the boards' (say, after a Jira save) keeps the job it had before.
+  boardJob?: string | null;
   // With a refresh, the list comes from what the boards loaded in it, or the source's own if they did not.
   reload: (refresh?: Refresh) => Promise<void>;
   setEnabled: (enabled: boolean) => Promise<void>;
@@ -86,7 +89,7 @@ export type Source<T> = {
 // A cluster refresh's job, and when this page started following it.
 export type Refresh = { job: string; since: number };
 
-type State<T> = Pick<Source<T>, "status" | "syncing" | "items" | "error" | "loadedAt" | "account">;
+type State<T> = Pick<Source<T>, "status" | "syncing" | "items" | "error" | "loadedAt" | "account" | "boardJob">;
 
 export const titles: Record<SourceName, string> = { jira: "Jira", slack: "Slack", github: "GitHub", outlook: "Outlook", teams: "Teams", notion: "Notion" };
 const lists: Record<SourceName, string> = { jira: "issues", slack: "messages", github: "issues", outlook: "messages", teams: "messages", notion: "pages" };
@@ -98,7 +101,7 @@ const accountOf = (connection: Connection) =>
 export function useSource<N extends SourceName>(name: N): Source<ItemsOf[N]> {
   type T = ItemsOf[N];
   const items = lists[name];
-  const [state, setState] = useState<State<T>>({ status: "loading", syncing: true, items: [], error: "", loadedAt: null, account: null });
+  const [state, setState] = useState<State<T>>({ status: "loading", syncing: true, items: [], error: "", loadedAt: null, account: null, boardJob: null });
 
   // Only the newest sync may write, so a slow older one cannot bring back a list a Turn off or Disconnect cleared.
   const latest = useRef(0);
@@ -114,15 +117,17 @@ export function useSource<N extends SourceName>(name: N): Source<ItemsOf[N]> {
       if (sync === latest.current) setState(next);
     };
     setState((current) => ({ ...current, syncing: true }));
-    const settle = (status: SourceStatus) => write({ status, syncing: false, items: [], error: "", loadedAt: null, account: null });
+    const settle = (status: SourceStatus) => write({ status, syncing: false, items: [], error: "", loadedAt: null, account: null, boardJob: null });
     try {
       const connection = (await api<Record<SourceName, Connection>>(`/api/${name}/connection`))[name];
       if (!connection.configured && !connection.connected) return settle("unconfigured");
       if (!connection.connected) return settle("disconnected");
       if (!connection.enabled) return settle("disabled");
       const own = () => api<Record<string, T[]>>(`/api/${name}/${items}`);
-      const result = refresh ? await api<Record<string, T[]>>(`/api/cluster/refresh/${refresh.job}/${name}`, {}).catch(own) : await own();
-      write({ status: "ready", syncing: false, items: result[items], error: "", loadedAt: Date.now(), account: accountOf(connection) });
+      const { result, boardJob } = refresh
+        ? await api<Record<string, T[]>>(`/api/cluster/refresh/${refresh.job}/${name}`, {}).then((result) => ({ result, boardJob: refresh.job }), async () => ({ result: await own(), boardJob: null }))
+        : { result: await own(), boardJob: null };
+      write({ status: "ready", syncing: false, items: result[items], error: "", loadedAt: Date.now(), account: accountOf(connection), boardJob });
     } catch (cause) {
       // A failed sync keeps the last list, and any edits open in it, beside the error.
       write((current) => ({ ...current, status: "error", syncing: false, error: (cause as Error).message }));

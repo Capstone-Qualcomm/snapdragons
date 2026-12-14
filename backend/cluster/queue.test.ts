@@ -279,3 +279,84 @@ test("a refresh saved before boards fetched replays as it was: no sources, no as
   queue.apply({ type: "complete", at: 2, worker: "Q-01", task: "T-1", output: { summary: "ignored", short: "", data: null } });
   assert.equal(queue.state().tasks[0].output, undefined);
 });
+
+// A refresh whose boards rank the list: Q-01 is the orchestrator, and the fetches load `counts` items.
+function rankingRefresh(counts: number[]) {
+  const queue = createQueue();
+  let at = 0;
+  const run = (type: string, fields: Record<string, unknown> = {}) => queue.apply({ type, at: ++at, ...fields });
+  run("noop", { term: 1, orchestrator: "Q-01" });
+  const sources = counts.map((_, index) => ["jira", "slack", "github"][index]);
+  const job = run("job", { name: "Morning refresh", steps: sources.map((source) => `Fetch ${source}`), then: "Rank today's list", fetch: { sources, asker: "handle-1" }, rank: true }) as Job;
+  for (const worker of ["Q-01", "Q-02", "Q-03"]) run("claim", { worker });
+  const claim = (worker: string) => (run("claim", { worker }) as ClaimResult).task;
+  const complete = (worker: string, task: string, output?: unknown) => run("complete", { worker, task, ...(output !== undefined && { output }) });
+  // The three claims above took the fetches (and nothing, past them); finish each with its count.
+  const fetches = queue.state().tasks.filter((task) => task.source);
+  fetches.forEach((task, index) => complete(task.worker!, task.id, { summary: "", short: "", data: { source: task.source!, count: counts[index] } }));
+  const steps = () => queue.state().tasks.filter((task) => task.job === job.id);
+  const ranks = () => steps().filter((task) => task.rank);
+  return { queue, job, claim, complete, steps, ranks, done: () => queue.state().jobs.find((entry) => entry.id === job.id)!.doneAt !== null };
+}
+
+test("a short list is ranked by the refresh's one ranking step, on a board, with the asker", () => {
+  const r = rankingRefresh([30, 40]);
+  assert.deepEqual(r.ranks().map((task) => [task.input, task.rank, task.params]), [["Rank today's list", "batch", { from: 0, to: 70 }]]);
+  const task = r.claim("Q-02")!;
+  assert.equal(task.asker, "handle-1");
+  r.complete("Q-02", task.id, { summary: "Ranked 70 items", short: "Ranked", data: { order: ["1", "0"] } });
+  assert.ok(r.done());
+});
+
+test("a long list is split into batches across the boards, then merged by the orchestrator", () => {
+  const r = rankingRefresh([150, 60, 40]);
+  const batches = r.ranks();
+  assert.deepEqual(batches.map((task) => [task.input, task.params]), [["Rank items 1–100", { from: 0, to: 100 }], ["Rank items 101–200", { from: 100, to: 200 }], ["Rank items 201–250", { from: 200, to: 250 }]]);
+  // Each batch is handed to a board other than the orchestrator, in turn.
+  assert.deepEqual(batches.map((task) => task.assignee), ["Q-02", "Q-03", "Q-02"]);
+  assert.equal(r.done(), false);
+
+  const order = (from: number, to: number) => Array.from({ length: to - from }, (_, index) => String(to - 1 - index));
+  for (const task of batches) {
+    const { from, to } = task.params as { from: number; to: number };
+    const claimed = r.claim(task.assignee!)!;
+    r.complete(task.assignee!, claimed.id, { summary: "", short: "Ranked", data: { order: order(from, to) } });
+  }
+  const merge = r.ranks().find((task) => task.rank === "merge")!;
+  assert.equal(merge.role, "orchestrator");
+  // 33 leaders from each batch go to the model again.
+  assert.equal((merge.params as { leaders: string[] }).leaders.length, 99);
+  assert.equal(r.claim("Q-02"), null);
+  const claimed = r.claim("Q-01")!;
+  assert.equal(claimed.id, merge.id);
+  assert.equal(r.done(), false);
+  r.complete("Q-01", claimed.id, { summary: "", short: "Ranked", data: { order: [] } });
+  assert.ok(r.done());
+});
+
+test("a batch that could not rank leaves the merge nothing to merge", () => {
+  const r = rankingRefresh([120]);
+  for (const task of r.ranks()) {
+    const claimed = r.claim(task.assignee!)!;
+    r.complete(task.assignee!, claimed.id, { summary: "Not ranked: the model failed", short: "Not ranked", data: claimed.params && (claimed.params as { from: number }).from === 0 ? null : { order: ["100"] } });
+  }
+  assert.deepEqual(r.ranks().find((task) => task.rank === "merge")!.params, { orders: null });
+});
+
+test("a running refresh keeps its finished fetches while many other steps finish, so its ranking can still be planned", () => {
+  const queue = createQueue();
+  let at = 0;
+  const run = (type: string, fields: Record<string, unknown> = {}) => queue.apply({ type, at: ++at, ...fields });
+  run("job", { name: "Morning refresh", steps: ["Fetch jira", "Fetch slack"], then: "Rank today's list", fetch: { sources: ["jira", "slack"], asker: "handle-1" }, rank: true });
+  const jira = (run("claim", { worker: "Q-01" }) as ClaimResult).task!;
+  run("complete", { worker: "Q-01", task: jira.id, output: { summary: "", short: "", data: { source: "jira", count: 150 } } });
+  // 90 one-step jobs finish while Slack is still loading.
+  const slack = (run("claim", { worker: "Q-02" }) as ClaimResult).task!;
+  for (let index = 0; index < 90; index++) {
+    run("job", { name: "Other", steps: ["x"] });
+    const task = (run("claim", { worker: "Q-03" }) as ClaimResult).task!;
+    run("complete", { worker: "Q-03", task: task.id });
+  }
+  run("complete", { worker: "Q-02", task: slack.id, output: { summary: "", short: "", data: { source: "slack", count: 0 } } });
+  assert.deepEqual(queue.state().tasks.filter((task) => task.rank).map((task) => task.params), [{ from: 0, to: 100 }, { from: 100, to: 150 }]);
+});

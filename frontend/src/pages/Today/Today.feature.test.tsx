@@ -46,6 +46,9 @@ let deferReminderReads: boolean;
 let pendingReminderReads: Array<(response: Response) => void>;
 // What the boards loaded in a refresh, by source; a source missing here falls back to the page's own list.
 let boardLists: Record<string, unknown>;
+// The order the boards ranked the last refresh in, as item keys, or none.
+let boardRanking: string[] | null;
+let rankCollects: string[];
 let collects: string[];
 // Whether the cluster finishes a refresh as soon as it is asked for one.
 let finishRefreshes: boolean;
@@ -71,6 +74,8 @@ beforeEach(() => {
   deferReminderReads = false;
   pendingReminderReads = [];
   boardLists = {};
+  boardRanking = null;
+  rankCollects = [];
   collects = [];
   finishRefreshes = true;
   nextJob = 7;
@@ -84,6 +89,10 @@ beforeEach(() => {
         return Response.json({ order: body.items.map((item: { id: string }) => item.id) });
       }
       const collect = path.match(/^\/api\/cluster\/refresh\/J-\d+\/(\w+)$/)?.[1];
+      if (collect === "rank") {
+        rankCollects.push(path);
+        return boardRanking ? Response.json({ order: boardRanking }) : Response.json({ error: "The boards have not ranked this refresh." }, { status: 404 });
+      }
       if (collect) {
         collects.push(collect);
         return collect in boardLists ? Response.json(boardLists[collect]) : Response.json({ error: "This refresh has no list from that source for this browser." }, { status: 404 });
@@ -429,6 +438,50 @@ describe("Today refresh", () => {
     await waitFor(() => expect([...collects].sort()).toEqual(["github", "jira", "outlook", "slack", "teams"]));
     expect(listGets("/api/slack/messages")).toBe(slackGets);
     expect(listGets("/api/jira/issues")).toBe(jiraGets);
+  });
+
+  it("uses the order the boards ranked a refresh in, without asking the gateway to rank", async () => {
+    await openToday();
+    await waitFor(() => expect(collects).toHaveLength(5));
+    await waitFor(() => expect(rankingCalls).toHaveLength(1));
+    boardLists = { slack: { messages: [mention, dm, { ...dm, id: "s3", text: "Ranked first on a board" }] }, jira: { issues: [issue] }, github: { issues: [pr] }, outlook: { messages: [] }, teams: { messages: [] } };
+    boardRanking = ["slack:s3", `github:${pr.id}`, `jira:${issue.key}`, `slack:${dm.id}`, `slack:${mention.id}`];
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("Ranked on the boards")).toBeTruthy();
+    const rows = screen.getAllByRole("row").map((row) => row.getAttribute("aria-label")).filter(Boolean);
+    expect(rows[0]).toBe("Ranked first on a board");
+    expect(rankCollects).toHaveLength(1);
+    expect(rankingCalls).toHaveLength(1);
+  });
+
+  it("asks the gateway to rank when the boards' order misses an item on the page", async () => {
+    await openToday();
+    await waitFor(() => expect(collects).toHaveLength(5));
+    await waitFor(() => expect(rankingCalls).toHaveLength(1));
+    boardLists = { slack: { messages: [mention, dm, { ...dm, id: "s3", text: "Not seen by the boards" }] }, jira: { issues: [issue] }, github: { issues: [pr] }, outlook: { messages: [] }, teams: { messages: [] } };
+    boardRanking = [`github:${pr.id}`, `jira:${issue.key}`, `slack:${dm.id}`, `slack:${mention.id}`];
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("row", { name: "Not seen by the boards" })).toBeTruthy();
+    await waitFor(() => expect(rankingCalls).toHaveLength(2));
+    expect(rankCollects).toHaveLength(1);
+    expect(screen.getByText("GCP ranked")).toBeTruthy();
+  });
+
+  it("asks the gateway to rank when a list on the page did not come from the boards, even if every key matches", async () => {
+    await openToday();
+    await waitFor(() => expect(collects).toHaveLength(5));
+    await waitFor(() => expect(rankingCalls).toHaveLength(1));
+    // The boards have no Jira list, so the page loads its own: the issue may have changed since the boards ranked it.
+    boardLists = { slack: { messages: [mention, dm, { ...dm, id: "s3", text: "New on a board" }] }, github: { issues: [pr] }, outlook: { messages: [] }, teams: { messages: [] } };
+    boardRanking = ["slack:s3", `github:${pr.id}`, `jira:${issue.key}`, `slack:${dm.id}`, `slack:${mention.id}`];
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("row", { name: "New on a board" })).toBeTruthy();
+    await waitFor(() => expect(rankingCalls).toHaveLength(2));
+    expect(rankCollects).toEqual([]);
+    expect(screen.getByText("GCP ranked")).toBeTruthy();
   });
 
   it("loads a source itself when the boards have no list from it", async () => {
