@@ -309,7 +309,11 @@ describe("Today connections", () => {
     const sample = await screen.findByRole("table", { name: "Sample tasks" });
     expect(screen.getByText("Sample data")).toBeTruthy();
     expect(sample.querySelectorAll("tbody .task-row")).toHaveLength(4);
-    expect(within(screen.getByRole("list", { name: "Summary" })).getAllByText("No source connected yet")).toHaveLength(2);
+    // The cards count the sample rows the table shows, each marked Sample, rather than saying there is nothing.
+    const stats = within(screen.getByRole("list", { name: "Summary" }));
+    expect(stats.getByText("Open tasks").parentElement?.textContent).toBe("Open tasksSample4Until a source is connected");
+    expect(stats.getByText("Waiting on you").parentElement?.textContent).toBe("Waiting on youSample2Counted in the sample rows");
+    expect(stats.queryByText("No source connected yet")).toBeNull();
     // The note under the sample links to the Connections page, where each source has its button.
     fireEvent.click(screen.getByRole("link", { name: "Connect Slack, Jira, GitHub, Outlook or Teams" }));
     expect(screen.getByRole("heading", { name: "Connections", level: 1 })).toBeTruthy();
@@ -604,7 +608,7 @@ describe("Today boards", () => {
     const board = await screen.findByRole("row", { name: "Board 1" });
     expect(within(board).getByText("Orchestrator")).toBeTruthy();
     expect(within(board).getByText("Fetching Slack")).toBeTruthy();
-    expect(within(board).getByText("Taken over from Board 2")).toBeTruthy();
+    expect(within(board).getByText("Taken over from Board 2 at 40%")).toBeTruthy();
     expect(within(screen.getByRole("row", { name: "Board 2" })).getByText("Down")).toBeTruthy();
   });
 });

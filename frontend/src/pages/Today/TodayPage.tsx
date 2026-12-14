@@ -9,7 +9,7 @@ import { rank, rankWithGcp, rankingSignature, toItems } from "./rank";
 import type { Item } from "./rank";
 import type { Refresh, Source, SourceName } from "./sources";
 import { titles } from "./sources";
-import { isWaiting, TasksPanel, textOf, useDone } from "./Today";
+import { isWaiting, sampleItems, TasksPanel, textOf, useDone } from "./Today";
 import type { Reminder } from "./Today";
 
 // How long Today waits for a refresh before loading the sources itself. tests/integration/boards.test.ts checks a refresh
@@ -292,12 +292,14 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
     return () => window.removeEventListener("keydown", onKey);
   }, [active, refresh]);
 
-  const items = sample || loading ? null : open;
+  // With nothing connected the table shows sample rows, so the cards count those, marked Sample.
+  const items = loading ? null : sample ? sampleItems() : open;
   const waiting = items?.filter(isWaiting).length ?? 0;
+  const tag = sample ? "Sample" : undefined;
   const connected = sources.filter((source) => source.status === "ready").length;
   // Until every source has answered once, the counts are not known yet.
   const checking = sources.some((source) => source.status === "loading");
-  const missing = sample ? "No source connected yet" : "Loading your sources…";
+  const missing = "Loading your sources…";
   const last = lastRefresh(cluster);
   const now = Date.now() + offset;
 
@@ -325,8 +327,8 @@ export function TodayPage({ sources, cluster, failed, offset, active }: { source
       {sources.map((source) => source.status === "error" && <ErrorBanner key={source.name} message={`${source.title}: ${source.error}`} onRetry={() => void source.reload()} />)}
 
       <ul className="stats is-4" aria-label="Summary">
-        <Stat label="Open tasks" value={items ? String(items.length) : "—"} note={items ? "From Slack, Jira, GitHub, Outlook and Teams" : missing} />
-        <Stat label="Waiting on you" value={items ? String(waiting) : "—"} note={items ? "Direct messages and chats, pull requests and unread email" : missing} tone={waiting ? "is-ember" : ""} />
+        <Stat label="Open tasks" value={items ? String(items.length) : "—"} tag={tag} note={sample ? "Until a source is connected" : items ? "From Slack, Jira, GitHub, Outlook and Teams" : missing} />
+        <Stat label="Waiting on you" value={items ? String(waiting) : "—"} tag={tag} note={sample ? "Counted in the sample rows" : items ? "Direct messages and chats, pull requests and unread email" : missing} tone={waiting && !sample ? "is-ember" : ""} />
         <Stat label="Sources connected" value={checking ? "—" : `${connected} / ${sources.length}`} note={checking ? "Loading your sources…" : connected === sources.length ? "All five sources connected" : "Connect the rest on Connections"} />
         <Stat
           label="Last refresh"

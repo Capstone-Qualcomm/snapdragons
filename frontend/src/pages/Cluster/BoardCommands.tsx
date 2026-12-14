@@ -11,21 +11,24 @@ import type { ClusterState } from "./cluster";
 export type Run = (path: string, body?: unknown) => Promise<string | null>;
 
 type Message = { text: string; ok: boolean };
+// The command a second click must confirm, and the board it was asked for.
+type Confirming = { id: string; action: "kill" | "remove" };
 
 const tone: Record<ReturnType<typeof boardOf>["state"], Tone> = { dead: "bad", left: "off", joining: "warn", leaving: "warn", working: "busy", idle: "ok" };
 const words: Record<ReturnType<typeof boardOf>["state"], string> = { dead: "down", left: "removed", joining: "joining", leaving: "leaving", working: "working", idle: "idle" };
 
 // Every command the boards take, in one place: the ones for the whole cluster,
-// then the ones for a single agent, picked from the chips. Terminate asks once
-// more before it kills, since a killed board stays down until it is restarted.
-export function AgentCommands({ cluster, run }: { cluster: ClusterState | null; run: Run }) {
+// then the ones for a single board, picked from the chips. Terminate and Remove
+// each ask once more before they act: a terminated board stays down until it is
+// restarted, and a removed one is out of the cluster for good.
+export function BoardCommands({ cluster, run }: { cluster: ClusterState | null; run: Run }) {
   const [picked, setPicked] = useState<string | null>(null);
-  // The board a Terminate is waiting to be confirmed for. Holding its id, not a
-  // yes/no, means the confirming click can only ever kill the board it named.
-  const [confirming, setConfirming] = useState<string | null>(null);
+  // Holding the board's id, not a yes/no, means the confirming click can only
+  // ever act on the board it named.
+  const [confirming, setConfirming] = useState<Confirming | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
-  // Real boards join by themselves, so Add Agent becomes the command a new board runs.
+  // Real boards join by themselves, so Add board becomes the command a new board runs.
   const [joining, setJoining] = useState(false);
 
   // A success note fades after a few seconds; an error stays until the next command.
@@ -40,7 +43,7 @@ export function AgentCommands({ cluster, run }: { cluster: ClusterState | null; 
   // The picked board, or the first one until one is picked or after the picked one is gone.
   const target = nodes.find((node) => node.id === picked) ?? nodes[0];
   const board = target && cluster ? boardOf(target, cluster) : null;
-  const name = target ? boardName(target.id) : "";
+  const name = target ? boardName(target.id) : "board";
   const canTerminate = Boolean(target?.up);
   const canRestart = board?.state === "dead";
   const canRemove = board ? board.state === "dead" || (Boolean(target?.up) && board.state !== "leaving") : false;
@@ -68,15 +71,14 @@ export function AgentCommands({ cluster, run }: { cluster: ClusterState | null; 
   const stall = `Only ${upAfter} of ${members} boards would be up and Raft needs ${needed}, so the cluster stops until you restart a board.`;
   const afterTerminate = breaksQuorum
     ? stall.replace("would be", "are")
-    : board?.isOrchestrator ? "The other boards will elect a new orchestrator." : board?.task ? "Its step moves to another board once its 2 s lease runs out." : "It had no step, so no work moves.";
-  // Confirm only while the board it was opened for is still the target and still up.
-  const confirmed = confirming !== null && confirming === target?.id && canTerminate;
+    : board?.isOrchestrator ? "The other boards will elect a new orchestrator." : board?.task ? "Its step moves to another board once its lease runs out." : "It had no step, so no work moves.";
+  // Confirm only while the board it was opened for is still the target and can still take it.
+  const confirmed = confirming && confirming.id === target?.id && (confirming.action === "kill" ? canTerminate : canRemove) ? confirming.action : null;
 
   return (
-    <section className="panel agent-commands" aria-labelledby="commands-title">
+    <section className="panel board-commands" aria-labelledby="commands-title">
       <header className="panel-head">
-        <h2 id="commands-title">Agent Commands</h2>
-        <span className="panel-meta">Manage your agents</span>
+        <h2 id="commands-title">Board commands</h2>
       </header>
 
       <div className="command-groups">
@@ -85,22 +87,22 @@ export function AgentCommands({ cluster, run }: { cluster: ClusterState | null; 
           <div className="command-row">
             <button className="button small primary" type="button" disabled={!cluster?.orchestrator || busy} onClick={() => void command("/api/cluster/refresh", "Refresh queued.")}>
               <Icon name="play" size={14} />
-              Run Refresh
+              Run refresh
             </button>
             {cluster?.boards ? (
               <button className="button small" type="button" aria-expanded={joining} onClick={() => setJoining(!joining)}>
                 <Icon name="plus" size={14} />
-                Connect a Board
+                Connect a board
               </button>
             ) : (
-              <button className="button small" type="button" disabled={!cluster || nodes.length >= cluster.maxNodes || busy} onClick={() => void command("/api/cluster/nodes", "Adding an agent.")}>
+              <button className="button small" type="button" disabled={!cluster || nodes.length >= cluster.maxNodes || busy} onClick={() => void command("/api/cluster/nodes", "Adding a board.")}>
                 <Icon name="plus" size={14} />
-                Add Agent
+                Add board
               </button>
             )}
-            <button className="button small" type="button" disabled={!up || busy} onClick={() => void command("/api/cluster/restart", "Restarting every agent.")}>
+            <button className="button small" type="button" disabled={!up || busy} onClick={() => void command("/api/cluster/restart", "Restarting every board.")}>
               <Icon name="restart" size={14} />
-              Restart All
+              Restart all
             </button>
             <label className="switch">
               <input type="checkbox" checked={cluster?.auto ?? false} disabled={!cluster || busy} onChange={(event) => void command("/api/cluster/auto", `Auto refresh ${event.target.checked ? "on" : "off"}.`, { on: event.target.checked })} />
@@ -119,10 +121,10 @@ export function AgentCommands({ cluster, run }: { cluster: ClusterState | null; 
           )}
         </div>
 
-        <div className="command-group" role="group" aria-labelledby="commands-agent">
-          <h3 className="command-label" id="commands-agent">Agent</h3>
+        <div className="command-group" role="group" aria-labelledby="commands-board">
+          <h3 className="command-label" id="commands-board">Board</h3>
           <div className="command-row">
-            <div className="chips target-chips" role="group" aria-label="Target agent">
+            <div className="chips target-chips" role="group" aria-label="Target board">
               {cluster && nodes.map((node) => {
                 const { state, isOrchestrator } = boardOf(node, cluster);
                 return (
@@ -137,29 +139,41 @@ export function AgentCommands({ cluster, run }: { cluster: ClusterState | null; 
             </div>
           </div>
           <div className="command-row">
-            {confirmed ? (
+            {confirmed === "kill" ? (
               <>
-                <button className="button small is-danger" type="button" disabled={busy} onClick={() => void command(`/api/cluster/nodes/${confirming}/kill`, `Terminated ${name}. ${afterTerminate}`)}>
+                <button className="button small is-danger" type="button" disabled={busy} onClick={() => void command(`/api/cluster/nodes/${confirming!.id}/kill`, `Terminated ${name}. ${afterTerminate}`)}>
                   <Icon name="power" size={14} />
-                  Confirm Terminate
+                  Confirm terminate
                 </button>
                 <button className="button small quiet" type="button" onClick={() => setConfirming(null)}>Cancel</button>
-                <span className={`command-hint${breaksQuorum ? " is-warn" : ""}`}>{breaksQuorum ? stall : `${name} stops at once, like a board losing power.`}</span>
+                <span className={`command-hint${breaksQuorum ? " is-warn" : ""}`}>{breaksQuorum ? stall : `${name} stops at once, like a board losing power. Restart brings it back.`}</span>
+              </>
+            ) : confirmed === "remove" ? (
+              <>
+                <button className="button small is-danger" type="button" disabled={busy} onClick={() => void command(`/api/cluster/nodes/${confirming!.id}/remove`, `${name} leaves the cluster after its current step.`)}>
+                  <Icon name="trash" size={14} />
+                  Confirm remove
+                </button>
+                <button className="button small quiet" type="button" onClick={() => setConfirming(null)}>Cancel</button>
+                <span className="command-hint is-warn">{name} finishes its step and leaves the cluster for good. This can’t be undone; it would have to join again as a new board.</span>
               </>
             ) : (
               <>
-                <button className="button small is-kill" type="button" disabled={!canTerminate || busy} onClick={() => setConfirming(target!.id)}>
+                <button className="button small is-kill" type="button" disabled={!canTerminate || busy} onClick={() => setConfirming({ id: target!.id, action: "kill" })}>
                   <Icon name="power" size={14} />
-                  Terminate Agent
+                  Terminate {name}
                 </button>
                 <button className="button small" type="button" disabled={!canRestart || busy} onClick={() => void command(nodePath("start"), `Restarting ${name} from what it saved.`)}>
                   <Icon name="restart" size={14} />
-                  Restart Agent
+                  Restart {name}
                 </button>
-                <button className="button small quiet" type="button" disabled={!canRemove || busy} onClick={() => void command(nodePath("remove"), `${name} leaves the cluster after its current step.`)}>
-                  <Icon name="trash" size={14} />
-                  Remove Agent
-                </button>
+                <span className="command-apart">
+                  <button className="button small quiet is-kill" type="button" disabled={!canRemove || busy} onClick={() => setConfirming({ id: target!.id, action: "remove" })}>
+                    <Icon name="trash" size={14} />
+                    Remove {name} from the cluster
+                  </button>
+                  <span className="command-hint">Can’t be undone</span>
+                </span>
               </>
             )}
           </div>

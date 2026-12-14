@@ -62,18 +62,30 @@ export function RelativeTime({ value }: { value: string | number }) {
 }
 
 // A stat card: a plain label, one big value with its unit, and a line saying what it counts.
-export function Stat({ label, value, note, tone = "" }: { label: string; value: string; note: string; tone?: string }) {
+// tag marks a value that is not the person's own, such as "Sample".
+export function Stat({ label, value, note, tone = "", tag }: { label: string; value: string; note: string; tone?: string; tag?: string }) {
   return (
     <li className={`stat ${tone}`}>
-      <span className="stat-label">{label}</span>
+      <span className="stat-label">{label}{tag && <span className="stat-tag">{tag}</span>}</span>
       <strong className="stat-value">{value}</strong>
       <span className="stat-note">{note}</span>
     </li>
   );
 }
 
-// "12 s ago", "3 min ago".
+// "12 s ago", "3 min ago", "5 h ago", "9 d ago".
 export function ago(ms: number) {
   const s = Math.max(0, Math.round(ms / 1000));
-  return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.floor(s / 60)} min ago` : `${Math.floor(s / 3600)} h ago`;
+  return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 48 * 3600 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86_400)} d ago`;
+}
+
+// When something happened, readable at a glance in a log: "12 s ago" within the hour,
+// then "Today, 2:42 PM", "Yesterday, 9:51 AM" or "Dec 8, 9:51 AM".
+export function stamp(at: number, now = Date.now()) {
+  if (now - at < 3_600_000) return ago(now - at);
+  const time = new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const day = (value: number) => new Date(value).toDateString();
+  if (day(at) === day(now)) return `Today, ${time}`;
+  if (day(at) === day(now - 86_400_000)) return `Yesterday, ${time}`;
+  return `${new Date(at).toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
 }

@@ -27,25 +27,35 @@
 .logo-img.logo-github { filter: var(--logo-filter); }
 
 .icon-tile {
-  --tint: #64748b;
+  --tint: var(--ink-soft);
   display: inline-grid;
   width: 28px;
   height: 28px;
   flex: none;
   place-items: center;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--tint) 13%, var(--paper));
+  background: color-mix(in srgb, var(--tint) 12%, var(--paper));
   color: var(--tint);
 }
 
-.tint-mail, .tint-reply, .tint-chat { --tint: #3b82f6; }
-.tint-globe, .tint-search { --tint: #0d9488; }
-.tint-calendar { --tint: #8b5cf6; }
-.tint-resume, .tint-paper { --tint: #6366f1; }
-.tint-invoice { --tint: #ca8a04; }
-.tint-log, .tint-diff { --tint: #0891b2; }
-.tint-doc, .tint-list, .tint-rank, .tint-merge { --tint: #64748b; }
-.tint-slack, .tint-jira, .tint-github { --tint: #64748b; }
+/* Each kind of work keeps a tint of its own, all warm or earthy, none of them purple. */
+.tint-mail, .tint-reply, .tint-chat { --tint: #3a6ea5; }
+.tint-globe, .tint-search { --tint: #1f7f72; }
+.tint-calendar { --tint: #b26b12; }
+.tint-resume, .tint-paper { --tint: #b4532a; }
+.tint-invoice { --tint: #8a7414; }
+.tint-log, .tint-diff { --tint: #2f7a8c; }
+.tint-doc, .tint-list, .tint-rank, .tint-merge { --tint: var(--ink-soft); }
+.tint-slack, .tint-jira, .tint-github { --tint: var(--ink-soft); }
+
+@media (prefers-color-scheme: dark) {
+  .tint-mail, .tint-reply, .tint-chat { --tint: #7fa8d6; }
+  .tint-globe, .tint-search { --tint: #5fb8a9; }
+  .tint-calendar { --tint: #e0a24f; }
+  .tint-resume, .tint-paper { --tint: #e48a5f; }
+  .tint-invoice { --tint: #c9b35a; }
+  .tint-log, .tint-diff { --tint: #6fb2c2; }
+}
 
 .count {
   min-width: 20px;
@@ -67,7 +77,7 @@
 }
 
 .logo-github { filter: var(--logo-filter); }
-.logo-teams { color: #6264a7; }
+.logo-teams { color: #3a6ea5; }
 
 /* A status dot. Busy ones pulse softly. */
 .dot {
@@ -115,12 +125,12 @@
 /* Buttons: one primary (ember) per screen; the rest are quiet. */
 .button {
   display: inline-flex;
-  min-height: 36px;
+  min-height: 32px;
   flex: none;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 0 14px;
+  padding: 0 12px;
   border: 1px solid var(--rule-strong);
   border-radius: var(--radius);
   background: var(--paper);
@@ -140,14 +150,14 @@
 .button.primary {
   border-color: transparent;
   background: var(--ember);
-  box-shadow: 0 1px 2px rgb(255 75 20 / 25%);
+  box-shadow: none;
   color: #fff;
 }
 
 .button.primary:hover:not(:disabled) { background: var(--ember-ink); }
 
 .button.small {
-  min-height: 30px;
+  min-height: 28px;
   padding: 0 10px;
   font-size: 13px;
 }

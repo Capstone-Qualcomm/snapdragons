@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { appPath } from "../../lib/urls";
 import { ErrorBanner, SourceLogo, StatusDot } from "../../components/ui";
 import { Icon } from "../../components/Icon";
@@ -40,6 +41,7 @@ export function DocumentsPage({ notion }: { notion: Source<NotionPage> }) {
   }, []);
 
   const searching = Boolean(normalizedQuery);
+  const listed = notion.status === "ready" || hasLoadedList;
   const pattern = searching ? new RegExp(normalizedQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") : null;
   const allDocuments = notion.items.map((document) => ({ ...document, app: "notion" }));
   const matchingDocuments = allDocuments.filter((document) =>
@@ -59,7 +61,7 @@ export function DocumentsPage({ notion }: { notion: Source<NotionPage> }) {
       <header className="page-head">
         <div className="page-title">
           <h1>Documents</h1>
-          <p className="lede">Browse documents from connected sources. Search by title to find documents beyond the first 20.</p>
+          <p className="lede">Your Notion pages, newest edits first. Search by title to find pages beyond the first 20.</p>
         </div>
         {(notion.status === "ready" || hasLoadedList) && (
           <button className="button quiet documents-refresh" type="button" disabled={notion.syncing} onClick={() => void notion.reload()}>
@@ -69,7 +71,8 @@ export function DocumentsPage({ notion }: { notion: Source<NotionPage> }) {
         )}
       </header>
 
-      <div className="documents-search">
+      {/* Searching and filtering need a list to work on, so they wait for the first one. */}
+      {listed && <div className="documents-search">
         <Icon name="search" size={18} />
         <label className="sr-only" htmlFor="document-search">Search documents</label>
         <input
@@ -78,9 +81,9 @@ export function DocumentsPage({ notion }: { notion: Source<NotionPage> }) {
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder="Search documents"
-          disabled={notion.status !== "ready" && !hasLoadedList}
         />
-        <details className="documents-filter" ref={filterRef}>
+        {/* With one app there is nothing to filter by, so the filter waits for a second. */}
+        {documentApps.length > 1 && <details className="documents-filter" ref={filterRef}>
           <summary className="documents-filter-button" aria-label="Filter documents by app">
             <Icon name="filter" size={16} />
             Filter
@@ -101,29 +104,28 @@ export function DocumentsPage({ notion }: { notion: Source<NotionPage> }) {
             ))}
             {selectedApps !== null && <button className="text-button" type="button" onClick={() => setSelectedApps(null)}>All apps</button>}
           </div>
-        </details>
-      </div>
+        </details>}
+      </div>}
 
       {notion.status === "unconfigured" && (
-        <div className="documents-state">
-          <SourceLogo name="notion" />
-          <strong>Document sources aren’t set up on this server.</strong>
-          <span>Ask the server administrator to configure a document source.</span>
-        </div>
+        <EmptyState title="Notion isn’t set up on this server yet">
+          <p>Documents shows the Notion pages shared with Continuum. Notion has to be set up on the server before it can be connected; Connections shows where it stands.</p>
+          <a className="button small" href={appPath("connections")} data-page="connections">Open Connections</a>
+        </EmptyState>
       )}
       {notion.status === "disconnected" && (
-        <div className="documents-state">
-          <SourceLogo name="notion" />
-          <strong>Connect a document source to browse shared files.</strong>
-          <a className="button" href={appPath("auth/notion/start")}>Connect documents</a>
-        </div>
+        <EmptyState title="Connect Notion to see your documents">
+          <p>Documents shows the Notion pages you share with Continuum, newest edits first, and searches them by title.</p>
+          <a className="button small primary" href={appPath("auth/notion/start")}>Connect Notion</a>
+          <a className="text-link" href={appPath("connections")} data-page="connections">All connections</a>
+        </EmptyState>
       )}
       {notion.status === "disabled" && (
-        <div className="documents-state">
-          <SourceLogo name="notion" />
-          <strong>The document source is turned off.</strong>
-          <button className="button" type="button" disabled={notion.syncing} onClick={() => void notion.setEnabled(true)}>Turn on documents</button>
-        </div>
+        <EmptyState title="Notion is turned off">
+          <p>Turn it back on to list its pages here. Connections has the same switch.</p>
+          <button className="button small" type="button" disabled={notion.syncing} onClick={() => void notion.setEnabled(true)}>Turn on Notion</button>
+          <a className="text-link" href={appPath("connections")} data-page="connections">Open Connections</a>
+        </EmptyState>
       )}
       {notion.status === "loading" && (
         <div className="documents-state" role="status"><StatusDot tone="busy" /> Loading shared documents…</div>
@@ -163,12 +165,30 @@ export function DocumentsPage({ notion }: { notion: Source<NotionPage> }) {
               ))}
             </ul>
           ) : (
-            <div className="documents-state">
-              {searching ? `No documents found for “${normalizedQuery}”.` : "No documents were returned. Share documents with a connected source, then refresh."}
-            </div>
+            searching ? (
+              <div className="documents-state">No documents found for “{normalizedQuery}”.</div>
+            ) : (
+              <EmptyState title="No Notion pages are shared with Continuum yet">
+                <p>In Notion, share the pages you want here with the connection you made, then use Refresh documents above.</p>
+                <a className="button small" href={appPath("connections")} data-page="connections">Open Connections</a>
+              </EmptyState>
+            )
           )}
         </>
       )}
     </div>
+  );
+}
+
+// What to do when there is nothing to show yet: Notion named, and the way to Connections.
+function EmptyState({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="documents-empty" aria-label={title}>
+      <span className="documents-empty-logo"><SourceLogo name="notion" /></span>
+      <div className="documents-empty-text">
+        <h2>{title}</h2>
+        {children}
+      </div>
+    </section>
   );
 }
