@@ -10,9 +10,10 @@ permissions:
   pages: write
   id-token: write
 
+# A deploy that has started is left to finish; a newer one waits for it.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -32,5 +33,16 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: frontend/dist
+
+  # Publishing is its own job, as in GitHub's Pages template. In the same job as the upload it once asked for
+  # the site a moment after the upload and GitHub could not find it yet. Re-running only this job also
+  # publishes the same upload again, where re-running a single job uploaded a second copy and failed.
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - uses: actions/deploy-pages@v4
         id: deployment
