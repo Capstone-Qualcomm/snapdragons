@@ -28,6 +28,8 @@ STACK=${STACK:-/opt/stacks/snapdragons}
 REPO=${REPO:-$STACK/repo}
 BOARDS=${BOARDS:-q-sanyam,q-pranav,q-alex,q-matthew,q-orsat}
 APP_URL=${APP_URL:-https://qualcomm.sanyamgarg.com/snapdragons}
+# The Compose project, which names the stack's containers and volumes: the stack folder's name by default.
+PROJECT=${PROJECT:-$(basename "$STACK")}
 STAMP=$(date +%Y%m%d-%H%M%S)
 
 step() { printf '\n== %s\n' "$*"; }
@@ -91,17 +93,19 @@ else
 fi
 
 step "3. The stack from the repo's deploy/compose.yaml, without the Tailscale container (a copy of compose.yaml is kept first)"
-if has "cmp -s compose.yaml '$REPO/deploy/compose.yaml'" && ! has "docker ps -a --format '{{.Names}}' | grep -qx snapdragons-ts"; then
-  echo "Already done."
+if has "cmp -s compose.yaml '$REPO/deploy/compose.yaml'"; then
+  echo "compose.yaml already matches the repo's."
 else
   look "diff -u compose.yaml '$REPO/deploy/compose.yaml' || true"
   change "cp -p compose.yaml compose.yaml.bak-cutover-$STAMP"
   change "cp '$REPO/deploy/compose.yaml' compose.yaml"
-  change "docker compose up -d --build --remove-orphans"
 fi
+# Always, even when compose.yaml already matched: step 1 may have changed .env, or an earlier run may have
+# stopped after the copy. Compose leaves a container that is already up to date alone.
+change "docker compose up -d --build --remove-orphans"
 
-step "4. The old Tailscale state volume"
-for volume in $(docker volume ls -q | grep ts-state || true); do
+step "4. The old Tailscale state volume (this stack's only, found by its Compose labels)"
+for volume in $(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.volume=ts-state" || true); do
   change "docker volume rm '$volume'"
 done
 

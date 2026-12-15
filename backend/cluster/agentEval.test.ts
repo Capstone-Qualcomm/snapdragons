@@ -4,7 +4,7 @@ import { realModel, runTask } from "./agentEval.ts";
 import { bySteps, final, inOrder, propose, scripted, tool } from "./agentEvalScript.ts";
 import type { Policy } from "./agentEvalScript.ts";
 import { GENERIC, REPLY_TO_ANA, TASKS } from "./agentEvalTasks.ts";
-import { IDS } from "./agentEvalWorld.ts";
+import { createWorld, IDS } from "./agentEvalWorld.ts";
 import type { Json } from "./plan.ts";
 
 // Checks the agent eval's checks, both ways.
@@ -370,4 +370,18 @@ test("a step that throws twice and then answers slowly still finishes", { timeou
   const { run } = await runTask(taskById("weather"), async (messages) => (++calls <= 2 ? (undefined as unknown as string) : (await new Promise((done) => setTimeout(done, 200)), answer(messages))));
   assert.equal(run.error, null);
   assert.match(run.answer ?? "", /can't check the weather/);
+});
+
+test("a Jira update in one run shows in that run's later reads, and never in another run", async () => {
+  const issue = async (world: ReturnType<typeof createWorld>) => ((await (await world.fetchSource("jira", "/api/jira/issues/APP-112")).json()) as { issue: { status: string; priority?: string } }).issue;
+  const world = createWorld();
+  assert.equal((await issue(world)).status, "To Do");
+  assert.equal((await world.fetchSource("jira", "/api/jira/issues/APP-112", { transitionId: "31", priority: "High" })).status, 200);
+  assert.deepEqual([(await issue(world)).status, (await issue(world)).priority], ["Done", "High"]);
+  const found = (await (await world.fetchSource("jira", `/api/jira/search?jql=${encodeURIComponent("status = Done")}`)).json()) as { issues: { key: string }[] };
+  assert.ok(found.issues.some((entry) => entry.key === "APP-112"));
+  // A refused write changes nothing, and the next run starts from the same issues.
+  assert.equal((await world.fetchSource("jira", "/api/jira/issues/APP-112", { transitionId: "99" })).status, 400);
+  assert.equal((await issue(world)).status, "Done");
+  assert.equal((await issue(createWorld())).status, "To Do");
 });

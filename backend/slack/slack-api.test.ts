@@ -17,3 +17,9 @@ test("reports revoked Slack authorization", async () => {
   const api = createSlackApi({ slackConnection: { connected: true, enabled: true, connectedAt: null, userId: "U1", team: null, token: { accessToken: "bad" } }, fetchImpl: async () => Response.json({ ok: false, error: "token_revoked" }) });
   await assert.rejects(api.getMessages(), /authorization expired/i);
 });
+
+test("a server error from Slack is a failure, never a refusal, so a message Slack may have posted is not sent again", async () => {
+  const connection = { connected: true, enabled: true, connectedAt: null, userId: "U1", team: null, token: { accessToken: "token" } };
+  const api = createSlackApi({ slackConnection: connection, fetchImpl: async () => Response.json({ ok: false, error: "upstream_error" }, { status: 503 }) });
+  await assert.rejects(api.sendMessage("C1", "Hi"), (error: Error & { status?: number }) => error.status === 502 && /Slack failed \(upstream_error\)/.test(error.message));
+});

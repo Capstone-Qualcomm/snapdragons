@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runTool } from "../agentTools.ts";
 import type { Json } from "./shared.ts";
+import { TEAMS_TOOLS } from "./teams.ts";
 import { fakeSource, run } from "./testing.ts";
 import type { Seen } from "./testing.ts";
 
@@ -165,6 +166,17 @@ test("teams.send needs exactly one of chat or id, and a chat shaped like one", a
   assert.deepEqual(await source.run("teams.send", { chat: "19:a@thread.v2", id: "19:a@thread.v2:1", text: "Hi" }), { ok: false, text: either });
   assert.match((await source.run("teams.send", { chat: "C0123ABC", text: "Hi" })).text, /^chat must be a Teams chat id/);
   assert.deepEqual(asked(source.seen), []);
+});
+
+test("teams.send's target is checked before the person is asked to approve it", () => {
+  const check = (args: Record<string, Json>) => TEAMS_TOOLS.find((tool) => tool.name === "teams.send")?.check?.(args);
+  const either = "Give exactly one of chat (a chat id from teams.chats) or id (a message id).";
+  assert.equal(check({ text: "Hi" }), either);
+  assert.equal(check({ chat: "19:a@thread.v2", id: "19:a@thread.v2:1", text: "Hi" }), either);
+  assert.match(check({ chat: "C0123ABC", text: "Hi" }) ?? "", /^chat must be a Teams chat id/);
+  assert.match(check({ id: "not-an-id", text: "Hi" }) ?? "", /^id must be a Teams message id/);
+  assert.equal(check({ chat: "19:a@thread.v2", text: " " }), "text must not be empty.");
+  assert.equal(check({ chat: "19:a@thread.v2", text: "Hi" }), null);
 });
 
 test("teams.send says plainly when Teams refused, and when the message may or may not have been sent", async () => {

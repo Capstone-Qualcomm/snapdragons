@@ -30,6 +30,14 @@ function chatOf(value: Json): Json {
 
 const chatId = (value: Json, name: string) => pathId(chatOf(value), CHAT_ID, `${name} must be a Teams chat id from teams.chats (like 19:abc@thread.v2), a message id from teams.messages or teams.search, or a Teams link to either.`);
 
+// Where teams.send posts: exactly one of a message's chat (id) or a chat, each checked and ready for a path.
+function sendTarget(args: Record<string, Json>): { message?: string; chat?: string } {
+  if ((args.id === undefined) === (args.chat === undefined)) throw new Error("Give exactly one of chat (a chat id from teams.chats) or id (a message id).");
+  return args.chat === undefined
+    ? { message: pathId(args.id, TEAMS_ID, "id must be a Teams message id from teams.messages, teams.chat or teams.search, like 19:abc@thread.v2:1712345678901.") }
+    : { chat: chatId(args.chat, "chat") };
+}
+
 // What the chat is, for a person: who it is with, and its topic if it has one.
 function chatName(chat: TeamsChat): string {
   const people = chat.members.length ? snip(chat.members.join(", "), 200) : "nobody else listed";
@@ -128,13 +136,22 @@ export const TEAMS_TOOLS: Tool[] = [
       text: { type: "string", description: "The message to post." },
     },
     required: ["text"],
-    check: textWithin("text"),
+    // The target is checked here, before the person is asked to approve, so a proposal that could only fail is
+    // fixed by the model first.
+    check: (args) => {
+      try {
+        sendTarget(args);
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return textWithin("text")(args);
+    },
     async run(args, ctx) {
-      if ((args.id === undefined) === (args.chat === undefined)) throw new Error("Give exactly one of chat (a chat id from teams.chats) or id (a message id).");
       const unsure = "Whether the Teams message was sent is unknown";
-      const sent = args.chat === undefined
-        ? await send(ctx, "teams", `/api/teams/messages/${pathId(args.id, TEAMS_ID, "id must be a Teams message id from teams.messages, teams.chat or teams.search, like 19:abc@thread.v2:1712345678901.")}/message`, { text: args.text }, unsure)
-        : await send(ctx, "teams", `/api/teams/chats/${chatId(args.chat, "chat")}/messages`, { text: args.text }, unsure);
+      const target = sendTarget(args);
+      const sent = target.message
+        ? await send(ctx, "teams", `/api/teams/messages/${target.message}/message`, { text: args.text }, unsure)
+        : await send(ctx, "teams", `/api/teams/chats/${target.chat}/messages`, { text: args.text }, unsure);
       const chat = typeof sent.id === "string" && sent.id ? sent.id.slice(0, sent.id.lastIndexOf(":")) : "";
       return outcome("Sent the Teams message", chat && `https://teams.microsoft.com/l/chat/${encodeURIComponent(chat)}/0`);
     },

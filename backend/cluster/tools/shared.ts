@@ -252,12 +252,16 @@ const isPlumbing = (key: string, value: unknown) =>
   || /^image_(\d+|original)$/.test(key)
   // Only a value that is nothing but a link back to GitHub's API: text that starts with one is kept.
   || (typeof value === "string" && /^https:\/\/api\.github\.com\/\S*$/.test(value));
-// The longest single value shown; anything longer is cut, with a mark saying so.
+// The longest single value shown; anything longer is cut, with a mark saying so. Text with spaces (a long
+// paragraph, an issue's description) is kept to a much larger bound, since the model reads the answer a
+// part at a time with skip and may need all of it; a long value with no spaces is an encoded file or a token.
 const API_VALUE_MAX = 300;
+const API_TEXT_MAX = 20_000;
 
 function apiValue(value: unknown): string {
   const text = oneLine(value);
-  return text.length > API_VALUE_MAX ? `${text.slice(0, API_VALUE_MAX)}… (cut from ${count(text.length)} characters)` : text;
+  const max = /\s/.test(text) ? API_TEXT_MAX : API_VALUE_MAX;
+  return text.length > max ? `${text.slice(0, max)}… (cut from ${count(text.length)} characters)` : text;
 }
 
 // The value with nulls, empty strings, empty lists and empty objects left out, and plumbing keys too,

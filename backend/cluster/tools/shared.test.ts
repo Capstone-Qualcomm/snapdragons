@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { apiText, apiTool } from "./shared.ts";
+import { apiText, apiTool, part } from "./shared.ts";
 import { fakeSource } from "./testing.ts";
 
 // Answers shaped like the real ones from each app's API, cut down to a few items.
@@ -134,9 +134,11 @@ test("a Notion users list shows each person's name and email, without avatars or
   ].join("\n"));
 });
 
-test("a long value is cut with a mark, text is kept on one line, and an empty answer says so", () => {
-  const text = apiText({ body: `${"word ".repeat(100)}\nend` });
-  assert.equal(text, `body: ${"word ".repeat(60)}… (cut from 503 characters)`);
+test("long text is kept whole to read on with skip, a long value with no spaces is cut with a mark, text is kept on one line, and an empty answer says so", () => {
+  const paragraph = `${"word ".repeat(2000)}end`;
+  assert.equal(apiText({ body: paragraph }), `body: ${paragraph}`);
+  assert.match(part(apiText({ body: paragraph }), 9000), /end\n.*the end\.$/);
+  assert.equal(apiText({ content: "QUJD".repeat(100) }), `content: ${"QUJD".repeat(75)}… (cut from 400 characters)`);
   assert.equal(apiText({ a: "line one\n\nline two" }), "a: line one line two");
   for (const empty of [{}, [], null, { a: null, b: "", c: [], d: { e: {} } }]) assert.equal(apiText(empty), "The answer is empty.");
   assert.equal(apiText("just text"), "just text");

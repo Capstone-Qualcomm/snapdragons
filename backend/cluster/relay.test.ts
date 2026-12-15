@@ -4,12 +4,14 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer, request, type Server } from "node:http";
+import { connect } from "node:net";
 import { after, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startAgent, startHub, type Agent, type Hub } from "./relay.ts";
 
 const key = randomBytes(16).toString("hex");
 const cleanup: Array<() => Promise<unknown> | void> = [];
+const servers: Record<string, Server> = {};
 after(async () => {
   for (const close of cleanup.reverse()) await close();
 });
@@ -22,6 +24,7 @@ async function serve(name: string): Promise<number> {
     req.on("end", () => res.end(JSON.stringify({ name, path: req.url, from: req.socket.remoteAddress, ...(length ? { length } : {}) })));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  servers[name] = server;
   cleanup.push(() => new Promise((resolve) => server.close(resolve)));
   return (server.address() as { port: number }).port;
 }
@@ -113,6 +116,31 @@ test("only a node's port and the services port can be reached, and only nodes th
   assert.equal((await fetchThrough(agents["q-ann"].proxyPort, "http://q-orsat:3003/api/cluster/state")).status, 0);
   assert.equal((await fetchThrough(agents["q-ann"].proxyPort, "http://q-nobody:4101/status")).status, 0);
   assert.equal((await fetchThrough(hub.proxyPort, "http://q-orsat:4100/mail/inbox")).status, 0);
+});
+
+test("a host that is not a node is reached directly, so HTTPS calls that Node sends through the proxy still work", async () => {
+  const outside = await serve("outside");
+  for (const proxyPort of [agents["q-ann"].proxyPort, hub.proxyPort]) {
+    const answer = await fetchThrough(proxyPort, `http://127.0.0.1:${outside}/v1/models`);
+    assert.equal(answer.status, 200);
+    assert.deepEqual(JSON.parse(answer.body), { name: "outside", path: "/v1/models", from: "127.0.0.1" });
+  }
+  // Nothing listens there: the client is told the tunnel failed.
+  assert.equal((await fetchThrough(agents["q-ann"].proxyPort, "http://127.0.0.1:1/")).status, 0);
+});
+
+test("a client that leaves before its tunnel opens leaves no connection behind on the far board", async () => {
+  const open = () => new Promise<number>((resolve) => servers["q-bo"].getConnections((_e, n) => resolve(n)));
+  const before = await open();
+  for (let i = 0; i < 5; i++) {
+    const client = connect(agents["q-ann"].proxyPort, "127.0.0.1", () => {
+      client.write("CONNECT q-bo:4101 HTTP/1.1\r\nHost: q-bo:4101\r\n\r\n");
+      client.destroy();
+    });
+    client.on("error", () => {});
+  }
+  await sleep(1000);
+  assert.equal(await open(), before);
 });
 
 test("an agent with the wrong key is refused and never reachable", async () => {

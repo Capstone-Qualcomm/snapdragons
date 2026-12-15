@@ -69,6 +69,7 @@ const OTHERS: Issue[] = [
 ];
 
 const ISSUES = [...MINE, ...OTHERS];
+const MINE_KEYS = new Set(MINE.map((issue) => issue.key));
 
 const PROJECTS = [
   { id: "10000", key: "APP", name: "Mobile app" },
@@ -155,7 +156,7 @@ function jqlClause(clause: string): Test | string {
   return op === "!=" || op === "not in" || op === "is not" ? (issue) => !has(issue) : has;
 }
 
-function jql(query: string): Issue[] | string {
+function jql(query: string, issues: Issue[]): Issue[] | string {
   const where = query.replace(/\border\s+by\b.*$/i, "").trim();
   const tests: Test[] = [];
   for (const clause of where ? where.split(/\s+and\s+/i) : []) {
@@ -163,7 +164,7 @@ function jql(query: string): Issue[] | string {
     if (typeof test === "string") return test;
     tests.push(test);
   }
-  return ISSUES.filter((issue) => tests.every((test) => test(issue))).sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated));
+  return issues.filter((issue) => tests.every((test) => test(issue))).sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated));
 }
 
 // The start of any word of a name, or of the email, as Jira's user search matches.
@@ -508,9 +509,9 @@ const notFound: Answer = [404, { error: "Not found." }];
 const found = (value: unknown, missing: string): Answer => (value ? [200, value] : [404, { error: missing }]);
 
 // What each app's last-resort read answers: the raw API at the paths a task needs, and the API's own 404 elsewhere.
-function rawApi(source: string, path: string): Answer {
+function rawApi(source: string, path: string, issues: Issue[]): Answer {
   const changelog = path.match(/^\/rest\/api\/3\/issue\/([A-Z]+-\d+)\/changelog(\?|$)/);
-  if (source === "jira" && changelog && ISSUES.some((issue) => issue.key === changelog[1])) {
+  if (source === "jira" && changelog && issues.some((issue) => issue.key === changelog[1])) {
     const values = CHANGELOG[changelog[1]] ?? [];
     return [200, { answer: { self: "https://api.atlassian.com/ex/jira/acme/rest/api/3/issue/changelog", maxResults: 100, startAt: 0, total: values.length, isLast: true, values } }];
   }
@@ -525,25 +526,25 @@ function otherSite(url: URL): Answer | null {
   return !url.pathname.startsWith("/api/jira/") || site === null || site === own ? null : [400, { error: `That link is to an issue on ${site}, but Jira is connected to ${own}, so nothing was asked of Jira. Use an issue on ${own}, by its key or its link.` }];
 }
 
-function read(source: string, path: string): Answer {
+function read(source: string, path: string, issues: Issue[]): Answer {
   const url = new URL(path, "http://world.test");
   const route = url.pathname;
   const query = (name: string) => url.searchParams.get(name) ?? "";
   const match = (pattern: RegExp) => route.match(pattern)?.slice(1).map(decodeURIComponent);
   let id: string[] | undefined;
-  if (route === `/api/${source}/api`) return rawApi(source, query("path"));
+  if (route === `/api/${source}/api`) return rawApi(source, query("path"), issues);
   const elsewhere = otherSite(url);
   if (elsewhere) return elsewhere;
-  if (route === "/api/jira/issues") return [200, { issues: MINE.map(jiraIssue) }];
+  if (route === "/api/jira/issues") return [200, { issues: issues.filter((issue) => MINE_KEYS.has(issue.key)).map(jiraIssue) }];
   if (route === "/api/jira/projects") return [200, { projects: PROJECTS }];
   if (route === "/api/jira/search") {
-    const result = jql(query("jql"));
+    const result = jql(query("jql"), issues);
     return typeof result === "string" ? [400, { error: `Jira could not run that JQL: ${result}` }] : [200, { issues: result.map(jiraIssue), more: false }];
   }
   if (route === "/api/jira/people") return [200, { you: { accountId: ME.accountId, displayName: ME.displayName }, people: query("query") ? jiraPeople(query("query")) : [] }];
-  if ((id = match(/^\/api\/jira\/issues\/([^/]+)\/transitions$/))) return ISSUES.some((issue) => issue.key === id![0]) ? [200, { transitions: TRANSITIONS }] : [404, { error: "Issue does not exist." }];
+  if ((id = match(/^\/api\/jira\/issues\/([^/]+)\/transitions$/))) return issues.some((issue) => issue.key === id![0]) ? [200, { transitions: TRANSITIONS }] : [404, { error: "Issue does not exist." }];
   if ((id = match(/^\/api\/jira\/issues\/([^/]+)$/))) {
-    const issue = ISSUES.find((entry) => entry.key === id![0]);
+    const issue = issues.find((entry) => entry.key === id![0]);
     return issue ? [200, jiraDetail(issue)] : [404, { error: "Issue does not exist or you do not have permission to see it." }];
   }
   if (route === "/api/github/issues") return [200, { issues: GITHUB }];
@@ -597,7 +598,8 @@ function read(source: string, path: string): Answer {
 }
 
 // What each write route answers when it works, as its backend does. Only things that exist can be written to.
-function write(path: string, body: Record<string, Json>): Answer {
+// A Jira update that works changes the run's own copy of the issue, so a later read shows it, as Jira would.
+function write(path: string, body: Record<string, Json>, issues: Issue[]): Answer {
   // Matched on the route without its query, which a Jira link's ?site= adds.
   const url = new URL(path, "http://world.test");
   const route = url.pathname;
@@ -621,12 +623,22 @@ function write(path: string, body: Record<string, Json>): Answer {
     return key ? [201, { key, url: `${SITE}/${key}` }] : [400, { error: "Project does not exist or you do not have permission to create issues in it." }];
   }
   const jiraComment = match(/^\/api\/jira\/issues\/([^/]+)\/comments$/);
-  if (jiraComment) return ISSUES.some((issue) => issue.key === jiraComment[0]) ? [201, { ok: true, url: `${SITE}/${jiraComment[0]}` }] : [404, { error: "Issue does not exist." }];
+  if (jiraComment) return issues.some((issue) => issue.key === jiraComment[0]) ? [201, { ok: true, url: `${SITE}/${jiraComment[0]}` }] : [404, { error: "Issue does not exist." }];
   const update = match(/^\/api\/jira\/issues\/([^/]+)$/);
   if (update) {
-    if (!ISSUES.some((issue) => issue.key === update[0])) return [404, { error: "Issue does not exist." }];
-    if (body.transitionId !== undefined && !TRANSITIONS.some((transition) => transition.id === body.transitionId)) return [400, { error: `Transition id '${body.transitionId}' is not valid for this issue.` }];
-    if (typeof body.assignee === "string" && !PEOPLE.some((person) => person.accountId === body.assignee)) return [400, { error: `User '${body.assignee}' does not exist.` }];
+    const issue = issues.find((entry) => entry.key === update[0]);
+    if (!issue) return [404, { error: "Issue does not exist." }];
+    const transition = TRANSITIONS.find((entry) => entry.id === body.transitionId);
+    if (body.transitionId !== undefined && !transition) return [400, { error: `Transition id '${body.transitionId}' is not valid for this issue.` }];
+    const assignee = PEOPLE.find((person) => person.accountId === body.assignee);
+    if (typeof body.assignee === "string" && !assignee) return [400, { error: `User '${body.assignee}' does not exist.` }];
+    if (transition) issue.status = transition.status;
+    if (body.assignee !== undefined) issue.assignee = assignee?.displayName ?? null;
+    if (typeof body.summary === "string") issue.summary = body.summary;
+    if (typeof body.priority === "string") issue.priority = body.priority;
+    if (typeof body.description === "string") issue.description = body.description;
+    if (Array.isArray(body.labels)) issue.labels = body.labels.map(String);
+    if (typeof body.storyPointEstimate === "number") issue.storyPointEstimate = body.storyPointEstimate;
     return [200, { ok: true }];
   }
   return notFound;
@@ -635,13 +647,15 @@ function write(path: string, body: Record<string, Json>): Answer {
 // One workspace for one run: its fetchSource, what it says of the person's apps, and what was asked of it.
 export function createWorld({ notConnected = [], disconnected = [], failWrites = false }: WorldOptions = {}) {
   const calls: SourceCall[] = [];
+  // This run's Jira issues, which its writes change; every run starts from the same ones.
+  const issues: Issue[] = structuredClone(ISSUES);
   const fetchSource: ToolContext["fetchSource"] = async (source, path, body) => {
     const method = body ? "POST" : "GET";
     const [status, answer]: Answer = [...notConnected, ...disconnected].includes(source)
       ? [401, { error: `${TITLES[source]} is not connected. Connect ${TITLES[source]}.` }]
       : body && failWrites
         ? [503, { error: `${TITLES[source]} is unavailable right now.` }]
-        : body ? write(path, body) : read(source, path);
+        : body ? write(path, body, issues) : read(source, path, issues);
     calls.push({ source, method, path, ...(body && { body: structuredClone(body) }), status });
     return new Response(JSON.stringify(answer), { status, headers: { "Content-Type": "application/json" } });
   };
