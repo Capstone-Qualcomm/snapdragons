@@ -200,7 +200,7 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
     if (req.method !== "PUT") return [405, { error: "Only GET or PUT." }];
     const body: unknown = await readBody(req).catch(() => null);
     const { items, at } = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
-    if (!Array.isArray(items) || typeof at !== "number" || !partitions.plausible(at)) return [400, { error: "Send items as a list and at as a time that has passed." }];
+    if (!Array.isArray(items) || typeof at !== "number" || !partitions.plausible(at)) return [400, { error: "Send items as a list and at as when it was loaded, in the last 10 minutes." }];
     if (!partitions.put({ partition: number, user, source, items, at })) return [507, { error: "This board holds as many lists as it can." }];
     return [200, { stored: true }];
   }

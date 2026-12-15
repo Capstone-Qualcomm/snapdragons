@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { mock, test } from "node:test";
-import { createClusterServer, REFRESH } from "../../backend/cluster/server.ts";
+import { PARTITIONS } from "../../backend/cluster/partition.ts";
+import { createClusterServer, NODE_IDS, REFRESH } from "../../backend/cluster/server.ts";
 
 // Real node processes behind the gateway, with fast timings so each test takes seconds.
 type Run = { worker: string; from: number; outcome: string };
@@ -401,6 +402,43 @@ test("the browser that asked collects what the boards loaded, and nobody else ca
     assert.equal((await collect(job, "constructor", asker)).status, 404);
     // Collecting asked no source again: each was asked once, by a board.
     assert.equal(sources.asked.length, 5);
+  } finally {
+    cluster.close();
+    sources.server.close();
+  }
+});
+
+// Which of a cluster's nodes hold each source's list, asked of the nodes themselves.
+async function holders(nodePort: number, size: number): Promise<Record<string, string[]>> {
+  const held: Record<string, string[]> = {};
+  for (let index = 0; index < size; index++) {
+    for (let partition = 0; partition < PARTITIONS; partition++) {
+      const answer = await fetch(`http://127.0.0.1:${nodePort + index}/partitions/${partition}`).catch(() => null);
+      const { entries } = answer ? ((await answer.json()) as { entries: Array<{ source: string }> }) : { entries: [] };
+      for (const { source } of entries) (held[source] ??= []).push(NODE_IDS[index]);
+    }
+  }
+  return held;
+}
+
+test("each list is on two boards, and losing any one board loses none of them", async () => {
+  const sources = await startSources();
+  const cluster = await startCluster(4761, 3, undefined, sources.fetching);
+  const asker = { origin: APP, cookie: `sid=${SID}` };
+  try {
+    const response = await cluster.post("/api/cluster/refresh", {}, asker);
+    const job = ((await response.json()) as { job: { id: string } }).job.id;
+    await cluster.until(cluster.jobDone(job), "the refresh is done");
+
+    const held = await holders(4761, 3);
+    assert.deepEqual(Object.keys(held).sort(), ["github", "jira", "slack", "teams"]);
+    for (const [source, nodes] of Object.entries(held)) assert.equal(nodes.length, 2, `${source} is on ${nodes}`);
+
+    // The orchestrator too, so this also reads while the others elect a new one.
+    const dead = (await cluster.state()).orchestrator!;
+    assert.equal((await cluster.post(`/api/cluster/nodes/${dead}/kill`)).status, 200);
+    for (const source of Object.keys(held)) assert.equal((await cluster.post(`/api/cluster/refresh/${job}/${source}`, {}, asker)).status, 200, `${source}, held by ${held[source]}, with ${dead} dead`);
+    assert.equal(sources.asked.length, 5, "no source was asked again");
   } finally {
     cluster.close();
     sources.server.close();

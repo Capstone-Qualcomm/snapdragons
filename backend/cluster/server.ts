@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -15,6 +15,7 @@ import { call, fetchAs, listIn, MAX_TEXT, runTool, SourceError, specsFor, STORY_
 import { complete, configuredModel, jsonFrom } from "./llm.ts";
 import type { Message } from "./llm.ts";
 import { fileStorage } from "./node.ts";
+import { ownersOf, partitionOf, userKey } from "./partition.ts";
 import type { Json } from "./plan.ts";
 import { demoSample, serveDemo } from "./services.ts";
 import type { Persisted } from "./raft.ts";
@@ -63,6 +64,8 @@ const SOURCES: Record<string, { list: string; portVariable: string; defaultPort:
 // How long the gateway remembers which browser asked for a refresh, and how many it remembers at once.
 const ASKER_MS = 10 * 60_000;
 const MAX_ASKERS = 1000;
+// How long a refresh waits for a list's second copy once the first is on a board.
+const SECOND_COPY_MS = 1000;
 
 // Auto mode waits this long after a refresh finishes before starting the next.
 const AUTO_PAUSE_MS = 1500;
@@ -276,21 +279,27 @@ export function createClusterServer(options: ServerOptions = {}) {
 
   // Which browser asked for each refresh, by a random handle. The handle goes in the job, so the boards
   // can fetch as that browser; the browser's sign-in (its sid) never leaves this process. Each list a board
-  // loads waits here, under the refresh's job, until that browser collects it.
+  // loads waits on the two boards that own its partition (partition.ts) until that browser collects it.
   // An agent job's capability (caps, below) is the same kind of handle, but the two are kept apart: the
   // refresh's board protocol (/sources/:source?asker=) is only fully tested on boards, in Docker.
-  // ponytail: lists are held in memory for ASKER_MS; a gateway restart loses them and Today loads each source itself.
+  // user is the name the boards know the browser by, loadedAt when each source's list was loaded, and lists
+  // holds only a list no board could take.
+  // ponytail: askers are held in memory for ASKER_MS; a gateway restart loses them and Today loads each source itself.
   // rank says whether this refresh may spend the model ranking the list (the same allowance /api/today/rank
-  // takes from), and table is the list the boards rank, made once from the lists, the first time a board asks.
-  type Asker = { sid: string; job?: string; lists: Record<string, unknown[]>; rank: boolean; table?: { rows: Row[]; keys: string[] } };
+  // takes from), ranked is the short row and key of each item loaded, by source, and table is the list the
+  // boards rank, made once from those, the first time a board asks.
+  type Ranked = ReturnType<typeof rowOf>;
+  type Asker = { sid: string; user: string; job?: string; loadedAt: Record<string, number>; lists: Record<string, unknown[]>; rank: boolean; ranked: Record<string, Ranked[]>; table?: { rows: Row[]; keys: string[] } };
   const askers = new Map<string, Asker>();
+  // New each time the gateway starts, since it forgets its askers then too.
+  const userSecret = randomBytes(32).toString("hex");
   function rememberAsker(sid: string): string {
     // Oldest first, so a flood of refreshes forgets the oldest askers, not the newest.
     while (askers.size >= MAX_ASKERS) askers.delete(askers.keys().next().value!);
     const handle = randomUUID();
     const rank = rankings.allows(sid);
     if (rank) rankings.add(sid);
-    askers.set(handle, { sid, lists: {}, rank });
+    askers.set(handle, { sid, user: userKey(sid, userSecret), loadedAt: {}, lists: {}, rank, ranked: {} });
     // Forgotten on time even if no other refresh comes, so the lists do not outlive ASKER_MS.
     setTimeout(() => askers.delete(handle), ASKER_MS).unref();
     return handle;
@@ -309,10 +318,9 @@ export function createClusterServer(options: ServerOptions = {}) {
     const rows: Row[] = [];
     const keys: string[] = [];
     for (const source of REFRESH.sources) {
-      for (const raw of asked.lists[source] ?? []) {
+      for (const { row, key } of asked.ranked[source] ?? []) {
         if (rows.length >= MAX_RANK_ROWS) break;
-        const { row, key } = rowOf(source, (raw ?? {}) as Record<string, unknown>, String(rows.length));
-        rows.push(row);
+        rows.push({ ...row, id: String(rows.length) });
         keys.push(key);
       }
     }
@@ -336,6 +344,46 @@ export function createClusterServer(options: ServerOptions = {}) {
     return [200, { rows: rows.slice(from, to) }];
   }
 
+  // Where one person's list from a source lives: its path on a board, and the boards that own its partition.
+  // Both come from the members alone, so nothing keeps a record of what is where.
+  async function placeOf(user: string, name: string): Promise<{ path: string; owners: string[]; up: Set<string> }> {
+    const nodes = await statuses();
+    // Mid-election there is no orchestrator to ask, but every node knows the members.
+    const members = (orchestratorOf(nodes) ?? queueSource(nodes))?.members ?? lastMembers;
+    const partition = partitionOf(user, name);
+    return { path: `/partitions/${partition}/${user}/${name}`, owners: ownersOf(partition, members), up: new Set(nodes.map((node) => node.id)) };
+  }
+
+  // Puts a loaded list on both boards that own its partition. Once one has it, the other gets SECOND_COPY_MS
+  // more: a board that just lost power leaves its request hanging, and the refresh must not wait on it. With
+  // no copy made (no board up, or they run code from before this), the gateway holds the list itself, so a
+  // refresh never loses what it loaded.
+  async function keepList(asked: Asker, name: string, items: unknown[]): Promise<void> {
+    const at = Date.now();
+    const { path, owners } = await placeOf(asked.user, name);
+    const copies = owners.map((id) => nodeJson(id, path, { items, at }, partitionMs, "PUT"));
+    const stored = await Promise.any(copies).then(() => true, () => false);
+    if (stored) await Promise.race([Promise.allSettled(copies), new Promise((resolve) => setTimeout(resolve, SECOND_COPY_MS).unref())]);
+    // A step fetched twice, its first board having died, may end in either order. The later list counts.
+    if (at < (asked.loadedAt[name] ?? 0)) return;
+    if (stored) delete asked.lists[name];
+    else asked.lists[name] = items;
+    asked.loadedAt[name] = at;
+  }
+
+  // Reads a list back from the first owner that has it, trying the ones that are up first. A copy from
+  // before this refresh loaded the source is passed over: that board missed the newer one.
+  async function keptList(asked: Asker, name: string): Promise<unknown[] | undefined> {
+    if (!Object.hasOwn(asked.loadedAt, name)) return undefined;
+    if (asked.lists[name]) return asked.lists[name];
+    const { path, owners, up } = await placeOf(asked.user, name);
+    for (const id of [...owners.filter((owner) => up.has(owner)), ...owners.filter((owner) => !up.has(owner))]) {
+      const entry = await nodeJson<{ items: unknown[]; at: number }>(id, path, undefined, partitionMs).catch(() => null);
+      if (entry && entry.at >= asked.loadedAt[name]) return entry.items;
+    }
+    return undefined;
+  }
+
   // One source's list for a board, loaded from the source's backend as the browser behind the handle.
   async function sourceList(name: string, handle: string | null): Promise<[number, unknown]> {
     // hasOwn, so a name like "constructor" is not found on the object's prototype.
@@ -346,7 +394,9 @@ export function createClusterServer(options: ServerOptions = {}) {
     try {
       // Loaded the way a tool loads it, so a refresh and an agent job say the same about a source that fails.
       const items = listIn<unknown>(await call({ fetchSource: fetchAs(asked.sid, sourceUrl, appOrigin) }, name, `/api/${name}/${source.list}`), source.list, name);
-      asked.lists[name] = items;
+      asked.ranked[name] = items.slice(0, MAX_RANK_ROWS).map((raw) => rowOf(name, (raw ?? {}) as Record<string, unknown>, ""));
+      // Kept before the board hears back, so the list is there to collect once its step is done.
+      await keepList(asked, name, items);
       return [200, { items }];
     } catch (cause) {
       if (!(cause instanceof SourceError)) throw cause;
@@ -545,9 +595,9 @@ export function createClusterServer(options: ServerOptions = {}) {
   }
 
   // A list the boards loaded in a refresh, for the browser that asked for it and nobody else.
-  function collectedList(job: string, name: string, sid: string | undefined): [number, unknown] {
+  async function collectedList(job: string, name: string, sid: string | undefined): Promise<[number, unknown]> {
     const asked = [...askers.values()].find((entry) => entry.job === job && entry.sid === sid);
-    const items = asked && Object.hasOwn(asked.lists, name) ? asked.lists[name] : undefined;
+    const items = asked && (await keptList(asked, name));
     if (!items) return [404, { error: "This refresh has no list from that source for this browser." }];
     return [200, { [SOURCES[name].list]: items }];
   }
@@ -632,9 +682,9 @@ export function createClusterServer(options: ServerOptions = {}) {
     children.clear();
   }
 
-  async function nodeJson<T>(id: string, path: string, body?: unknown, timeoutMs = statusMs): Promise<T> {
+  async function nodeJson<T>(id: string, path: string, body?: unknown, timeoutMs = statusMs, method = body === undefined ? "GET" : "POST"): Promise<T> {
     const response = await fetch(address(id) + path, {
-      method: body === undefined ? "GET" : "POST",
+      method,
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -718,6 +768,8 @@ export function createClusterServer(options: ServerOptions = {}) {
   }
   // A board sends a whole queue through its relay, which takes longer than a status.
   const queueMs = boards ? 10_000 : statusMs;
+  // And so does a person's whole list from a source, to a board or back.
+  const partitionMs = boards ? 5000 : 2000;
 
   async function remindersFor(sid: string): Promise<Reminder[]> {
     const source = queueSource(await statuses());
@@ -959,7 +1011,7 @@ export function createClusterServer(options: ServerOptions = {}) {
       const collect = url.pathname.match(/^\/api\/cluster\/refresh\/(J-\d+)\/([a-z]+)$/);
       if (post && collect) {
         if (!fromApp(req)) return send(res, 403, { error: "This request must come from the application." });
-        const [status, body] = collect[2] === "rank" ? await collectedRank(collect[1], sidOf(req)) : collectedList(collect[1], collect[2], sidOf(req));
+        const [status, body] = collect[2] === "rank" ? await collectedRank(collect[1], sidOf(req)) : await collectedList(collect[1], collect[2], sidOf(req));
         return send(res, status, body);
       }
       if (post && url.pathname === "/api/today/rank") {

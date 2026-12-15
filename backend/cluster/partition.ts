@@ -42,8 +42,8 @@ export function partitionsOf(member: string, members: readonly string[], partiti
 }
 
 // What one board keeps of the partitions it owns: each person's latest list from each
-// source. Only in memory, like the gateway's lists today, so nothing private reaches a
-// disk, and each list is dropped KEEP_MS after it was fetched.
+// source. Only in memory, so nothing private reaches a disk, and each list is dropped
+// KEEP_MS after it was fetched.
 export const KEEP_MS = 10 * 60_000;
 export const MAX_ENTRIES = 1000;
 // How far ahead of this board's clock a list's time may be: boards' clocks drift a little,
@@ -65,8 +65,9 @@ export function createPartitionStore({ keepMs = KEEP_MS, maxEntries = MAX_ENTRIE
     // Drops what is older than keepMs. Every call runs it, and the node runs it on a timer too,
     // so a board that goes quiet still lets go of people's lists on time.
     prune,
-    // Whether a list's time is one this store will take: not from further ahead than maxAheadMs.
-    plausible: (at: number) => Number.isFinite(at) && at <= now() + maxAheadMs,
+    // Whether a list's time is one this store will take: not from further ahead than maxAheadMs, nor already
+    // older than keepMs. A board whose clock is far off refuses a list rather than drop it and say it kept it.
+    plausible: (at: number) => Number.isFinite(at) && at <= now() + maxAheadMs && at >= now() - keepMs,
     // Keeps the newer of two copies, so a late or replayed write cannot undo a fresher one.
     // False when the board is full and this would be a new entry. A time from the future is ignored.
     put(entry: Entry): boolean {
