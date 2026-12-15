@@ -63,7 +63,7 @@ Doesn't work, or has limits:
 
 - The boards cannot run the model. Every model call goes through the gateway to GCP (or your own model server).
 - Failover needs at least three boards, since Raft needs a majority. With most boards down, the cluster stops and Today loads the sources itself.
-- The gateway keeps some state only in memory: the lists boards loaded for a refresh, and an agent job's access to your apps. A gateway restart loses them. Today then loads each source itself, and a running agent job's tool calls are refused.
+- The gateway keeps some state only in memory: which browser asked for a refresh, and an agent job's access to your apps. A gateway restart loses them. Today then loads each source itself, and a running agent job's tool calls are refused.
 - Teams works only with Microsoft work or school accounts, and some organizations need an admin to approve the app. Outlook shows unread mail from the last 72 hours only.
 - Today waits a fixed 30 seconds for a refresh before loading the sources itself, and when it opens and starts a refresh, each source is loaded twice (once by the page, once by the boards).
 - A streamed model reply is checked by Model Armor only after it has finished, so a blocked reply has already been shown.

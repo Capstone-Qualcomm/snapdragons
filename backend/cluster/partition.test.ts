@@ -110,3 +110,9 @@ test("a store ignores a list timed further ahead than its clock allows, so it ca
   store.put(entry(1000, ["now"]));
   assert.deepEqual(store.get(4, user, "jira")?.items, ["now"]);
 });
+
+test("a list already older than the store keeps is not one it will take, so a board with a wrong clock refuses it", () => {
+  const store = createPartitionStore({ keepMs: 100, now: () => 1000 });
+  assert.equal(store.plausible(900), true);
+  assert.equal(store.plausible(899), false);
+});

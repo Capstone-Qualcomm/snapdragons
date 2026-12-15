@@ -246,6 +246,124 @@ test("the services give no source list for an unknown source, or for a handle th
   assert.equal(asked, 0);
 });
 
+// Two stand-in boards behind the gateway, and a Jira that serves whatever is in issues. Each board keeps the
+// lists it is sent, as a real one does, unless down (it cuts the connection), hung (it never answers, as when
+// its power was just pulled) or old (it has no such route).
+async function refreshOnBoards(nodePort: number) {
+  type Held = { items: unknown[]; at: number };
+  type Board = { id: string; held: Map<string, Held>; down: boolean; hung: boolean; old: boolean };
+  const boards: Board[] = ["Q-01", "Q-02"].map((id) => ({ id, held: new Map(), down: false, hung: false, old: false }));
+  let asker = "";
+  let jobs = 0;
+  for (const [index, board] of boards.entries()) {
+    const node = createServer(async (req, res) => {
+      if (board.down) return void req.socket.destroy();
+      if (board.hung) return;
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      const answer = (status: number, body: unknown) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+      if (req.url === "/status") return answer(200, { id: board.id, role: index ? "worker" : "orchestrator", term: 1, orchestrator: "Q-01", votedFor: "Q-01", votes: ["Q-01"], members: ["Q-01", "Q-02"], commitIndex: 1, lastIndex: 1 });
+      if (req.url === "/client") {
+        asker = JSON.parse(raw).fetch.asker;
+        return answer(200, { result: { id: `J-${++jobs}` } });
+      }
+      if (!req.url!.startsWith("/partitions/") || board.old) return answer(404, { error: "Not found." });
+      if (req.method === "PUT") {
+        board.held.set(req.url!, JSON.parse(raw));
+        return answer(200, { stored: true });
+      }
+      const held = board.held.get(req.url!);
+      return held ? answer(200, held) : answer(404, { error: "Not held here." });
+    });
+    servers.add(node);
+    await new Promise<void>((resolve) => node.listen(nodePort + index, "127.0.0.1", resolve));
+  }
+  const source = { issues: [{ key: "QT1S-1" }] as unknown[] };
+  const jira = createServer((_req, res) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ issues: source.issues })));
+  servers.add(jira);
+  await new Promise<void>((resolve) => jira.listen(0, "127.0.0.1", resolve));
+  const { server, servicesServer } = createClusterServer({ port: 0, nodePort, appUrl: "http://app.test", sourceUrls: { jira: `http://127.0.0.1:${(jira.address() as AddressInfo).port}` } });
+  for (const each of [server, servicesServer]) {
+    servers.add(each);
+    await new Promise<void>((resolve) => each.listen(0, "127.0.0.1", resolve));
+  }
+  const url = (each: Server) => `http://127.0.0.1:${(each.address() as AddressInfo).port}`;
+  const page = (path: string, sid = "ab".repeat(32)) => fetch(url(server) + path, { method: "POST", body: "{}", headers: { origin: "http://app.test", cookie: `sid=${sid}` } });
+  return {
+    boards,
+    source,
+    // A refresh whose Jira step a board has fetched, by job id.
+    async refresh(): Promise<string> {
+      const { job } = await (await page("/api/cluster/refresh")).json();
+      assert.equal((await fetch(`${url(servicesServer)}/sources/jira?asker=${asker}`)).status, 200);
+      return job.id;
+    },
+    rows: async () => (await (await fetch(`${url(servicesServer)}/rank/rows?asker=${asker}&from=0&to=1`)).json()).rows,
+    collect: (job: string, sid?: string) => page(`/api/cluster/refresh/${job}/jira`, sid),
+  };
+}
+
+test("a loaded list goes to both boards that own its partition, under a name that is not the sign-in, and is read back if either dies", async () => {
+  const { boards, refresh, collect } = await refreshOnBoards(4931);
+  const job = await refresh();
+  for (const { held } of boards) {
+    assert.equal(held.size, 1);
+    const [[path, { items }]] = [...held];
+    assert.match(path, /^\/partitions\/\d+\/[0-9a-f]{32}\/jira$/);
+    assert.ok(!path.includes("ab".repeat(16)), "the path does not hold the sid");
+    assert.deepEqual(items, [{ key: "QT1S-1" }]);
+  }
+  for (const dead of boards) {
+    dead.down = true;
+    const answer = await collect(job);
+    assert.equal(answer.status, 200, `${dead.id} is down`);
+    assert.deepEqual(await answer.json(), { issues: [{ key: "QT1S-1" }] });
+    dead.down = false;
+  }
+  assert.equal((await collect(job, "cd".repeat(32))).status, 404, "another browser gets nothing");
+  // The gateway keeps no copy of its own once a board has one, so with both down there is none.
+  for (const board of boards) board.down = true;
+  assert.equal((await collect(job)).status, 404);
+});
+
+test("a board that missed a newer list does not answer with its old one", async () => {
+  const { boards, source, refresh, collect } = await refreshOnBoards(4934);
+  await refresh();
+  for (const behind of boards) {
+    behind.down = true;
+    source.issues = [{ key: `missed by ${behind.id}` }];
+    const job = await refresh();
+    behind.down = false;
+    assert.deepEqual(await (await collect(job)).json(), { issues: source.issues });
+  }
+});
+
+test("a board that stops answering holds a refresh up for about a second, not until its request times out", async () => {
+  const { boards, refresh, collect } = await refreshOnBoards(4943);
+  boards[1].hung = true;
+  const started = Date.now();
+  const job = await refresh();
+  // A status check that times out (0.4 s, twice: the refresh, then the list), then the second copy's second.
+  assert.ok(Date.now() - started < 2500, `it took ${Date.now() - started} ms`);
+  assert.equal((await collect(job)).status, 200);
+});
+
+test("the gateway holds a list itself when no board takes it, as when they run code from before partitions", async () => {
+  const { boards, refresh, collect } = await refreshOnBoards(4937);
+  for (const board of boards) board.old = true;
+  const job = await refresh();
+  assert.deepEqual(await (await collect(job)).json(), { issues: [{ key: "QT1S-1" }] });
+});
+
+test("the boards' ranking rows do not wait on the boards that hold the lists", async () => {
+  const { boards, refresh, rows } = await refreshOnBoards(4940);
+  await refresh();
+  for (const board of boards) board.down = true;
+  const [row] = await rows();
+  assert.equal(row.id, "0");
+  assert.equal(row.source, "jira");
+});
+
 test("a job of the removed private scenario, still in a saved log, is shown to nobody; a demo plan is shown to everyone", () => {
   const state = {
     nodes: [], workers: [], terms: [], events: [],
