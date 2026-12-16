@@ -7,7 +7,7 @@ import type { Persisted, Raft } from "./raft.ts";
 // A whole cluster in one process: a clock the test moves by hand, a network
 // that can drop a node, and storage that survives a node being restarted.
 // Nodes in `older` answer as a node from before pre-votes did: every vote request is a real vote.
-function testCluster(ids: string[], { snapshotEvery = 300, older = new Set<string>() } = {}) {
+function testCluster(ids: string[], { snapshotEvery = 300, older = new Set<string>(), preferred = undefined as string | undefined } = {}) {
   let time = 0;
   const nodes = new Map<string, { raft: Raft; queue: ReturnType<typeof createQueue> }>();
   const disks = new Map<string, Persisted>();
@@ -22,6 +22,7 @@ function testCluster(ids: string[], { snapshotEvery = 300, older = new Set<strin
       bootstrap,
       machine: queue,
       snapshotEvery,
+      preferred,
       now: () => time,
       storage: { load: () => structuredClone(disks.get(id) ?? null), save: (data) => disks.set(id, structuredClone(data)) },
       send: async (to, type, body) => {
@@ -410,4 +411,35 @@ test("a node too far behind gets a snapshot instead of the whole log", async () 
   await cluster.run(1000);
   assert.equal(jobNames(cluster.nodes.get(behind)!.queue).length, 12);
   assert.equal(cluster.nodes.get(behind)!.raft.status().lastIndex, orchestrator.status().lastIndex);
+});
+
+test("the preferred node leads whenever it is up: another leads only while it is down, and hands back once it returns", async () => {
+  const cluster = testCluster(["A", "B", "C", "D", "E"], { preferred: "E" });
+  await cluster.elect();
+  await cluster.run(3000);
+  assert.equal(cluster.orchestrator()?.status().id, "E");
+  assert.ok([...cluster.nodes.values()].every(({ raft }) => raft.status().orchestrator === "E"));
+  await cluster.orchestrator()!.submit(job("before"));
+
+  cluster.cutOff.add("E");
+  await cluster.run(12_000);
+  const stand = cluster.orchestrator()!;
+  assert.notEqual(stand.status().id, "E");
+  await stand.submit(job("while E was down"));
+  await cluster.run(3000);
+  assert.equal(cluster.orchestrator()?.status().id, stand.status().id, "no handover to a node that is down");
+
+  cluster.cutOff.delete("E");
+  await cluster.run(5000);
+  assert.equal(cluster.orchestrator()?.status().id, "E");
+  await cluster.orchestrator()!.submit(job("after"));
+  await cluster.run(1000);
+  for (const [id, { queue }] of cluster.nodes) assert.deepEqual(jobNames(queue), ["before", "while E was down", "after"], id);
+});
+
+test("without a preferred node nothing hands over", async () => {
+  const cluster = testCluster(["A", "B", "C"]);
+  const first = await cluster.elect();
+  await cluster.run(5000);
+  assert.equal(cluster.orchestrator(), first);
 });

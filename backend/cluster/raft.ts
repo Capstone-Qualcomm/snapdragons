@@ -16,12 +16,16 @@ export type Persisted = { term: number; votedFor: string | null; log: Entry[]; s
 // preVote asks only whether this node would vote for the candidate at that term, and changes nothing on it.
 // A node from before pre-votes ignores the flag and votes for real, which is safe: the candidate then runs
 // for that very term, and that node's vote is already its own.
-export type VoteRequest = { term: number; candidate: string; lastIndex: number; lastTerm: number; preVote?: boolean };
+// transfer marks an election the orchestrator asked for, to hand over to the preferred node: voters do not
+// wait out the orchestrator's silence first (Raft thesis section 3.10).
+export type VoteRequest = { term: number; candidate: string; lastIndex: number; lastTerm: number; preVote?: boolean; transfer?: boolean };
 export type VoteReply = { term: number; granted: boolean };
 export type AppendRequest = {
   term: number;
   orchestrator: string;
   orchestratorCommit: number;
+  // The orchestrator handing over to this node, which runs for orchestrator at once once it has these entries.
+  transferTo?: string;
   // Either a run of entries after prevIndex, or a snapshot for a node that is too far behind.
   prevIndex?: number;
   prevTerm?: number;
@@ -51,6 +55,9 @@ type RaftOptions = {
   random?: () => number;
   // Called on the orchestrator once its own removal from the cluster is committed.
   onRemoved?: () => void;
+  // The node that should be orchestrator whenever it is a member, answering and up to date. Another
+  // orchestrator hands over to it as soon as it is.
+  preferred?: string;
 };
 
 export class NotOrchestrator extends Error {
@@ -60,7 +67,7 @@ export class NotOrchestrator extends Error {
 }
 
 export function createRaft(options: RaftOptions) {
-  const { id, machine, storage, heartbeatMs = 300, electionMs = [1500, 3000], snapshotEvery = 300 } = options;
+  const { id, machine, storage, heartbeatMs = 300, electionMs = [1500, 3000], snapshotEvery = 300, preferred } = options;
   const now = options.now ?? Date.now;
   const random = options.random ?? Math.random;
   const send = options.send as (to: string, type: "vote" | "append", body: VoteRequest | AppendRequest) => Promise<never>;
@@ -92,6 +99,8 @@ export function createRaft(options: RaftOptions) {
   const inFlight = new Set<string>();
   // Orchestrator only: when each node last answered it, success or not.
   const answeredAt = new Map<string, number>();
+  // Orchestrator only: when it last asked the preferred node to take over, so it asks at most once per election timeout.
+  let transferAskedAt = -Infinity;
   // Clients waiting for their entry to be committed, by log index.
   const waiting = new Map<number, { term: number; resolve: (result: unknown) => void; reject: (cause: Error) => void }>();
 
@@ -166,7 +175,7 @@ export function createRaft(options: RaftOptions) {
     }
   }
 
-  function campaign(): void {
+  function campaign(transfer = false): void {
     role = "candidate";
     term += 1;
     votedFor = id;
@@ -177,7 +186,7 @@ export function createRaft(options: RaftOptions) {
     persist();
     if (votes.size >= majority()) return becomeOrchestrator();
     const electionTerm = term;
-    const request: VoteRequest = { term, candidate: id, lastIndex: lastIndex(), lastTerm: termAt(lastIndex()) };
+    const request: VoteRequest = { term, candidate: id, lastIndex: lastIndex(), lastTerm: termAt(lastIndex()), ...(transfer && { transfer: true }) };
     for (const peer of others()) {
       send(peer, "vote", request)
         .then((reply: VoteReply) => {
@@ -196,6 +205,7 @@ export function createRaft(options: RaftOptions) {
     nextIndex.clear();
     matchIndex.clear();
     answeredAt.clear();
+    transferAskedAt = -Infinity;
     // Each node is first sent from the end of this log, so its first message carries the empty entry below.
     for (const peer of others()) nextIndex.set(peer, lastIndex() + 1);
     // An orchestrator can only commit entries from its own term by counting copies, so
@@ -211,19 +221,30 @@ export function createRaft(options: RaftOptions) {
 
   function replicateAll(): void {
     heartbeatAt = now() + heartbeatMs;
+    handOver();
     for (const peer of others()) void replicate(peer);
     advanceCommit();
   }
 
-  async function replicate(peer: string): Promise<void> {
+  // The preferred node leads whenever it can: once it is a member, has answered within a heartbeat or two
+  // and holds every entry this orchestrator has committed in its own term, it is asked to run now.
+  function handOver(): void {
+    if (role !== "orchestrator" || !preferred || preferred === id || !members().includes(preferred)) return;
+    if (termAt(commitIndex) !== term || (matchIndex.get(preferred) ?? 0) < lastIndex()) return;
+    if (now() - (answeredAt.get(preferred) ?? -Infinity) > heartbeatMs * 4 || now() - transferAskedAt < electionMs[1]) return;
+    void replicate(preferred, true);
+  }
+
+  async function replicate(peer: string, transfer = false): Promise<void> {
     if (role !== "orchestrator" || inFlight.has(peer)) return;
     inFlight.add(peer);
+    if (transfer) transferAskedAt = now();
     const sentTerm = term;
     const next = nextIndex.get(peer) ?? lastIndex() + 1;
     const request: AppendRequest =
       next <= snapshot.index
         ? { term, orchestrator: id, orchestratorCommit: commitIndex, snapshot }
-        : { term, orchestrator: id, orchestratorCommit: commitIndex, prevIndex: next - 1, prevTerm: termAt(next - 1), entries: log.slice(next - snapshot.index - 1, next - snapshot.index + 99) };
+        : { term, orchestrator: id, orchestratorCommit: commitIndex, prevIndex: next - 1, prevTerm: termAt(next - 1), entries: log.slice(next - snapshot.index - 1, next - snapshot.index + 99), ...(transfer && { transferTo: peer }) };
     let more = false;
     try {
       const reply: AppendReply = await send(peer, "append", request);
@@ -324,7 +345,7 @@ export function createRaft(options: RaftOptions) {
   function handleVote(request: VoteRequest): VoteReply {
     // The orchestrator, and a node that heard from it moments ago, ignore candidates, so a
     // node that was cut off or removed cannot unseat an orchestrator that is still working.
-    if (role === "orchestrator" || now() - heardFromOrchestratorAt < electionMs[0]) return { term, granted: false };
+    if (!request.transfer && (role === "orchestrator" || now() - heardFromOrchestratorAt < electionMs[0])) return { term, granted: false };
     const myLastTerm = termAt(lastIndex());
     // Only vote for a candidate whose log has everything this node has, so a new
     // orchestrator always has every committed entry.
@@ -389,6 +410,8 @@ export function createRaft(options: RaftOptions) {
       commitIndex = Math.min(request.orchestratorCommit, index);
       applyCommitted();
     }
+    // Asked to take over: run now. The reply carries the new term, so the old orchestrator steps down.
+    if (request.transferTo === id && index === lastIndex() && members().includes(id)) campaign(true);
     return { term, success: true };
   }
 

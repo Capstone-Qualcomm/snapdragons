@@ -33,6 +33,8 @@ type NodeOptions = {
   // How long a Raft message to a peer may take. Loopback answers at once; boards, whose traffic goes
   // through the relay on orsat, take about 300 ms a round trip, two for a new connection.
   sendTimeoutMs?: number;
+  // RAFT_PREFERRED: the node that leads whenever it is up (raft.ts).
+  preferred?: string;
 };
 
 class HttpError extends Error {
@@ -106,7 +108,7 @@ export async function setAsideDamagedLog(
   }
 }
 
-export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join: seeds = [], dataDir, bootstrap, workMs = 3000, leaseMs = 2000, heartbeatMs = 300, electionMs = [1500, 3000], sendTimeoutMs = 500 }: NodeOptions) {
+export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join: seeds = [], dataDir, bootstrap, workMs = 3000, leaseMs = 2000, heartbeatMs = 300, electionMs = [1500, 3000], sendTimeoutMs = 500, preferred }: NodeOptions) {
   const port = givenPort ?? Number(new URL(peers[id]).port);
   const peer = (name: string) => peers[name] ?? `http://${name}:${port}`;
   mkdirSync(dataDir, { recursive: true });
@@ -129,6 +131,7 @@ export function startNode({ id, peers, port: givenPort, host = "127.0.0.1", join
     electionMs,
     send: (to, type, body) => post(`${peer(to)}/raft/${type}`, body, sendTimeoutMs),
     onRemoved: () => setTimeout(() => process.exit(0), 200),
+    preferred,
   });
 
   // Orchestrator only: when each node last asked for anything. This is not in the
@@ -383,5 +386,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     heartbeatMs: ms("RAFT_HEARTBEAT_MS", 300),
     electionMs: [ms("RAFT_ELECTION_MIN_MS", 1500), ms("RAFT_ELECTION_MAX_MS", 3000)],
     sendTimeoutMs: ms("RAFT_SEND_TIMEOUT_MS", 500),
+    preferred: env.RAFT_PREFERRED || undefined,
   });
 }
