@@ -443,3 +443,27 @@ test("without a preferred node nothing hands over", async () => {
   await cluster.run(5000);
   assert.equal(cluster.orchestrator(), first);
 });
+
+test("the handover to the preferred node succeeds while commands keep coming: one election, no gap", async () => {
+  const cluster = testCluster(["A", "B", "C", "D", "E"], { preferred: "E" });
+  await cluster.elect();
+  await cluster.run(3000);
+  cluster.cutOff.add("E");
+  await cluster.run(12_000);
+  assert.notEqual(cluster.orchestrator()?.status().id, "E");
+  const termBefore = cluster.orchestrator()!.status().term;
+  cluster.cutOff.delete("E");
+  let leaderless = 0;
+  let longest = 0;
+  let n = 0;
+  await cluster.run(6000, () => {
+    const current = cluster.orchestrator();
+    leaderless = current ? 0 : leaderless + 50;
+    longest = Math.max(longest, leaderless);
+    if (current && n % 2 === 0) current.submit(job(`load ${n}`)).catch(() => {});
+    n++;
+  });
+  assert.equal(cluster.orchestrator()?.status().id, "E");
+  assert.equal(cluster.orchestrator()!.status().term, termBefore + 1, "one election");
+  assert.ok(longest < 1500, `no orchestrator for ${longest} ms`);
+});
