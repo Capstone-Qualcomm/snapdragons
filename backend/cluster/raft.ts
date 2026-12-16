@@ -101,6 +101,10 @@ export function createRaft(options: RaftOptions) {
   const answeredAt = new Map<string, number>();
   // Orchestrator only: when it last asked the preferred node to take over, so it asks at most once per election timeout.
   let transferAskedAt = -Infinity;
+  // Orchestrator only: while handing over it takes no new entries, so the preferred node's log stays as
+  // long as everyone's and they can vote for it.
+  let handingOverUntil = -Infinity;
+  let transferSent = false;
   // Clients waiting for their entry to be committed, by log index.
   const waiting = new Map<number, { term: number; resolve: (result: unknown) => void; reject: (cause: Error) => void }>();
 
@@ -206,6 +210,7 @@ export function createRaft(options: RaftOptions) {
     matchIndex.clear();
     answeredAt.clear();
     transferAskedAt = -Infinity;
+    handingOverUntil = -Infinity;
     // Each node is first sent from the end of this log, so its first message carries the empty entry below.
     for (const peer of others()) nextIndex.set(peer, lastIndex() + 1);
     // An orchestrator can only commit entries from its own term by counting copies, so
@@ -226,19 +231,28 @@ export function createRaft(options: RaftOptions) {
     advanceCommit();
   }
 
-  // The preferred node leads whenever it can: once it is a member, has answered within a heartbeat or two
-  // and holds every entry this orchestrator has committed in its own term, it is asked to run now.
+  // The preferred node leads whenever it can. Once it is a member, answered within a heartbeat or two and is
+  // nearly caught up, this orchestrator stops taking new entries; as soon as the preferred node has them all it
+  // is told to run now. If that does not happen within the shortest election timeout, it goes on as before and
+  // tries again after the longest.
   function handOver(): void {
     if (role !== "orchestrator" || !preferred || preferred === id || !members().includes(preferred)) return;
-    if (termAt(commitIndex) !== term || (matchIndex.get(preferred) ?? 0) < lastIndex()) return;
-    if (now() - (answeredAt.get(preferred) ?? -Infinity) > heartbeatMs * 4 || now() - transferAskedAt < electionMs[1]) return;
+    if (termAt(commitIndex) !== term || now() - (answeredAt.get(preferred) ?? -Infinity) > heartbeatMs * 4) return;
+    const match = matchIndex.get(preferred) ?? 0;
+    if (now() >= handingOverUntil) {
+      if (now() - transferAskedAt < electionMs[1] || match < lastIndex() - 100) return;
+      transferAskedAt = now();
+      handingOverUntil = now() + electionMs[0];
+      transferSent = false;
+    }
+    if (transferSent || match < lastIndex() || inFlight.has(preferred)) return;
+    transferSent = true;
     void replicate(preferred, true);
   }
 
   async function replicate(peer: string, transfer = false): Promise<void> {
     if (role !== "orchestrator" || inFlight.has(peer)) return;
     inFlight.add(peer);
-    if (transfer) transferAskedAt = now();
     const sentTerm = term;
     const next = nextIndex.get(peer) ?? lastIndex() + 1;
     const request: AppendRequest =
@@ -418,6 +432,7 @@ export function createRaft(options: RaftOptions) {
   // Appends a command and resolves with the state machine's answer once it is committed.
   function submit(command: Command): Promise<unknown> {
     if (role !== "orchestrator") return Promise.reject(new NotOrchestrator(orchestrator));
+    if (now() < handingOverUntil) return Promise.reject(new NotOrchestrator(null));
     const index = append(command);
     const result = new Promise<unknown>((resolve, reject) => waiting.set(index, { term, resolve, reject }));
     replicateAll();
